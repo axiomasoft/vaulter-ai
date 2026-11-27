@@ -18,8 +18,12 @@
 
 Я вызвал `OfficeClient` с адресом `file:///tmp/office`. Оба раза `ValueError`: `Office endpoint must be an absolute http(s) URL, got 'file:///tmp/office'`. Это обещание README, оно держится.
 
+## Чтение книги Vaulter Sheets
+
+Через `Office::handle` и `SheetCommandFixture` я прочитал каталог только что созданной книги: `office.read`, селектор `sheet_catalog`. Оба раза чтение успешно, вид `sheet_catalog`, лист `expenses`, кода ошибки нет. Связка с Vaulter Sheets на этом чтении жива. Обратную совместимость это не ломает.
+
 ## Node и composer test
 
 Проверка `engines.node` `>=26.13.1` дважды закончилась `Node >= 26.13.1 required, got 24.12.0`, код 1. `@vaulter/ai-vue` я не считаю пройденным.
 
-`scripts/dev/prepare-siblings.sh`, который запускает `composer test`, тоже остановился: `Node.js 24.12.0 found; >=26.13.1 is required`. Собранный `dist` пакета `@vaulter/vue` старше исходников, поэтому скрипт не может честно пропустить сборку. Это среда, а не сломанный контракт Office.
+`scripts/dev/prepare-siblings.sh`, который запускает `composer test`, оба раза остановился одной и той же ошибкой: `Node.js 24.12.0 found; >=26.13.1 is required`, код 1. Собранный `dist` пакета `@vaulter/vue` старше исходников, поэтому скрипт не может честно пропустить сборку. Это среда, а не сломанный контракт Office.
