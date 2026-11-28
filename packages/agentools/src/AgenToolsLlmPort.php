@@ -492,6 +492,8 @@ final readonly class AgenToolsLlmPort implements LlmPort
             }
             if ($toolSpecs !== []) {
                 $payload['tools'] = $toolSpecs;
+                // The port emits one tool call. Ask the provider not to stream a second.
+                $payload['parallel_tool_calls'] = false;
             }
 
             return $payload;
@@ -636,6 +638,9 @@ final readonly class AgenToolsLlmPort implements LlmPort
             if ($call === null) {
                 return ['events' => [], 'done' => false];
             }
+            if (count($state['pendingToolCalls']) > 1) {
+                throw OfficeException::temporarilyUnavailable();
+            }
             $args = is_string($data['arguments'] ?? null) && $data['arguments'] !== ''
                 ? $data['arguments']
                 : $call['arguments'];
@@ -714,6 +719,9 @@ final readonly class AgenToolsLlmPort implements LlmPort
 
         $finishReason = $choice['finish_reason'] ?? null;
         if (in_array($finishReason, ['tool_calls', 'function_call'], true) && $state['pendingToolCalls'] !== []) {
+            if (count($state['pendingToolCalls']) !== 1) {
+                throw OfficeException::temporarilyUnavailable();
+            }
             $first = reset($state['pendingToolCalls']);
             $events[] = $this->buildToolEvent($first['name'], $first['arguments'], $first['id'], $tools, $canRequestTool);
 
@@ -801,6 +809,9 @@ final readonly class AgenToolsLlmPort implements LlmPort
             $call = $state['pendingToolCalls'][$index] ?? null;
             if ($call !== null) {
                 unset($state['pendingToolCalls'][$index]);
+                if ($state['pendingToolCalls'] !== []) {
+                    throw OfficeException::temporarilyUnavailable();
+                }
 
                 return [
                     'events' => [$this->buildToolEvent($call['name'], $call['arguments'], $call['id'], $tools, $canRequestTool)],
