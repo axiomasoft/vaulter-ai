@@ -275,14 +275,6 @@ final readonly class AgenToolsLlmPort implements LlmPort
 
                             break 2;
                         }
-                        if ($terminal !== null) {
-                            if (in_array($type, ['response.completed', 'message_stop', '[DONE]'], true)) {
-                                break 2;
-                            }
-
-                            continue;
-                        }
-
                         $step = $this->handleSseEvent(
                             $format,
                             $parsed['event'],
@@ -293,14 +285,20 @@ final readonly class AgenToolsLlmPort implements LlmPort
                             $emittedBytes,
                             $canRequestTool,
                         );
+                        // A provider may stream its next tool block after the first one is complete.
+                        if ($terminal !== null && $state['pendingToolCalls'] !== []) {
+                            throw OfficeException::temporarilyUnavailable();
+                        }
                         foreach ($step['events'] as $event) {
-                            if ($event['type'] !== 'textDelta') {
-                                $terminal = $event;
-
-                                continue;
+                            if ($event['type'] === 'toolInputComplete' && $terminal !== null) {
+                                throw OfficeException::temporarilyUnavailable();
                             }
-                            $yielded = true;
-                            yield $event;
+                            if ($event['type'] !== 'textDelta') {
+                                $terminal ??= $event;
+                            } elseif ($terminal === null) {
+                                $yielded = true;
+                                yield $event;
+                            }
                         }
                         if ($step['done'] && in_array($type, ['response.completed', 'message_stop', '[DONE]'], true)) {
                             break 2;
@@ -641,6 +639,7 @@ final readonly class AgenToolsLlmPort implements LlmPort
             if (count($state['pendingToolCalls']) > 1) {
                 throw OfficeException::temporarilyUnavailable();
             }
+            unset($state['pendingToolCalls'][$itemId]);
             $args = is_string($data['arguments'] ?? null) && $data['arguments'] !== ''
                 ? $data['arguments']
                 : $call['arguments'];
@@ -723,6 +722,7 @@ final readonly class AgenToolsLlmPort implements LlmPort
                 throw OfficeException::temporarilyUnavailable();
             }
             $first = reset($state['pendingToolCalls']);
+            $state['pendingToolCalls'] = [];
             $events[] = $this->buildToolEvent($first['name'], $first['arguments'], $first['id'], $tools, $canRequestTool);
 
             return ['events' => $events, 'done' => true];
