@@ -347,6 +347,60 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
     expect(wrapper.text()).toContain('Unfinished draft')
     expect(wrapper.find('[data-testid="chat-status-interrupted"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-status-verified"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('rebinds the run and proposal cards when the bound session changes', async () => {
+    const sessionA = 'session-a'
+    const sessionB = 'session-b'
+    const runA = 'run-a'
+    const runB = 'run-b'
+    const proposalA = 'proposal-a'
+    const proposalB = 'proposal-b'
+    const provider = { configured: false, connection: '', driver: null, model: null, hint: null }
+    const snapshot = (sessionId: string, runId: string, proposalId: string): ChatSessionDetails => ({
+      session_id: sessionId,
+      state: 'active',
+      profile_revision: 'rev-1',
+      last_seq: 1,
+      provider,
+      runs: [{ run_id: runId, state: 'awaiting_approval', channel: 'chat', created_at: '', updated_at: '' }],
+      tool_calls: [{
+        call_id: `call-${proposalId}`, run_id: runId, step_id: 1, tool: 'office.commit', tool_version: '1',
+        state: 'awaiting_approval', resource_id: 'doc-1', proposal_id: proposalId, command_id: null, receipt_id: null,
+      }],
+      messages: [],
+    })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/events')) {
+        return new Response(encodeSse([': idle\n\n']))
+      }
+      if (url.includes(`/proposals/${proposalA}`)) {
+        return new Response(JSON.stringify({ data: makePendingProposal(proposalA, runA) }))
+      }
+      if (url.includes(`/proposals/${proposalB}`)) {
+        return new Response(JSON.stringify({ data: makePendingProposal(proposalB, runB) }))
+      }
+      if (url.endsWith(`/chat/sessions/${sessionB}`)) {
+        return new Response(JSON.stringify({ data: snapshot(sessionB, runB, proposalB) }))
+      }
+      return new Response(JSON.stringify({ data: snapshot(sessionA, runA, proposalA) }))
+    })
+    const client = createOfficeWorkspaceClient({ baseUrl: 'https://host.example', fetchImpl: fetchMock as typeof fetch })
+    const wrapper = mount(ChatPanel, { props: { client, sessionId: sessionA, maxReconnectAttempts: 0 } })
+
+    await flushPromises()
+    expect(wrapper.get('[data-testid="chat-bound-run-id"]').text()).toContain(runA)
+    expect(wrapper.get('[data-testid="chat-proposals"]').text()).toContain(proposalA)
+
+    await wrapper.setProps({ sessionId: sessionB })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="chat-bound-run-id"]').text()).toContain(runB)
+    expect(wrapper.get('[data-testid="chat-proposals"]').text()).toContain(proposalB)
+    expect(wrapper.get('[data-testid="chat-proposals"]').text()).not.toContain(proposalA)
     wrapper.unmount()
   })
 
