@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Sheets\Host;
 
+use stdClass;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Sheets\Contracts\WorkbookOperations;
+use Vaulter\Sheets\Contracts\WorkbookRangeReader;
 use Vaulter\Sheets\Data\WorkbookCommand;
+use Vaulter\Sheets\Data\WorkbookMarker;
+use Vaulter\Sheets\Data\WorkbookProblem;
 
 /**
  * DriveExtension binding Vaulter Sheets public WorkbookOperations port to the current DriveHandle actor.
@@ -33,6 +37,24 @@ final readonly class DriveWorkbookOperations implements DriveExtension
     public function readTable(string $node, string $table, ?array $columns = null, ?array $rowIds = null): array
     {
         return $this->workbooks->readTable($this->context, $node, $table, $columns, $rowIds);
+    }
+
+    public function supportsRangeRead(): bool
+    {
+        return $this->workbooks instanceof WorkbookRangeReader;
+    }
+
+    /**
+     * @param  list<string>  $fields
+     * @return array{marker: WorkbookMarker, ranges: list<stdClass>}
+     */
+    public function readMarkedRange(string $node, string $sheet, string $range, int $maxCells, array $fields = []): array
+    {
+        if (! $this->workbooks instanceof WorkbookRangeReader) {
+            throw new WorkbookProblem('unsupported_content', 422);
+        }
+
+        return $this->workbooks->readMarkedRange($this->context, $node, $sheet, $range, $maxCells, $fields);
     }
 
     /** @return array<mixed> */
