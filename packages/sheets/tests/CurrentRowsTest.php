@@ -285,3 +285,90 @@ test('SheetReader::readTableSlice loads workbook once when row_ids are specified
         ->and($catalogCalls)->toBe(0)
         ->and($readTableCalls)->toBe(1);
 });
+
+test('sheet_table re-reads when a position gap changes the page membership', function (): void {
+    $fixture = new SheetCommandFixture($this->app, automatic: true);
+    $realOps = $this->app->make(WorkbookOperations::class);
+    $readTableCalls = 0;
+    $this->app->instance(WorkbookOperations::class, new class($realOps, $readTableCalls) implements WorkbookOperations
+    {
+        public function __construct(
+            private readonly WorkbookOperations $inner,
+            private int &$readTableCalls,
+        ) {}
+
+        public function catalog(DriveContext $context, string $node): array
+        {
+            $raw = $this->inner->catalog($context, $node);
+            $copy = json_decode(json_encode($raw, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+            foreach ($copy->workbook->tables as $table) {
+                if (($table->table_id ?? null) === 'costs') {
+                    $table->rows = array_values(array_filter(
+                        $table->rows,
+                        static fn (object $row): bool => ($row->row_id ?? null) !== 'r-fees',
+                    ));
+                }
+            }
+
+            $result = [];
+            foreach (get_object_vars($copy) as $key => $value) {
+                $result[$key] = $value;
+            }
+
+            return $result;
+        }
+
+        public function readTable(DriveContext $context, string $node, string $table, ?array $columns = null, ?array $rowIds = null): array
+        {
+            $this->readTableCalls++;
+            $result = $this->inner->readTable($context, $node, $table, $columns, $rowIds);
+            if ($this->readTableCalls === 1) {
+                $generation = is_object($result['marker']) ? $result['marker']->generation : $result['marker']['generation'];
+                $position = is_object($result['marker']) ? $result['marker']->position : $result['marker']['position'];
+                $result['marker'] = ['generation' => $generation, 'position' => $position + 1];
+            }
+
+            return $result;
+        }
+
+        public function prepareFormula(DriveContext $context, string $node, string $table, string $destination, string $left, string $right, string $scope): array
+        {
+            return $this->inner->prepareFormula($context, $node, $table, $destination, $left, $right, $scope);
+        }
+
+        public function commit(DriveContext $context, string $node, WorkbookCommand $command): array
+        {
+            return $this->inner->commit($context, $node, $command);
+        }
+
+        public function status(DriveContext $context, string $node, string $command): array
+        {
+            return $this->inner->status($context, $node, $command);
+        }
+
+        public function verify(DriveContext $context, string $node, string $command): array
+        {
+            return $this->inner->verify($context, $node, $command);
+        }
+    });
+
+    $res = $fixture->call(OfficeOperation::Read, [
+        'selector' => (object) [
+            'kind' => 'sheet_table',
+            'sheet_id' => 'expenses',
+            'table_id' => 'costs',
+            'columns' => ['plan', 'actual'],
+        ],
+    ]);
+
+    $fees = null;
+    foreach ($res->result->data->rows as $row) {
+        if ($row->row_id === 'r-fees') {
+            $fees = $row->values->actual;
+        }
+    }
+
+    expect($res->ok)->toBeTrue()
+        ->and($fees)->toBe(20)
+        ->and($readTableCalls)->toBe(2);
+});

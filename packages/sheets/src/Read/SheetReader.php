@@ -255,6 +255,28 @@ final readonly class SheetReader implements ResourceReader
                 }
                 [$columnMap, $orderedBindings] = $this->resolveTableSlice($liveTable, $columns, $requestedRowIds);
                 $slicedBindings = array_slice($orderedBindings, $offset, $effectiveLimit);
+                // The first readTable fetched the catalog page. A row that entered that page
+                // is not in those ranges; paint from a read of the rebound ids.
+                $reboundRowIds = self::bindingRowIds($slicedBindings);
+                if ($reboundRowIds !== $sliceRowIds) {
+                    $readResult = WorkbookProblemMapper::call(
+                        static fn (): array => $workbooks->readTable($resource->resourceId, $tableId, $columns, $reboundRowIds),
+                    );
+                    $marker = WorkbookProblemMapper::marker($readResult['marker'] ?? null);
+                    $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
+                    if ($marker->generation !== $catalogMarker->generation) {
+                        throw OfficeException::generationChanged();
+                    }
+                    $liveTable = $readResult['table'] ?? null;
+                    if (! $liveTable instanceof stdClass || ($liveTable->sheet_id ?? null) !== $sheetId) {
+                        throw OfficeException::resourceUnavailable();
+                    }
+                    [$columnMap, $orderedBindings] = $this->resolveTableSlice($liveTable, $columns, $requestedRowIds);
+                    $slicedBindings = array_slice($orderedBindings, $offset, $effectiveLimit);
+                    if (self::bindingRowIds($slicedBindings) !== $reboundRowIds) {
+                        throw OfficeException::temporarilyUnavailable('Workbook changed while the table page was read.');
+                    }
+                }
             }
         }
 
@@ -315,6 +337,22 @@ final readonly class SheetReader implements ResourceReader
                 'schema_version' => $resource->schemaRevision,
             ],
         );
+    }
+
+    /**
+     * @param  list<stdClass>  $bindings
+     * @return list<string>
+     */
+    private static function bindingRowIds(array $bindings): array
+    {
+        $ids = [];
+        foreach ($bindings as $binding) {
+            if (is_string($binding->row_id ?? null) && $binding->row_id !== '') {
+                $ids[] = $binding->row_id;
+            }
+        }
+
+        return $ids;
     }
 
     private function resolveAfterReceipt(
