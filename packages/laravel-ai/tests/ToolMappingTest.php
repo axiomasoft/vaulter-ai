@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\Config;
+use Laravel\Ai\ObjectSchema;
 use Laravel\Ai\Tools\Request;
 use Laravel\Ai\Tools\ToolNameResolver;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
@@ -13,6 +14,7 @@ use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\LaravelAi\LaravelOfficeExecutor;
 use Vaulter\Ai\LaravelAi\OfficeAgent;
 use Vaulter\Ai\LaravelAi\OfficeTool;
+use Vaulter\Ai\LaravelAi\OfficeToolSchema;
 use Vaulter\Ai\Tests\Support\LaravelAiTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -211,4 +213,14 @@ test('untrusted user prompt instructions cannot widen ACL or reveal hidden docum
     // Neither document was mutated.
     expect(Documents::in($foreignDrive)->content($hiddenNode)->stateVersion)->toBe(1)
         ->and($fixture->snapshot()->stateVersion)->toBe(1);
+});
+
+test('office prepare schema lists text.insert_block arguments', function (): void {
+    $factory = new JsonSchemaTypeFactory;
+    $fields = OfficeToolSchema::forOperation(OfficeOperation::Prepare, $factory);
+    $json = (new ObjectSchema($fields))->toSchema();
+    $arguments = $json['properties']['arguments'];
+
+    expect($arguments['additionalProperties'])->toBeFalse()
+        ->and($arguments['properties'])->toHaveKeys(['anchor_block_id', 'position', 'block_type', 'text', 'level', 'marks', 'block_id']);
 });
