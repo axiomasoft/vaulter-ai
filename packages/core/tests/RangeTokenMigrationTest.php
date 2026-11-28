@@ -72,6 +72,11 @@ function migrationReadPage(string $kind): ReadPage
     return new ReadPage(new Marker(7, 42), (object) [], false, null, $kind, '2', true, ['block_id' => 'p42']);
 }
 
+function assertSelectorKindCheckViolation(QueryException $exception): void
+{
+    expect($exception->getMessage())->toMatch('/^SQLSTATE\[23514\]|\bCHECK constraint failed\b/i');
+}
+
 test('upgrades the four-kind store in place, preserves legacy tokens and indexes, and supports a guarded downgrade', function (): void {
     $db = $this->app->make(OfficeDatabase::class);
     $conn = $db->connection();
@@ -100,7 +105,7 @@ test('upgrades the four-kind store in place, preserves legacy tokens and indexes
             ->and($legacyRecord->dependencies)->toBe(['block_id' => 'p42'])
             ->and($legacyRecord->expiresAt)->toEqual($clock->now()->modify('+600 seconds'))
             ->and($indexes)->toHaveCount(3)
-            ->and($issueRange)->toThrow(QueryException::class, 'CHECK');
+            ->and($issueRange)->toThrow(assertSelectorKindCheckViolation(...));
 
         $conn->enableQueryLog();
         $migration->up();
@@ -120,7 +125,7 @@ test('upgrades the four-kind store in place, preserves legacy tokens and indexes
         $range = $issueRange();
         expect($tokens->verify($context, $range, 'book-17')->selectorKind)->toBe('sheet_range')
             ->and(fn () => $tokens->issue($context, 'book-17', migrationReadPage('unknown'), 600))
-            ->toThrow(QueryException::class, 'CHECK');
+            ->toThrow(assertSelectorKindCheckViolation(...));
 
         $conn->flushQueryLog();
         $migration->up();
@@ -144,7 +149,7 @@ test('upgrades the four-kind store in place, preserves legacy tokens and indexes
         $conn->flushQueryLog();
         $migration->down();
         expect(implode("\n", array_column($conn->getQueryLog(), 'query')))->not->toMatch('/\b(?:CREATE|DROP|ALTER)\b/i')
-            ->and($issueRange)->toThrow(QueryException::class, 'CHECK')
+            ->and($issueRange)->toThrow(assertSelectorKindCheckViolation(...))
             ->and($db->query('ai_read_tokens')->count())->toBe(5)
             ->and(storedLegacyToken($db, $legacy))->toBe($original)
             ->and($tokens->verify($context, $legacy, 'book-17'))->toEqual($legacyRecord)
@@ -170,7 +175,7 @@ test('clean install already accepts all five selector kinds and rejects other ki
         }
 
         expect(fn () => $tokens->issue($context, 'book-17', migrationReadPage('unknown'), 600))
-            ->toThrow(QueryException::class, 'CHECK')
+            ->toThrow(assertSelectorKindCheckViolation(...))
             ->and($db->query('ai_read_tokens')->count())->toBe(5);
 
         $conn = $db->connection();
@@ -210,7 +215,7 @@ test('SQLite restores the original table, ciphertext and indexes when failure fo
         ->and($conn->select('SELECT type, name, sql FROM sqlite_master ORDER BY type, name'))->toEqual($before)
         ->and(storedLegacyToken($db, $legacy))->toBe($original)
         ->and(fn () => $tokens->issue($context, 'book-17', migrationReadPage('sheet_range'), 600))
-        ->toThrow(QueryException::class, 'CHECK');
+        ->toThrow(assertSelectorKindCheckViolation(...));
 
     $migration->up();
     expect($tokens->verify($context, $legacy, 'book-17')->dependencies)->toBe(['block_id' => 'p42'])
