@@ -259,8 +259,8 @@ final readonly class FillFormula implements OfficeCommand
             }
 
             $expectedInputs[$rowId] = [
-                'left' => $this->cellFingerprint($leftRaw, $leftNum),
-                'right' => $this->cellFingerprint($rightRaw, $rightNum),
+                'left' => $this->cellFingerprint($this->readFormula($leftCell), $leftNum),
+                'right' => $this->cellFingerprint($this->readFormula($rightCell), $rightNum),
             ];
         }
 
@@ -325,11 +325,19 @@ final readonly class FillFormula implements OfficeCommand
         }
     }
 
-    /** @return array{formula: ?string, number: int|float} */
-    private function cellFingerprint(?stdClass $rawCell, int|float $numericValue): array
+    private function readFormula(mixed $cell): ?string
     {
-        $formula = $rawCell !== null && is_string($rawCell->f ?? null) ? $rawCell->f : null;
+        if (! $cell instanceof stdClass) {
+            return null;
+        }
+        $formula = $cell->formula ?? null;
 
+        return is_string($formula) && $formula !== '' ? $formula : null;
+    }
+
+    /** @return array{formula: ?string, number: int|float} */
+    private function cellFingerprint(?string $formula, int|float $numericValue): array
+    {
         return [
             'formula' => $formula,
             'number' => $numericValue,
