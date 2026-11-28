@@ -223,7 +223,25 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       verificationFailedByRun.value = foundHidden ? nextFailedVerify : { ...verificationFailedByRun.value, ...nextFailedVerify }
     }
 
-    if (!activeRunId.value && details.runs.length > 0) {
+    if (!sameSession) {
+      // The previous session's run and cards must not stay bound. An in-flight
+      // getProposal from that session is dropped with the epoch.
+      proposalEpoch += 1
+      const visibleIds = new Set<string>()
+      for (const tc of details.tool_calls) {
+        if (!('hidden' in tc && tc.hidden === true) && tc.proposal_id) {
+          visibleIds.add(tc.proposal_id)
+        }
+      }
+      const kept: Record<string, ProposalDetails> = {}
+      for (const [pid, prop] of Object.entries(proposalsById.value)) {
+        if (visibleIds.has(pid)) {
+          kept[pid] = prop
+        }
+      }
+      proposalsById.value = kept
+      activeRunId.value = details.runs[details.runs.length - 1]?.run_id ?? null
+    } else if (!activeRunId.value && details.runs.length > 0) {
       activeRunId.value = details.runs[details.runs.length - 1]?.run_id ?? null
     }
 
