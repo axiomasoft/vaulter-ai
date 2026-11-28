@@ -29,26 +29,76 @@ final class WireValidator
 
     private readonly Validator $validator;
 
-    public function __construct(?string $schemaPath = null)
+    public function __construct(?string $schemaPath = null, bool $sheetRange = false)
     {
         $path = $schemaPath ?? dirname(__DIR__, 2).'/resources/contracts/office-v1.schema.json';
+        $decoded = self::readJson($path);
+        if (! $decoded instanceof stdClass) {
+            throw new RuntimeException("Office schema root at [{$path}] must be a JSON object.");
+        }
+
+        if ($sheetRange) {
+            self::addSheetRange($decoded);
+        }
+
+        $this->schema = $decoded;
+        $this->validator = new Validator;
+    }
+
+    private static function readJson(string $path): mixed
+    {
         $raw = file_get_contents($path);
         if (! is_string($raw) || $raw === '') {
             throw new RuntimeException("Unable to read Office schema file at [{$path}].");
         }
 
         try {
-            $decoded = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+            return json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException $e) {
             throw new RuntimeException("Invalid JSON in Office schema file at [{$path}].", 0, $e);
         }
+    }
 
-        if (! $decoded instanceof stdClass) {
-            throw new RuntimeException("Office schema root at [{$path}] must be a JSON object.");
+    private static function addSheetRange(stdClass $schema): void
+    {
+        $patch = self::readJson(dirname(__DIR__, 2).'/resources/contracts/office-range.patch.json');
+        if (! is_array($patch) || $patch === []) {
+            throw new RuntimeException('Office sheet_range schema patch must be a nonempty list.');
         }
 
-        $this->schema = $decoded;
-        $this->validator = new Validator;
+        // This patch only adds named properties and appends alternatives to existing arrays.
+        foreach ($patch as $addition) {
+            if (
+                ! $addition instanceof stdClass
+                || ($addition->op ?? null) !== 'add'
+                || ! is_string($addition->path ?? null)
+                || ! str_starts_with($addition->path, '/$defs/')
+                || ! property_exists($addition, 'value')
+            ) {
+                throw new RuntimeException('Invalid addition in Office sheet_range schema patch.');
+            }
+
+            $parts = explode('/', substr($addition->path, 1));
+            $key = array_pop($parts);
+            $target = &$schema;
+            foreach ($parts as $part) {
+                if (! $target instanceof stdClass || ! property_exists($target, $part)) {
+                    throw new RuntimeException("Missing parent for Office schema addition at [{$addition->path}].");
+                }
+
+                $target = &$target->{$part};
+            }
+
+            if ($key === '-' && is_array($target)) {
+                $target[] = $addition->value;
+            } elseif ($target instanceof stdClass && $key !== '-' && ! property_exists($target, $key)) {
+                $target->{$key} = $addition->value;
+            } else {
+                throw new RuntimeException("Unexpected target for Office schema addition at [{$addition->path}].");
+            }
+
+            unset($target);
+        }
     }
 
     /**
