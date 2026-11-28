@@ -277,7 +277,7 @@ final class StandServiceProvider extends ServiceProvider
 
         Artisan::command('stand:verify-schema', function (): int {
             $profile = config('stand.profile');
-            $requiredTables = ['v_ai_runs', 'v_ai_run_steps', 'v_ai_proposals', 'v_ai_owner_routes', 'v_ai_text_commands', 'v_outbox', 'jobs'];
+            $requiredTables = ['v_ai_runs', 'v_ai_run_steps', 'v_ai_proposals', 'v_ai_owner_routes', 'v_ai_text_commands', 'v_outbox', 'jobs', 'cache', 'cache_locks'];
             if ($profile === 'ai-sheets') {
                 $requiredTables[] = 'v_sheets_commands';
             } elseif ($profile === 'ai-collaboration') {
