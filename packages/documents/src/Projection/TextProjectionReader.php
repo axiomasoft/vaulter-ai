@@ -325,7 +325,7 @@ final readonly class TextProjectionReader
     }
 
     /**
-     * @return array{block_id: string, path: list<string>, snippet: string}
+     * @return array{block_id: string, path: list<string>, snippet: string, ordinal: int}
      */
     private function formatOutlineEntry(object $row, string $query): array
     {
