@@ -64,6 +64,28 @@ test('chat snapshots restore the unfinished answer and enforce event ACLs and re
         ->assertGone()->assertJsonPath('error.code', ErrorCode::CursorExpired->value);
 });
 
+test('chat snapshot keeps the prefix of an in-progress answer past the snapshot event cap', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    $fixture->authorizeHttp();
+    $chat = $this->app->make(ChatWorkspace::class);
+    $session = $chat->open($fixture->context, 3600);
+    $scope = [$fixture->node->id];
+    $run = $chat->post($fixture->context, $session, 'long-answer', 'Question', $scope);
+    $chat->append($fixture->context, $session, $run, 'assistant.delta', ['text' => 'START'], $scope);
+    for ($i = 0; $i < 511; $i++) {
+        $chat->append($fixture->context, $session, $run, 'assistant.delta', ['text' => 'x'], $scope);
+    }
+    $last = $chat->append($fixture->context, $session, $run, 'assistant.delta', ['text' => 'END'], $scope);
+
+    $snapshot = $chat->show($fixture->context, $session);
+    expect($snapshot['last_seq'])->toBe($last)
+        ->and(json_encode($snapshot['messages'], JSON_THROW_ON_ERROR))->not->toContain('START')
+        ->and($snapshot['live_fragments'][0]['text'] ?? null)->toStartWith('START')
+        ->and($snapshot['live_fragments'][0]['text'] ?? null)->toEndWith('END')
+        ->and($chat->events($fixture->context, $session, $last))->toBe([]);
+});
+
 test('chat session open endpoint, bounded editor selection upload/encryption, and revocation redaction work end to end', function (): void {
     Bus::fake([ExecuteChatRun::class]);
     $fixture = new TextCommandFixture($this->app);

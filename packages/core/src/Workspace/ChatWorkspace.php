@@ -780,7 +780,10 @@ final readonly class ChatWorkspace
                         $deltas->where('event_type', 'assistant.delta')
                             ->whereNotIn('run_id', array_keys($completedAssistantRuns));
                     });
-            })->orderByDesc('seq')->limit(self::SNAPSHOT_EVENTS)->get()->reverse();
+            })
+            // These rows are the only copy of an in-progress answer. events() resumes
+            // at seq > last_seq, so a cap here would drop the prefix on reload.
+            ->orderBy('seq')->get();
         $fragments = [];
         $fragment = null;
         foreach ($rows as $row) {
