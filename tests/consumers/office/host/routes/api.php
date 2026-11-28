@@ -12,6 +12,7 @@ use Illuminate\Support\Str;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -19,6 +20,7 @@ use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
+use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Access\ValueObjects\Subject;
@@ -570,4 +572,315 @@ Route::post('/office/channel/events', static function (
     $inbox->whereNull('run_id')->update($inboxEvent);
 
     return $respond(true, $duplicate, $run->runId);
+});
+
+if (! function_exists('assertAgentoolsFixtureAccess')) {
+    function assertAgentoolsFixtureAccess(Request $request): ?JsonResponse
+    {
+        if (($deny = assertStandFixtureToken($request)) !== null) {
+            return $deny;
+        }
+
+        if ((string) config('stand.profile') !== 'ai-agentools'
+            || ! class_exists(\Vaulter\Ai\AgenTools\OfficeToolPort::class)) {
+            return response()->json(['error' => 'not_found'], 404);
+        }
+
+        return null;
+    }
+}
+
+if (! function_exists('standAgentoolsJsonResponse')) {
+    function standAgentoolsJsonResponse(OfficeResponse $response): JsonResponse
+    {
+        $mapper = app(WireErrorMapper::class);
+
+        return JsonResponse::fromJsonString(
+            data: $response->toJson(),
+            status: $mapper->httpStatus($response),
+        );
+    }
+}
+
+if (! function_exists('standAgentoolsErrorResponse')) {
+    function standAgentoolsErrorResponse(OfficeOperation $operation, ErrorCode $code): JsonResponse
+    {
+        $mapper = app(WireErrorMapper::class);
+
+        return standAgentoolsJsonResponse($mapper->toResponse($operation, $code));
+    }
+}
+
+if (! function_exists('standExtractBlockText')) {
+    /** @param array<string, mixed> $doc */
+    function standExtractBlockText(array $doc, string $blockId): ?string
+    {
+        $walk = static function (array $node) use (&$walk, $blockId): ?string {
+            if (($node['attrs']['blockId'] ?? null) === $blockId) {
+                $buf = '';
+                $collect = static function (array $item) use (&$collect, &$buf): void {
+                    if (is_string($item['text'] ?? null)) {
+                        $buf .= $item['text'];
+                    }
+                    if (is_array($item['content'] ?? null)) {
+                        foreach ($item['content'] as $child) {
+                            if (is_array($child)) {
+                                $collect($child);
+                            }
+                        }
+                    }
+                };
+                $collect($node);
+
+                return $buf;
+            }
+            if (is_array($node['content'] ?? null)) {
+                foreach ($node['content'] as $child) {
+                    if (is_array($child)) {
+                        $found = $walk($child);
+                        if ($found !== null) {
+                            return $found;
+                        }
+                    }
+                }
+            }
+
+            return null;
+        };
+
+        return $walk($doc);
+    }
+}
+
+Route::post('/_fixture/agentools/runs', static function (
+    Request $request,
+    CallContextResolver $contexts,
+    ResourceDirectory $directory,
+    Runs $runs,
+): JsonResponse {
+    if (($deny = assertAgentoolsFixtureAccess($request)) !== null) {
+        return $deny;
+    }
+
+    $context = $contexts->resolve($request);
+    if ($context === null) {
+        return standAgentoolsErrorResponse(OfficeOperation::Read, ErrorCode::AuthenticationRequired);
+    }
+
+    $resourceId = $request->input('resource_id');
+    if (! is_string($resourceId) || $resourceId === '') {
+        return standAgentoolsErrorResponse(OfficeOperation::Read, ErrorCode::InvalidInput);
+    }
+    if ($directory->findAccessible($context, $resourceId, 'view') === null) {
+        return standAgentoolsErrorResponse(OfficeOperation::Read, ErrorCode::ResourceUnavailable);
+    }
+
+    $sourceEventId = $request->input('source_event_id');
+    if (! is_string($sourceEventId) || $sourceEventId === '') {
+        $sourceEventId = 'stand-at-evt-'.(string) Str::uuid7();
+    }
+
+    $run = $runs->createOrFind($context, 'agentools', $sourceEventId, $context->policyRevision, [
+        'resource_id' => $resourceId,
+        'profile' => $context->profile,
+    ]);
+    $actor = $context->actor;
+    if (is_object($actor) && method_exists($actor, 'getKey') && $context->driveId !== null) {
+        DB::table('stand_run_contexts')->insertOrIgnore([
+            'run_id' => $run->runId,
+            'tenant_id' => $context->tenantId,
+            'project_scope' => $context->projectScope,
+            'user_id' => (int) $actor->getKey(),
+            'drive_id' => $context->driveId,
+            'resource_id' => $resourceId,
+            'profile' => $context->profile,
+            'policy_revision' => $context->policyRevision,
+            'fault_mode' => null,
+        ]);
+    }
+
+    return response()->json([
+        'run_id' => $run->runId,
+        'state' => $run->state,
+        'channel' => 'agentools',
+    ]);
+});
+
+Route::post('/_fixture/agentools/call', static function (
+    Request $request,
+    CallContextResolver $contexts,
+): JsonResponse {
+    if (($deny = assertAgentoolsFixtureAccess($request)) !== null) {
+        return $deny;
+    }
+
+    $tool = $request->input('tool');
+    $allowedTools = ['office_read', 'office_prepare', 'office_commit'];
+    if (! is_string($tool) || ! in_array($tool, $allowedTools, true)) {
+        return standAgentoolsErrorResponse(OfficeOperation::Read, ErrorCode::InvalidInput);
+    }
+    $operation = OfficeOperation::fromToolName($tool) ?? OfficeOperation::Read;
+
+    $context = $contexts->resolve($request);
+    if ($context === null) {
+        return standAgentoolsErrorResponse($operation, ErrorCode::AuthenticationRequired);
+    }
+
+    $arguments = $request->input('arguments');
+    if (! is_array($arguments)) {
+        return standAgentoolsErrorResponse($operation, ErrorCode::InvalidInput);
+    }
+
+    $actionKey = $request->input('action_key');
+    if (! is_string($actionKey)) {
+        $actionKey = '';
+    }
+    $rawRunId = $request->input('run_id');
+    $runId = is_string($rawRunId) && $rawRunId !== '' ? $rawRunId : null;
+
+    /** @var \Vaulter\Ai\AgenTools\OfficeToolPort $basePort */
+    $basePort = app(\Vaulter\Ai\AgenTools\OfficeToolPort::class);
+    $result = $basePort->forContext($context, $runId)->call($tool, $arguments, $actionKey);
+
+    if ($result->isError()) {
+        $rawCode = (string) ($result->error?->code ?? ErrorCode::TemporarilyUnavailable->value);
+        $lastDot = strrpos($rawCode, '.');
+        $tail = $lastDot === false ? $rawCode : substr($rawCode, $lastDot + 1);
+        $errorCode = ErrorCode::tryFrom($tail)
+            ?? ($tail === 'idempotency_key_missing' ? ErrorCode::InvalidInput : ErrorCode::TemporarilyUnavailable);
+
+        return standAgentoolsErrorResponse($operation, $errorCode);
+    }
+
+    $encoded = json_encode($result->value ?? [], OfficeResponse::WIRE_JSON_OPTIONS);
+    $decoded = json_decode($encoded, false, 512, JSON_THROW_ON_ERROR);
+    $payload = $decoded instanceof \stdClass ? $decoded : new \stdClass;
+
+    return standAgentoolsJsonResponse(OfficeResponse::success($operation, $payload));
+});
+
+Route::post('/_fixture/agentools/decide', static function (
+    Request $request,
+    CallContextResolver $contexts,
+    OfficeWorkspaceService $workspace,
+): JsonResponse {
+    if (($deny = assertAgentoolsFixtureAccess($request)) !== null) {
+        return $deny;
+    }
+
+    $approver = $contexts->resolve($request);
+    if ($approver === null) {
+        return standAgentoolsErrorResponse(OfficeOperation::Commit, ErrorCode::AuthenticationRequired);
+    }
+
+    $proposalId = $request->input('proposal_id');
+    $digest = $request->input('digest');
+    $approved = $request->input('approved');
+    $rawCommandId = $request->input('command_id');
+    $commandId = is_string($rawCommandId) && $rawCommandId !== '' ? $rawCommandId : null;
+    $sync = $request->boolean('sync', false);
+
+    if (! is_string($proposalId) || ! is_string($digest) || ! is_bool($approved)) {
+        return standAgentoolsErrorResponse(OfficeOperation::Commit, ErrorCode::InvalidInput);
+    }
+
+    $prevQueue = config('queue.default');
+    if ($sync) {
+        config()->set('queue.default', 'sync');
+        app('queue')->setDefaultDriver('sync');
+    }
+
+    try {
+        $decision = $workspace->decideProposal($approver, $proposalId, $digest, $approved, $commandId);
+
+        return response()->json(['data' => $decision], 200);
+    } catch (OfficeException $e) {
+        return standAgentoolsErrorResponse(OfficeOperation::Commit, $e->errorCode);
+    } finally {
+        if ($sync) {
+            config()->set('queue.default', $prevQueue);
+            app('queue')->setDefaultDriver((string) $prevQueue);
+        }
+    }
+});
+
+Route::get('/_fixture/agentools/observe', static function (Request $request): JsonResponse {
+    if (($deny = assertAgentoolsFixtureAccess($request)) !== null) {
+        return $deny;
+    }
+
+    $resourceId = (string) $request->query('resource_id', '');
+    if ($resourceId === '') {
+        return response()->json(['error' => 'resource_id required'], 400);
+    }
+
+    $ownerId = (int) $request->query('owner_id', 0);
+    $runId = (string) $request->query('run_id', '');
+    $proposalId = (string) $request->query('proposal_id', '');
+    $commandId = (string) $request->query('command_id', '');
+
+    $proposalIds = DB::table('v_ai_proposals')
+        ->where('resource_id', $resourceId)
+        ->orderBy('created_at')
+        ->pluck('proposal_id')
+        ->map(static fn ($v): string => (string) $v)
+        ->all();
+
+    $prepareFinishedCount = $runId !== ''
+        ? DB::table('v_ai_run_steps')
+            ->where('run_id', $runId)
+            ->where('operation', OfficeOperation::Prepare->value)
+            ->where('state', 'finished')
+            ->count()
+        : 0;
+    $commitStepCount = $runId !== ''
+        ? DB::table('v_ai_run_steps')
+            ->where('run_id', $runId)
+            ->where('operation', OfficeOperation::Commit->value)
+            ->count()
+        : 0;
+
+    $routeQuery = DB::table('v_ai_owner_routes')->where('resource_id', $resourceId);
+    if ($proposalId !== '') {
+        $routeQuery->where('proposal_id', $proposalId);
+    } elseif ($commandId !== '') {
+        $routeQuery->where('command_id', $commandId);
+    }
+    $routeRow = $routeQuery->first();
+
+    $owner = $ownerId > 0 ? StandOwner::query()->find($ownerId) : StandOwner::query()->orderByDesc('id')->first();
+    $revision = null;
+    $epoch = null;
+    $p42Text = null;
+    if ($owner !== null) {
+        $drive = Vaulter::drive($owner)->asSystem('stand-observe');
+        $snapshot = Documents::in($drive)->content($resourceId);
+        $revision = $snapshot->stateVersion;
+        $epoch = $snapshot->epoch;
+        $docArray = is_object($snapshot->content) && method_exists($snapshot->content, 'toArray')
+            ? $snapshot->content->toArray()
+            : [];
+        $p42Text = standExtractBlockText($docArray, 'p42');
+    }
+
+    return response()->json([
+        'resource_id' => $resourceId,
+        'proposal_count' => count($proposalIds),
+        'proposal_ids' => $proposalIds,
+        'prepare_step_finished_count' => $prepareFinishedCount,
+        'commit_step_count' => $commitStepCount,
+        'text_command_count' => DB::table('v_ai_text_commands')->where('resource_id', $resourceId)->count(),
+        'outbox_commit_count' => DB::table('v_outbox')
+            ->where('aggregate_id', $resourceId)
+            ->where('type', 'office.text_command_committed')
+            ->count(),
+        'owner_route' => $routeRow !== null ? [
+            'command_id' => $routeRow->command_id,
+            'receipt_id' => $routeRow->receipt_id,
+            'owner_key' => $routeRow->owner_key,
+        ] : null,
+        'revision' => $revision,
+        'epoch' => $epoch,
+        'p42_text' => $p42Text,
+    ]);
 });

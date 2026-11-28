@@ -233,6 +233,8 @@ test('channel emulator keeps a partial unpublished, dedupes the final message, a
         $eventHijack = 'event-4-'.$suffix;
         $eventReaderFinal = 'event-9-'.$suffix;
 
+        $expectedChannel = getenv('STAND_PROFILE') === 'ai-agentools' ? 'agentools' : 'laravel-ai';
+
         $partial = postChannelEvent($app, $writerToken, [
             'session_id' => $channelSession,
             'event_id' => $eventPartial,
@@ -243,7 +245,7 @@ test('channel emulator keeps a partial unpublished, dedupes the final message, a
             ->and($partial['json']['published'])->toBeFalse()
             ->and($partial['json']['run_id'])->toBeNull()
             ->and($partial['json']['run_count'])->toBe(0)
-            ->and($partial['json']['channel'])->toBe('laravel-ai')
+            ->and($partial['json']['channel'])->toBe($expectedChannel)
             ->and(DB::table('v_ai_runs')->where('effective_subject', $writerSubject)->count())->toBe(0)
             ->and(DB::table('v_ai_text_commands')->where('resource_id', $doc)->count())->toBe(0)
             ->and(DB::table('v_outbox')->where('aggregate_id', $doc)->where('type', 'office.text_command_committed')->count())->toBe(0);
@@ -267,7 +269,7 @@ test('channel emulator keeps a partial unpublished, dedupes the final message, a
         expect($final['status'])->toBe(200, $final['raw'])
             ->and($final['json']['published'])->toBeTrue()
             ->and($final['json']['duplicate'])->toBeFalse()
-            ->and($final['json']['channel'])->toBe('laravel-ai')
+            ->and($final['json']['channel'])->toBe($expectedChannel)
             ->and($final['json']['source_event_id'])->toBe($eventFinal)
             ->and($final['json']['run_count'])->toBe(1);
         $runId = (string) $final['json']['run_id'];
@@ -369,7 +371,7 @@ test('channel emulator keeps a partial unpublished, dedupes the final message, a
         expect($reconnect->getStatusCode())->toBe(200, (string) $reconnect->getContent());
         $run = json_decode((string) $reconnect->getContent(), true, 512, JSON_THROW_ON_ERROR)['data'];
         expect($run['run_id'])->toBe($runId)
-            ->and($run['channel'])->toBe('laravel-ai')
+            ->and($run['channel'])->toBe($expectedChannel)
             ->and($run['confirmed_steps'])->toHaveCount(1)
             ->and($run['confirmed_steps'][0]['status'])->toBeIn(['committed', 'completed']);
         $receiptId = (string) $run['confirmed_steps'][0]['execution']['receipt_id'];

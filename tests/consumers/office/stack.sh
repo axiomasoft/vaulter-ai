@@ -370,16 +370,21 @@ ENV
     # Assert node engine and Docker browser asset presence when browser tooling is included cleanly.
     node -e 'const p=process.versions.node.split(".").map(Number); if (p[0]<24 && p[0]!==26) { console.error("unexpected node"); }' >&2
 
-    # Verify forbidden packages absent in locked host manifest.
+    # Verify required packages present and forbidden packages absent in locked host manifest.
     python3 - "$PROFILES_FILE" "$profile" "$run_dir/host/composer.lock" >&2 <<'PY'
 import json
 import pathlib
 import sys
 
 profiles_doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
-forbidden = set(profiles_doc['profiles'][sys.argv[2]].get('forbidden_packages', []))
+profile_cfg = profiles_doc['profiles'][sys.argv[2]]
+required = set(profile_cfg.get('composer_packages', []))
+forbidden = set(profile_cfg.get('forbidden_packages', []))
 lock = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding='utf-8'))
 locked_names = {pkg['name'] for pkg in lock.get('packages', [])}
+missing = sorted(required - locked_names)
+if missing:
+    raise SystemExit(f'Required packages missing from lockfile for {sys.argv[2]}: {missing}')
 hits = sorted(forbidden & locked_names)
 if hits:
     raise SystemExit(f'Forbidden packages leaked into lockfile for {sys.argv[2]}: {hits}')
@@ -438,6 +443,43 @@ cmd_test_run() {
     port="$(grep -E '^OWNER_HTTP_PORT=' "$run_dir/.env" | cut -d= -f2)"
     fix_tok="$(grep -E '^FIXTURE_TOKEN=' "$run_dir/.env" | cut -d= -f2)"
     profile="$(grep -E '^STAND_PROFILE=' "$run_dir/.env" | cut -d= -f2)"
+
+    log "Verifying profile [$profile] executor and package composition..."
+    local readyz_json installed_file
+    readyz_json="$(curl --silent --show-error --fail "http://127.0.0.1:${port}/_fixture/readyz")"
+    installed_file="$run_dir/.installed.json"
+    compose_for_run "$run_dir" exec -T owner-http cat /app/vendor/composer/installed.json > "$installed_file"
+    python3 - "$PROFILES_FILE" "$profile" "$run_dir/host/composer.lock" "$readyz_json" "$installed_file" >&2 <<'PY'
+import json
+import pathlib
+import sys
+
+profiles_doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+profile_cfg = profiles_doc['profiles'][sys.argv[2]]
+expected_executor = profile_cfg['executor']
+required = set(profile_cfg.get('composer_packages', []))
+forbidden = set(profile_cfg.get('forbidden_packages', []))
+
+lock = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding='utf-8'))
+locked_names = {pkg['name'] for pkg in lock.get('packages', [])}
+missing = sorted(required - locked_names)
+assert not missing, f'Missing required packages in composer.lock for {sys.argv[2]}: {missing}'
+hits = sorted(forbidden & locked_names)
+assert not hits, f'Forbidden packages in composer.lock for {sys.argv[2]}: {hits}'
+
+readyz = json.loads(sys.argv[4])
+assert readyz.get('status') == 'ready', readyz
+assert readyz.get('executor') == expected_executor, f'Executor mismatch: expected {expected_executor}, got {readyz}'
+
+installed = json.loads(pathlib.Path(sys.argv[5]).read_text(encoding='utf-8'))
+inst_pkgs = installed.get('packages', installed if isinstance(installed, list) else [])
+inst_names = {pkg.get('name', '') for pkg in inst_pkgs if isinstance(pkg, dict)}
+inst_hits = sorted(forbidden & inst_names)
+assert not inst_hits, f'Forbidden packages in installed.json for {sys.argv[2]}: {inst_hits}'
+inst_missing = sorted(required - inst_names)
+assert not inst_missing, f'Missing required packages in installed.json for {sys.argv[2]}: {inst_missing}'
+PY
+    rm -f "$installed_file"
 
     log "Running stand tests for [$run_id] (profile=$profile mode=$mode)..."
     local seed_json
@@ -619,6 +661,11 @@ assert vr['outcome'] == 'passed', vr
 PY
     fi
 
+    if [[ "$profile" == "ai-agentools" ]]; then
+        log "Running AgenTools real-HTTP recovery, loopback drop proxy, manual decision, and ACL checks [$run_id]..."
+        OWNER_HTTP_URL="http://127.0.0.1:${port}" FIXTURE_TOKEN="$fix_tok" python3 "$STAND_DIR/tests/agentools_http_recovery.py" >&2
+    fi
+
     log "Running in-container PHP consumer suite (ProposalDecisionTest, FinalMessageTest, ChannelChatLinkTest) on PG 18.7 + queue:work..."
     compose_for_run "$run_dir" build php-test >&2
     if ! compose_for_run "$run_dir" --profile test run --rm php-test >&2; then
@@ -665,19 +712,45 @@ cmd_test() {
     local artifacts_json
     artifacts_json="$(php "$STAND_DIR/bin/build-artifacts.php" --out="$_STACK_ARTIFACTS_DIR")"
 
-    local entry profile mode run_id
-    for entry in "ai-text:sigkill-recovery" "ai-sheets:standard" "ai-collaboration:standard"; do
+    local entry profile mode run_id step_rc clean_rc
+    local matrix_failed=0
+    local -a outcomes=()
+    for entry in "ai-text:sigkill-recovery" "ai-sheets:standard" "ai-collaboration:standard" "ai-agentools:standard"; do
         profile="${entry%%:*}"
         mode="${entry#*:}"
         log "=== Consumer stand matrix: profile=[$profile] mode=[$mode] ==="
-        run_id="$(cmd_prepare "$profile" "$artifacts_json")"
+        step_rc=0
+        run_id=""
+        run_id="$(cmd_prepare "$profile" "$artifacts_json")" || step_rc=$?
+        if ((step_rc != 0)) || [[ -z "$run_id" ]]; then
+            ((step_rc == 0)) && step_rc=1
+            outcomes+=("${profile}:FAIL(prepare=${step_rc})")
+            matrix_failed=1
+            continue
+        fi
         _STACK_ACTIVE_RUNS+=("$run_id")
-        cmd_up "$run_id"
-        cmd_test_run "$run_id" "$mode"
-        cmd_clean "$run_id"
+        set +e
+        (set -e; cmd_up "$run_id"; cmd_test_run "$run_id" "$mode")
+        step_rc=$?
+        set -e
+        clean_rc=0
+        cmd_clean "$run_id" || clean_rc=$?
         _STACK_ACTIVE_RUNS=()
+        if ((step_rc != 0)); then
+            outcomes+=("${profile}:FAIL(exit=${step_rc})")
+            matrix_failed=1
+        elif ((clean_rc != 0)); then
+            outcomes+=("${profile}:FAIL(clean=${clean_rc})")
+            matrix_failed=1
+        else
+            outcomes+=("${profile}:PASS")
+        fi
     done
-    log "Full consumer stand matrix PASSED across ai-text, ai-sheets, ai-collaboration"
+    log "Consumer stand matrix outcomes: ${outcomes[*]}"
+    if ((matrix_failed != 0)); then
+        die "Consumer stand matrix FAILED (${outcomes[*]})"
+    fi
+    log "Full consumer stand matrix PASSED across ai-text, ai-sheets, ai-collaboration, ai-agentools"
 }
 
 cmd_down() {

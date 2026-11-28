@@ -36,11 +36,16 @@ Route::get('/_fixture/readyz', static function (OfficeRegistry $registry): JsonR
     }
 
     $expectedExecutor = $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai';
-    if ($registry->executor($expectedExecutor) === null) {
+    $forbiddenExecutor = $profile === 'ai-agentools' ? 'laravel-ai' : 'agentools';
+    if ($registry->executor($expectedExecutor) === null || $registry->executor($forbiddenExecutor) !== null) {
         return response()->json(['status' => 'not_ready'], 503);
     }
 
-    return response()->json(['status' => 'ready']);
+    return response()->json([
+        'status' => 'ready',
+        'profile' => $profile,
+        'executor' => $expectedExecutor,
+    ]);
 });
 
 $renderWorkspacePanel = static function (
