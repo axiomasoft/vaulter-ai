@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 use Illuminate\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
-use Laravel\Ai\ObjectSchema;
 use Illuminate\Support\Facades\Config;
+use Laravel\Ai\ObjectSchema;
 use Laravel\Ai\Tools\Request;
 use Laravel\Ai\Tools\ToolNameResolver;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
