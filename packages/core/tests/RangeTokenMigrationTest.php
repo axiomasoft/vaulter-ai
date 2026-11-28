@@ -8,6 +8,7 @@ use Orchestra\Testbench\TestCase;
 use PgSql\Connection;
 use PgSql\Result;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ReadPage;
@@ -15,8 +16,14 @@ use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Schema\OfficeCoreSchema;
+use Vaulter\Ai\Documents\Persistence\VaulterTransactionRunner;
 use Vaulter\Ai\Tests\Support\FixedClock;
+use Vaulter\Configuration\DatabaseOptions;
+use Vaulter\Configuration\TenancyOptions;
+use Vaulter\Contracts\Tenancy\TenantResolver;
+use Vaulter\Database\VaulterDatabase;
 use Vaulter\Testing\Support\SuiteDatabaseConnection;
+use Vaulter\Testing\Tenancy\MutableTenantResolver;
 
 uses(TestCase::class);
 
@@ -224,6 +231,42 @@ test('SQLite restores the original table, ciphertext and indexes when failure fo
         ->and($conn->select("SELECT type, name, sql FROM sqlite_master WHERE type = 'index' ORDER BY name"))
         ->toEqual(array_values(array_filter($before, static fn (object $entry): bool => $entry->type === 'index')));
 })->group('p32:sqlite');
+
+test('PostgreSQL locks the read-token table first in both migration directions on the shared RLS connection', function (): void {
+    $config = $this->app['config'];
+    $config->set('vaulter.database.connection', 'range_tokens');
+    $config->set('vaulter.tenancy.rls', true);
+    $this->app->instance(DatabaseOptions::class, DatabaseOptions::fromArray($config->get('vaulter.database')));
+    $this->app->instance(TenancyOptions::class, TenancyOptions::fromArray($config->get('vaulter.tenancy')));
+    $this->app->instance(TenantResolver::class, new MutableTenantResolver);
+    $this->app->scoped(TransactionRunner::class, VaulterTransactionRunner::class);
+
+    $db = $this->app->make(OfficeDatabase::class);
+    $conn = $db->connection();
+    $table = rangeTokenTable($db);
+    $migration = rangeTokenMigration();
+
+    expect($conn)->toBe($this->app->make(VaulterDatabase::class)->connection());
+
+    try {
+        createLegacyReadTokenTable($db);
+        $conn->enableQueryLog();
+        $db->transaction(static fn () => null);
+        expect($conn->getQueryLog()[0]['query'] ?? null)->toBe("SELECT set_config('vaulter.tenant_id', ?, true)");
+
+        $firstQueries = [];
+        foreach (['up', 'down'] as $direction) {
+            $conn->flushQueryLog();
+            $migration->{$direction}();
+            $firstQueries[$direction] = $conn->getQueryLog()[0]['query'] ?? null;
+        }
+
+        $lock = "LOCK TABLE {$table} IN ACCESS EXCLUSIVE MODE";
+        expect($firstQueries)->toBe(['up' => $lock, 'down' => $lock]);
+    } finally {
+        $conn->statement("DROP TABLE IF EXISTS {$table}");
+    }
+})->group('engine:pgsql');
 
 test('PostgreSQL serializes a concurrent range insert with downgrade in both orders', function (): void {
     $db = $this->app->make(OfficeDatabase::class);
