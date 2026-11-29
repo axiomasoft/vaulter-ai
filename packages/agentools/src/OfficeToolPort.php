@@ -112,6 +112,20 @@ final readonly class OfficeToolPort implements ToolPort
         }
 
         $profile = $this->policy->profile($this->context);
+        $input = $this->toStdClass($arguments);
+        if ($operation === OfficeOperation::Prepare && $this->runId !== null) {
+            $replayed = $this->replayPreparedStepIfPresent($input, $idempotencyKey);
+            if ($replayed !== null) {
+                return $replayed;
+            }
+        }
+        if ($operation === OfficeOperation::Read && $this->runId !== null) {
+            $replayedRead = $this->replayReadStepIfPresent($input, $idempotencyKey);
+            if ($replayedRead !== null) {
+                return $replayedRead;
+            }
+        }
+
         $features = $profile->additionalReadSelectors;
         if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
             $features[] = 'sheet.fill_formula@2';
@@ -191,14 +205,6 @@ final readonly class OfficeToolPort implements ToolPort
             return $this->handleCommit($arguments, $idempotencyKey);
         }
 
-        $input = $this->toStdClass($arguments);
-        if ($operation === OfficeOperation::Prepare && $this->runId !== null) {
-            $replayed = $this->replayPreparedStepIfPresent($input, $idempotencyKey);
-            if ($replayed !== null) {
-                return $replayed;
-            }
-        }
-
         $response = $this->office->handle($this->context, new OfficeRequest(1, $operation, $input));
         $this->recordStep($operation, $input, $response, $idempotencyKey, $startedAt);
 
@@ -269,6 +275,49 @@ final readonly class OfficeToolPort implements ToolPort
         if (! is_string($readToken) || $proposal->readTokenHashHex === null
             || ! hash_equals($proposal->readTokenHashHex, hash('sha256', $readToken))) {
             return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::IdempotencyConflict));
+        }
+
+        /** @var array<string, mixed> $rawResult */
+        return ToolExecutionResult::success($rawResult);
+    }
+
+    private function replayReadStepIfPresent(stdClass $input, string $idempotencyKey): ?ToolExecutionResult
+    {
+        if ($this->context === null || $this->runId === null) {
+            return null;
+        }
+
+        $existing = $this->runs->findStepByActionKey($this->context, $this->runId, $idempotencyKey);
+        if ($existing === null || $existing->operation !== OfficeOperation::Read
+            || $existing->state !== 'finished' || $existing->compactResult === null
+            || ($existing->compactResult['ok'] ?? false) !== true) {
+            return null;
+        }
+
+        $resourceId = $input->resource_id ?? null;
+        $savedResourceId = $existing->resumeInput['resource_id'] ?? $existing->resourceId;
+        if (! is_string($resourceId) || $resourceId === '' || ($savedResourceId !== null && $savedResourceId !== $resourceId)) {
+            return null;
+        }
+
+        $savedSelector = $existing->resumeInput['selector'] ?? null;
+        $currentSelector = $input->selector ?? null;
+        if (is_array($savedSelector)) {
+            $savedSelector = json_encode($savedSelector, JSON_THROW_ON_ERROR);
+        }
+        if (! $currentSelector instanceof stdClass
+            || (is_string($savedSelector) && $savedSelector !== json_encode($currentSelector, JSON_THROW_ON_ERROR))) {
+            return null;
+        }
+
+        $entry = $this->directory->findAccessible($this->context, $resourceId, 'view');
+        if ($entry === null) {
+            return null;
+        }
+
+        $rawResult = $existing->compactResult['result'] ?? null;
+        if (! is_array($rawResult) || ! is_string($rawResult['read_token'] ?? null)) {
+            return null;
         }
 
         /** @var array<string, mixed> $rawResult */
