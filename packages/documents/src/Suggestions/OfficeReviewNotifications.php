@@ -9,6 +9,7 @@ use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\ProposalCommitGuard;
 use Vaulter\Ai\Core\Contracts\TransactionalProposalSuggestions;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandOutcome;
@@ -18,18 +19,17 @@ use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
-use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\OfficeSettlementReader;
-use Vaulter\Ai\Documents\Data\TerminalSettlement;
+use Vaulter\Ai\Documents\Data\OwnerCommandState;
 use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
 
 /** Writes desired versions only. Review is called by the background reconciler. */
-final readonly class OfficeReviewNotifications implements TransactionalProposalSuggestions
+final readonly class OfficeReviewNotifications implements ProposalCommitGuard, TransactionalProposalSuggestions
 {
     public const string TABLE = 'ai_review_projections';
 
@@ -80,14 +80,14 @@ final readonly class OfficeReviewNotifications implements TransactionalProposalS
             if (! $this->forProposal($proposal)->whereIn('phase', ['prepared', 'approved'])->exists()) {
                 return;
             }
-            $settlement = $this->settlement($proposal);
-            if ($settlement !== null && $settlement->state === $outcome->state && $settlement->receiptId === $outcome->receiptId) {
+            $settlement = $this->ownerCommand($proposal);
+            if ($settlement?->settledAt !== null && $settlement->state === $outcome->state && $settlement->receiptId === $outcome->receiptId) {
                 $this->recordSettlement($proposal, $settlement, $scope->commandId);
             }
         }, $scope->context->tenantId);
     }
 
-    public function settlement(StoredProposal $proposal): ?TerminalSettlement
+    public function ownerCommand(StoredProposal $proposal): ?OwnerCommandState
     {
         $bound = $this->routes->boundForProposal($proposal);
         $owner = $bound === null ? null : $this->registry->owner($bound->route->ownerKey);
@@ -95,16 +95,19 @@ final readonly class OfficeReviewNotifications implements TransactionalProposalS
         return $owner instanceof OfficeSettlementReader ? $owner->lookup($bound) : null;
     }
 
-    public function recordSettlement(StoredProposal $proposal, TerminalSettlement $settlement, ?string $commandId): void
+    public function recordSettlement(StoredProposal $proposal, OwnerCommandState $settlement, ?string $commandId): void
     {
+        if ($settlement->settledAt === null) {
+            return;
+        }
         if ($settlement->receiptId !== null && ($bound = $this->routes->boundForProposal($proposal)) !== null) {
             $this->routes->settleBound($bound, $settlement->receiptId);
         }
         $phase = self::settlementPhase($settlement);
-        $this->advance($proposal, $phase, $settlement->occurredAt, $commandId, $settlement->receiptId, $settlement->reason?->value);
+        $this->advance($proposal, $phase, $settlement->settledAt, $commandId, $settlement->receiptId, $settlement->reason?->value);
     }
 
-    public static function settlementPhase(TerminalSettlement $settlement): string
+    public static function settlementPhase(OwnerCommandState $settlement): string
     {
         return $settlement->state === 'committed' ? 'committed' : match ($settlement->reason) {
             ErrorCode::ResourceUnavailable, ErrorCode::UnsupportedContent => 'unavailable',
@@ -123,32 +126,14 @@ final readonly class OfficeReviewNotifications implements TransactionalProposalS
         $this->advance($proposal, 'superseded', $now, reason: $reason);
     }
 
-    /** Null means the journal state could not be verified. */
-    public function pendingOwnerCommand(StoredProposal $proposal, ?CallContext $initiator): ?bool
+    public function blocksCommit(StoredProposal $proposal): bool
     {
-        $bound = $this->routes->boundForProposal($proposal);
-        if ($bound === null) {
-            return false;
-        }
-        if ($bound->route->receiptId !== null) {
-            return true;
-        }
-        if (($proposal->plan->preconditions['write_mode'] ?? null) !== 'journal') {
-            return false;
-        }
-        $owner = $this->registry->owner($bound->route->ownerKey);
-        if ($initiator === null || $owner === null) {
-            return null;
-        }
+        return $this->eligible($proposal->plan) && $this->forProposal($proposal)->where('phase', 'superseded')->exists();
+    }
 
-        try {
-            $owner->status(new CommandScope($initiator, $bound->route->resourceId, $bound->route->commandId, $bound->route->fingerprint));
-
-            // A command appeared after the settlement lookup. Let the next sweep reconcile it.
-            return true;
-        } catch (OfficeException $failure) {
-            return $failure->errorCode === ErrorCode::OperationUnknown ? false : null;
-        }
+    public function hasOwnerCommand(StoredProposal $proposal): bool
+    {
+        return $this->eligible($proposal->plan) && $this->ownerCommand($proposal) !== null;
     }
 
     public function eligible(PreparedPlan $plan): bool

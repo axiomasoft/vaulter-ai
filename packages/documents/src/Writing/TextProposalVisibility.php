@@ -24,8 +24,11 @@ final readonly class TextProposalVisibility implements ProposalTargetVisibility
     public function canView(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal): bool
     {
         $plan = $proposal->plan;
-        if ($plan->command !== ReplaceExact::COMMAND || ! $proposal->hasPayload) {
+        if ($plan->command !== ReplaceExact::COMMAND) {
             return true;
+        }
+        if (! $proposal->hasPayload) {
+            return false;
         }
 
         $blockId = $plan->preconditions['block_id'] ?? null;

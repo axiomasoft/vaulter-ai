@@ -6,11 +6,18 @@ namespace Vaulter\Ai\Core\Persistence;
 
 use Illuminate\Database\Query\Builder;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\ProposalCommitGuard;
 use Vaulter\Ai\Core\Data\CommandScope;
 
 final readonly class ApprovedDispatches
 {
-    public function __construct(private OfficeDatabase $db, private OwnerRoutes $routes, private Clock $clock) {}
+    public function __construct(
+        private OfficeDatabase $db,
+        private OwnerRoutes $routes,
+        private Clock $clock,
+        private Proposals $proposals,
+        private ?ProposalCommitGuard $commitGuard = null,
+    ) {}
 
     public function claim(CommandScope $scope, string $proposalId): ?string
     {
@@ -40,6 +47,14 @@ final readonly class ApprovedDispatches
     public function finish(CommandScope $scope, string $proposalId, string $lease, string $state, ?string $receiptId = null): bool
     {
         return $this->db->transaction(function () use ($scope, $proposalId, $lease, $state, $receiptId): bool {
+            if ($state === 'exhausted') {
+                // Serialize the terminal decision with direct commits and review reconciliation.
+                $proposal = $this->proposals->findInTransaction($scope->context, $scope->resourceId, $proposalId, lock: true);
+                if ($proposal === null || $this->routes->find($scope)?->receiptId !== null
+                    || $this->commitGuard?->hasOwnerCommand($proposal) === true) {
+                    return false;
+                }
+            }
             $query = $this->query($scope, $proposalId)
                 ->where('state', 'leased')->where('lease_token', $lease);
             if ($this->db->driver() === 'pgsql' && (clone $query)->lockForUpdate()->first(['event_id']) === null) {

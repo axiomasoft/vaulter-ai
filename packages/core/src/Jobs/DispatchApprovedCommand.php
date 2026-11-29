@@ -80,10 +80,9 @@ final class DispatchApprovedCommand implements ShouldQueue
 
                 return;
             }
-            if ($outcome === null) {
-                $commit->authorize($scope, $proposal);
-            }
-            $outcome = $commit->execute($scope, $proposal, $route, $route->proposalId, $proposal->plan->digest, $outcome);
+            $outcome = $commit->execute(
+                $scope, $proposal, $route, $route->proposalId, $proposal->plan->digest, $outcome, dispatchLease: $lease,
+            );
             if ($outcome->state === 'running') {
                 if ($dispatches->finish($scope, $this->proposalId, $lease, 'ready')) {
                     $this->release(5);

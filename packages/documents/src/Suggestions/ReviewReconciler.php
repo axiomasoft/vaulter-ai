@@ -114,7 +114,8 @@ final readonly class ReviewReconciler
             }
             if ($proposal->decision === 'approved') {
                 $dispatch = $this->db->query('ai_dispatches')->where('proposal_id', $row->proposal_id)->first(['state', 'lease_until']);
-                if (($settlement = $this->notifications->settlement($proposal)) !== null) {
+                $settlement = $this->notifications->ownerCommand($proposal);
+                if ($settlement?->settledAt !== null) {
                     $this->notifications->recordSettlement($proposal, $settlement, $proposal->decisionCommandId);
 
                     return;
@@ -123,17 +124,12 @@ final readonly class ReviewReconciler
                 $expired = new DateTimeImmutable($proposal->plan->expiresAt) <= $now;
                 $leased = ($dispatch->state ?? null) === 'leased'
                     && $this->db->parseUtcTimestamp($dispatch->lease_until) > $now;
-                if (($exhausted || $expired) && ! $leased) {
-                    $initiator = ($proposal->plan->preconditions['write_mode'] ?? null) === 'journal'
-                        ? $this->initiator($proposal) : null;
-                    $pending = $this->notifications->pendingOwnerCommand($proposal, $initiator);
-                    if ($pending === false || ($pending === null && $exhausted)) {
-                        $this->notifications->supersede(
-                            $proposal, $now, $expired ? ErrorCode::ProposalExpired->value : 'dispatch_exhausted',
-                        );
+                if ($settlement === null && ($exhausted || $expired) && ! $leased) {
+                    $this->notifications->supersede(
+                        $proposal, $now, $expired ? ErrorCode::ProposalExpired->value : 'dispatch_exhausted',
+                    );
 
-                        return;
-                    }
+                    return;
                 }
             }
             $this->current($row)->update(['reconcile_at' => $this->db->utcTimestamp($now->modify('+1 minute'))]);
@@ -471,13 +467,13 @@ final readonly class ReviewReconciler
                 'approved' => 'approved',
                 default => 'prepared',
             };
-            $settlement = $phase === 'approved' ? $this->notifications->settlement($proposal) : null;
+            $settlement = $phase === 'approved' ? $this->notifications->ownerCommand($proposal) : null;
             $at = $phase === 'prepared' ? $proposal->createdAt : $proposal->decidedAt;
             $receipt = null;
             $reason = null;
-            if ($settlement !== null) {
+            if ($settlement?->settledAt !== null) {
                 $phase = OfficeReviewNotifications::settlementPhase($settlement);
-                $at = $settlement->occurredAt;
+                $at = $settlement->settledAt;
                 $receipt = $settlement->receiptId;
                 $reason = $settlement->reason?->value;
             }

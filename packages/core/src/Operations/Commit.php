@@ -7,8 +7,10 @@ namespace Vaulter\Ai\Core\Operations;
 use DateTimeImmutable;
 use LogicException;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\GuardedCommandOwner;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
+use Vaulter\Ai\Core\Contracts\ProposalCommitGuard;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionalProposalSuggestions;
@@ -24,6 +26,7 @@ use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
@@ -38,8 +41,10 @@ final readonly class Commit
         private Proposals $proposals,
         private OwnerRoutes $routes,
         private Clock $clock,
+        private OfficeDatabase $db,
         private ?ProposalApprovalPolicy $approvalPolicy = null,
         private ?ProposalSuggestionPort $suggestions = null,
+        private ?ProposalCommitGuard $commitGuard = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -77,7 +82,8 @@ final readonly class Commit
             }
             $route = $this->routes->bind($scope, $plan);
         } else {
-            $outcome = $this->authorizeRoute($scope, $proposal, $route, $proposalId, $digest);
+            $this->editableResource($scope, $proposal);
+            $outcome = $this->recordedOutcome($scope, $proposal, $route, $proposalId, $digest);
         }
 
         $outcome = $this->execute($scope, $proposal, $route, $proposalId, $digest, $outcome);
@@ -182,15 +188,39 @@ final readonly class Commit
         string $proposalId,
         string $digest,
         ?CommandOutcome $recorded = null,
+        ?string $dispatchLease = null,
     ): CommandOutcome {
         $outcome = $recorded;
         if ($outcome === null) {
             $this->assertRoute($scope, $proposal, $route, $proposalId, $digest);
+            $this->authorize($scope, $proposal);
             if (new DateTimeImmutable($proposal->plan->expiresAt) <= $this->clock->now()) {
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
             $owner = $this->registry->owner($route->ownerKey) ?? throw OfficeException::temporarilyUnavailable();
-            $outcome = $owner->commit($scope, $proposal->plan);
+            $assertCanCommit = function () use ($scope, $route, $proposalId, $digest, $dispatchLease): void {
+                $proposal = $this->proposals->findInTransaction($scope->context, $scope->resourceId, $proposalId, lock: true)
+                    ?? throw OfficeException::resourceUnavailable();
+                $this->assertRoute($scope, $proposal, $route, $proposalId, $digest);
+                $dispatch = $this->db->query('ai_dispatches')->where('proposal_id', $proposalId)->lockForUpdate()
+                    ->first(['state', 'lease_token', 'lease_until']);
+                if (($dispatch->state ?? null) === 'exhausted' || $this->commitGuard?->blocksCommit($proposal) === true) {
+                    throw OfficeException::preconditionFailed();
+                }
+                if ($dispatchLease !== null && (($dispatch->state ?? null) !== 'leased' || $dispatch->lease_token !== $dispatchLease
+                    || $this->db->parseUtcTimestamp($dispatch->lease_until) <= $this->clock->now())) {
+                    throw OfficeException::temporarilyUnavailable();
+                }
+                if (! $proposal->hasPayload) {
+                    throw OfficeException::resourceUnavailable();
+                }
+            };
+            if ($owner instanceof GuardedCommandOwner) {
+                $outcome = $owner->commitGuarded($scope, $proposal->plan, $assertCanCommit);
+            } else {
+                $this->db->transaction($assertCanCommit, $scope->context->tenantId);
+                $outcome = $owner->commit($scope, $proposal->plan);
+            }
         }
         if ($outcome->commandId !== $scope->commandId) {
             throw OfficeException::temporarilyUnavailable();

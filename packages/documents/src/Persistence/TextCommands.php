@@ -21,7 +21,7 @@ use Vaulter\Ai\Core\Persistence\BinaryExpression;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
-use Vaulter\Ai\Documents\Data\TerminalSettlement;
+use Vaulter\Ai\Documents\Data\OwnerCommandState;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Database\VaulterDatabase;
@@ -39,7 +39,7 @@ final readonly class TextCommands
         private Clock $clock,
     ) {}
 
-    public function lookup(BoundOwnerRoute $bound): ?TerminalSettlement
+    public function lookup(BoundOwnerRoute $bound): ?OwnerCommandState
     {
         $route = $bound->route;
         if ($route->ownerKey !== SingleTextOwner::KEY) {
@@ -63,7 +63,7 @@ final readonly class TextCommands
             return null;
         }
         if ($row->state === 'rejected' && $route->receiptId === null) {
-            return new TerminalSettlement('rejected', null, null, ErrorCode::from(QueryRecord::str($row, 'reason')), $at);
+            return new OwnerCommandState('rejected', null, null, ErrorCode::from(QueryRecord::str($row, 'reason')), $at);
         }
         $receipt = QueryRecord::nullableString($row, 'receipt_id');
         if ($row->state !== 'committed' || $receipt === null || ($route->receiptId !== null && $route->receiptId !== $receipt)
@@ -71,7 +71,7 @@ final readonly class TextCommands
             return null;
         }
 
-        return new TerminalSettlement('committed', $receipt, new Marker($bound->generation, QueryRecord::int($row, 'source_position')), null, $at);
+        return new OwnerCommandState('committed', $receipt, new Marker($bound->generation, QueryRecord::int($row, 'source_position')), null, $at);
     }
 
     public function findOutcome(CommandScope $scope): ?CommandOutcome

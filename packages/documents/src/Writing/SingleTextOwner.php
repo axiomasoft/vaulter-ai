@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents\Writing;
 
+use Closure;
 use DateTimeImmutable;
 use Illuminate\Support\Str;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
-use Vaulter\Ai\Core\Contracts\CommandOwner;
+use Vaulter\Ai\Core\Contracts\GuardedCommandOwner;
 use Vaulter\Ai\Core\Contracts\TextVerificationEvidence;
 use Vaulter\Ai\Core\Data\BoundOwnerRoute;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -24,7 +25,7 @@ use Vaulter\Ai\Documents\Commands\DeleteBlock;
 use Vaulter\Ai\Documents\Commands\InsertBlock;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\OfficeSettlementReader;
-use Vaulter\Ai\Documents\Data\TerminalSettlement;
+use Vaulter\Ai\Documents\Data\OwnerCommandState;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Persistence\TextCommands;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
@@ -40,7 +41,7 @@ use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Events\EventRecorder;
 use Vaulter\ValueObjects\Events\EventScope;
 
-final readonly class SingleTextOwner implements CommandOwner, OfficeSettlementReader, TextVerificationEvidence
+final readonly class SingleTextOwner implements GuardedCommandOwner, OfficeSettlementReader, TextVerificationEvidence
 {
     public const string KEY = 'documents.single_text@1';
 
@@ -66,11 +67,16 @@ final readonly class SingleTextOwner implements CommandOwner, OfficeSettlementRe
 
     public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome
     {
+        return $this->commitGuarded($scope, $plan, static function (): void {});
+    }
+
+    public function commitGuarded(CommandScope $scope, PreparedPlan $plan, Closure $assertCanCommit): CommandOutcome
+    {
         $resource = $this->access->resource($scope->context, $scope->resourceId);
         try {
             return $this->access->drive($scope->context, $resource)->extension(DriveDocumentMutation::class)->run(
                 $scope->resourceId,
-                fn (LockedDocumentMutation $locked, DriveContext $drive): CommandOutcome => $this->decideLocked($locked, $drive, $scope, $plan),
+                fn (LockedDocumentMutation $locked, DriveContext $drive): CommandOutcome => $this->decideLocked($locked, $drive, $scope, $plan, $assertCanCommit),
             );
         } catch (NodeNotFoundException) {
             throw OfficeException::resourceUnavailable();
@@ -81,14 +87,21 @@ final readonly class SingleTextOwner implements CommandOwner, OfficeSettlementRe
         }
     }
 
-    private function decideLocked(LockedDocumentMutation $locked, DriveContext $drive, CommandScope $scope, PreparedPlan $plan): CommandOutcome
-    {
+    /** @param Closure(): void $assertCanCommit */
+    private function decideLocked(
+        LockedDocumentMutation $locked,
+        DriveContext $drive,
+        CommandScope $scope,
+        PreparedPlan $plan,
+        Closure $assertCanCommit,
+    ): CommandOutcome {
         $db = $locked->connection();
         $fingerprint = RequestFingerprint::of($plan->command, $plan->proposalId, $plan->digest);
         $existing = $this->commands->outcome($db, $scope, $plan->proposalId, $fingerprint);
         if ($existing !== null) {
             return $existing;
         }
+        $assertCanCommit();
 
         $state = $locked->snapshot();
         $conditions = $plan->preconditions;
@@ -302,7 +315,7 @@ final readonly class SingleTextOwner implements CommandOwner, OfficeSettlementRe
         ];
     }
 
-    public function lookup(BoundOwnerRoute $route): ?TerminalSettlement
+    public function lookup(BoundOwnerRoute $route): ?OwnerCommandState
     {
         return $this->commands->lookup($route);
     }

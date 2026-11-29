@@ -898,7 +898,9 @@ final readonly class OfficeWorkspaceService
             }
         }
 
-        $verification = $this->buildVerificationView($initiator, $plan->resourceId, $receiptId, $ownerKey, $linkedVerify);
+        $verification = $this->buildVerificationView(
+            $initiator, $plan->resourceId, $receiptId, $ownerKey, $linkedVerify, includeChecks: $proposal->hasPayload,
+        );
 
         $expired = new DateTimeImmutable($plan->expiresAt) <= $now;
         $canDecide = $plan->approval === ApprovalMode::Human
@@ -999,7 +1001,7 @@ final readonly class OfficeWorkspaceService
         $proposalHidden = $storedProposal !== null && ! $this->canViewProposal($viewer, $entry, $storedProposal);
         $proposalView = $storedProposal !== null && ! $proposalHidden
             ? $this->formatProposal($viewer, $entry, $storedProposal) : null;
-        $canShowEvidence = ! $proposalHidden && ($storedProposal?->hasPayload ?? true);
+        $canShowEvidence = ! $proposalHidden && ($proposalId === null || $storedProposal?->hasPayload === true);
 
         $base = null;
         if ($proposalView !== null && is_array($proposalView['base'] ?? null)) {
@@ -1053,10 +1055,7 @@ final readonly class OfficeWorkspaceService
         /** @var array<string, mixed> $verification */
         $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
             ? $proposalView['verification']
-            : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify);
-        if (! $canShowEvidence) {
-            $verification['checks'] = null;
-        }
+            : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false);
 
         $errorCode = null;
         if (is_string($execution['rejection_reason'] ?? null)) {
@@ -1140,6 +1139,7 @@ final readonly class OfficeWorkspaceService
         ?string $receiptId,
         ?string $ownerKey,
         ?OfficeRunStep $verifyStep,
+        bool $includeChecks,
     ): array {
         if ($verifyStep !== null) {
             $res = $this->stepResultMap($verifyStep);
@@ -1151,7 +1151,7 @@ final readonly class OfficeWorkspaceService
                     'mode' => is_string($res['mode'] ?? null) ? $res['mode'] : null,
                     'outcome' => $outcome,
                     'marker' => $this->extractMarker($res['marker'] ?? null),
-                    'checks' => $res['checks'] ?? null,
+                    'checks' => $includeChecks ? ($res['checks'] ?? null) : null,
                 ];
             }
         }
@@ -1168,7 +1168,7 @@ final readonly class OfficeWorkspaceService
                         'mode' => is_string($verified->mode ?? null) ? $verified->mode : 'at_commit',
                         'outcome' => $outcome,
                         'marker' => $this->extractMarker($verified->marker ?? null),
-                        'checks' => $verified->checks ?? null,
+                        'checks' => $includeChecks ? ($verified->checks ?? null) : null,
                     ];
                 } catch (OfficeException) {
                     // Evidence unavailable or access revoked -> remain unverified without failing view.

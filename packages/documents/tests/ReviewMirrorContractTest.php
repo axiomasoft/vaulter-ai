@@ -15,6 +15,7 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
+use Vaulter\Ai\Core\Persistence\ApprovedDispatches;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
@@ -168,10 +169,15 @@ it('materializes a prefixed mirror and recovers the owner receipt after a crash 
     $this->postJson($url, ['approved' => true, 'digest' => $proposal->digest, 'command_id' => 'edit-1'], $headers)
         ->assertOk()->assertJsonPath('data.won', true);
     $decisionAt = $rows->value('decided_at');
+    $dispatches = app(ApprovedDispatches::class);
+    $scope = new CommandScope($this->fixture->context, $this->fixture->node->id, 'edit-1');
+    $lease = $dispatches->claim($scope, $proposal->proposal_id);
+    expect($lease)->toBeString();
     $receipt = commitMirrorOwner($this->fixture, $proposal);
     expect($this->fixture->snapshot()->stateVersion)->toBe($this->originalVersion + 2);
     $this->fixture->revoke();
     expect($this->fixture->call(OfficeOperation::Status, ['command_id' => 'edit-1'])->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    expect($dispatches->finish($scope, $proposal->proposal_id, $lease, 'exhausted'))->toBeFalse();
     $this->fixedClock->advanceSeconds(3600);
     $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61'])->assertSuccessful();
 
@@ -309,6 +315,31 @@ it('checks the current viewer before exposing a protected proposal in Workspace 
         ->and($resource['latest_read']['data'])->toBeNull();
 });
 
+it('withholds Workspace evidence after the committed proposal payload is pruned', function (): void {
+    $fixture = $this->fixture;
+    $workspace = app(OfficeWorkspaceService::class);
+    $run = createWorkspaceReviewRun($workspace, $fixture);
+    $proposal = $run['resources'][0]['proposal'];
+    $id = $proposal['proposal_id'];
+    $workspace->decideProposal($fixture->context, $id, $proposal['digest'], true, 'pruned-edit');
+    $this->app->call([new DispatchApprovedCommand('61', $id), 'handle']);
+    expect(app(ReviewReconciler::class)->run('61', 10))->toBe(1);
+    $committed = $workspace->showProposal($fixture->context, $id);
+    expect($committed['execution']['owner_status'])->toBe('committed')
+        ->and($committed['diff']['replacement'])->toBe('30')
+        ->and(data_get($committed, 'verification.checks.0.actual'))->toBe('30');
+
+    $this->fixedClock->advanceSeconds(3601);
+    $this->artisan('office:prune-data')->assertSuccessful();
+    expect($this->db->query('ai_proposal_payloads')->where('proposal_id', $id)->exists())->toBeFalse();
+    expect($workspace->listProposals($fixture->context, $fixture->node->id))->toBe([])
+        ->and(fn () => $workspace->showProposal($fixture->context, $id))->toThrow(OfficeException::class);
+    $resource = $workspace->showRun($fixture->context, $run['run_id'])['resources'][0];
+    expect($resource['visible'])->toBeTrue()
+        ->and($resource['proposal'])->toBeNull()
+        ->and($resource['verification']['checks'])->toBeNull();
+});
+
 it('shows reread guidance and disables approval in all Workspace cards for a stale target', function (): void {
     $fixture = $this->fixture;
     $workspace = app(OfficeWorkspaceService::class);
@@ -358,6 +389,12 @@ it('supersedes an approved mirror when dispatch is exhausted or commit expires b
         expect($result->errorCode)->toBe(ErrorCode::ProposalExpired);
     }
 
+    if (! $expire) {
+        config()->set('vaulter-ai.profiles.documents.approval', 'human');
+        expect($fixture->call(OfficeOperation::Commit, $fixture->commitInput($prepared, 'expired-edit'))->errorCode)
+            ->toBe(ErrorCode::PreconditionFailed);
+    }
+
     expect($reconciler->run('61', 10))->toBe(1)
         ->and($reconciler->run('61', 10))->toBe(0)
         ->and($fixture->snapshot()->stateVersion)->toBe($this->originalVersion);
@@ -368,6 +405,18 @@ it('supersedes an approved mirror when dispatch is exhausted or commit expires b
         ->and($desired->reconcile_at)->toBeNull()
         ->and($suggestion->state)->toBe('superseded')
         ->and($suggestion->receipt_id)->toBeNull();
+
+    if (! $expire) {
+        // Exercise the mirror fence independently from the exhausted dispatch.
+        $this->db->query('ai_dispatches')->where('proposal_id', $prepared->proposal_id)->update(['state' => 'ready']);
+        expect($fixture->call(OfficeOperation::Commit, $fixture->commitInput($prepared, 'expired-edit'))->errorCode)
+            ->toBe(ErrorCode::PreconditionFailed);
+        $this->app->call([new DispatchApprovedCommand('61', $prepared->proposal_id), 'handle']);
+        expect($this->db->query('ai_dispatches')->value('state'))->toBe('exhausted')
+            ->and($this->reviewDb->connection()->table($this->reviewDb->table('ai_text_commands'))->where('proposal_id', $prepared->proposal_id)->exists())
+            ->toBeFalse()
+            ->and($fixture->snapshot()->stateVersion)->toBe($this->originalVersion);
+    }
 })->with([
     'expired dispatch' => [true, true],
     'expired direct commit' => [false, true],
@@ -406,6 +455,25 @@ it('keeps the competing browser edit and closes a stale approved target without 
         ->and($this->db->query(OfficeReviewNotifications::TABLE)->where('proposal_id', $prepared->proposal_id)->value('phase'))->toBe('conflict');
 });
 
+it('supersedes an expired unregistered live command after public access is revoked', function (): void {
+    $fixture = $this->fixture;
+    Documents::in($fixture->drive->actingAs($fixture->actor))->collaborationSession($fixture->node);
+    $proposal = $fixture->prepare();
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->run('61', 1))->toBe(1);
+    $workspace = app(OfficeWorkspaceService::class);
+    expect($workspace->decideProposal($fixture->context, $proposal->proposal_id, $proposal->digest, true, 'missing-live-edit', true)['won'])
+        ->toBeTrue()
+        ->and($reconciler->run('61', 1))->toBe(1);
+    $fixture->revoke();
+    $this->fixedClock->advanceSeconds(3601);
+    expect($fixture->call(OfficeOperation::Status, ['command_id' => 'missing-live-edit'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+        ->and($reconciler->run('61', 10))->toBe(1)
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('phase'))->toBe('superseded')
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('reason'))->toBe(ErrorCode::ProposalExpired->value)
+        ->and($this->db->query('ai_owner_routes')->value('receipt_id'))->toBeNull();
+});
+
 it('reconciles a settled live-journal command after public access is revoked', function (): void {
     $fixture = $this->fixture;
     Documents::in($fixture->drive->actingAs($fixture->actor))->collaborationSession($fixture->node);
@@ -416,16 +484,19 @@ it('reconciles a settled live-journal command after public access is revoked', f
     expect($workspace->decideProposal($fixture->context, $proposal->proposal_id, $proposal->digest, true, 'live-edit', true)['won'])->toBeTrue();
     $response = $fixture->call(OfficeOperation::Commit, $fixture->commitInput($proposal, 'live-edit'));
     expect($response->result->state)->toBe('running');
+    $fixture->revoke();
     $this->fixedClock->advanceSeconds(3601);
-    expect($reconciler->run('61', 10))->toBe(1)
+    expect($fixture->call(OfficeOperation::Status, ['command_id' => 'live-edit'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+        ->and($reconciler->run('61', 10))->toBe(1)
         ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('phase'))->toBe('approved');
     $this->fixedClock->advanceSeconds(61);
 
+    $grant = $fixture->drive->access()->grant($fixture->drive->root()->id, new GrantInput(Subject::ofModel($fixture->actor), RoleRegistry::WRITER));
     $claimed = $this->hubAcquireAndClaimNext((string) Str::uuid());
     $settled = $this->hubSettleReplacementCommit($claimed)->assertOk();
     $receipt = $settled->json('receipt_id');
     expect($settled->json('state'))->toBe('committed')->and($receipt)->toBeString();
-    $fixture->revoke();
+    $fixture->drive->access()->revoke($fixture->drive->root()->id, $grant->id);
     expect($fixture->call(OfficeOperation::Status, ['command_id' => 'live-edit'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
         ->and($fixture->call(OfficeOperation::Verify, ['receipt_id' => $receipt, 'mode' => 'at_commit'])->errorCode)->toBe(ErrorCode::ResourceUnavailable);
     expect($reconciler->run('61', 10))->toBe(1);

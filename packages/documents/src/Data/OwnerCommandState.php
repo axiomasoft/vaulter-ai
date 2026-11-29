@@ -8,13 +8,13 @@ use DateTimeImmutable;
 use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 
-final readonly class TerminalSettlement
+final readonly class OwnerCommandState
 {
     public function __construct(
         public string $state,
         public ?string $receiptId,
         public ?Marker $marker,
         public ?ErrorCode $reason,
-        public DateTimeImmutable $occurredAt,
+        public ?DateTimeImmutable $settledAt,
     ) {}
 }

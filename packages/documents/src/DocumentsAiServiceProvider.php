@@ -11,6 +11,7 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
+use Vaulter\Ai\Core\Contracts\ProposalCommitGuard;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ProposalTargetVisibility;
@@ -62,6 +63,7 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->app->scoped(DefaultDocumentScopeResolver::class);
         $this->app->scoped(ProposalSuggestionBridge::class);
         $this->app->scoped(OfficeReviewNotifications::class);
+        $this->app->scopedIf(ProposalCommitGuard::class, OfficeReviewNotifications::class);
         $this->app->scopedIf(ProposalSuggestionPort::class, static function (Container $app): ProposalSuggestionPort {
             $config = $app->make(Repository::class);
             if ($config->get('vaulter-ai-documents.review_mirror.legacy') === true
