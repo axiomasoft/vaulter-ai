@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -34,6 +36,9 @@ use Vaulter\Sheets\Contracts\WorkbookRangeReader;
 use Vaulter\Sheets\Contracts\WorkbookRuntime;
 use Vaulter\Sheets\Data\WorkbookCommand;
 use Vaulter\Sheets\Data\WorkbookMarker;
+use Vaulter\Sheets\Data\WorkbookProblem;
+use Vaulter\Sheets\Projections\PublishCellProjection;
+use Vaulter\Sheets\Runtime\HttpWorkbookRuntime;
 use Vaulter\Sheets\Runtime\RuntimeWire;
 
 uses(OfficeTestCase::class);
@@ -208,6 +213,19 @@ test('budget-v2 sheet_range matches office-cases fields, grid formatting, spill 
     $rangeValidator = new WireValidator(sheetRange: true);
     $cases = officeSheetCases();
 
+    $runtimeCommand = config('vaulter-sheets.runtime_command');
+    $runtime = $this->app->make(WorkbookRuntime::class);
+    $exchanges = [];
+    $counted = Mockery::mock(WorkbookRuntime::class);
+    $counted->shouldReceive('exchange')->andReturnUsing(static function (stdClass $request) use ($runtime, &$exchanges): stdClass {
+        $exchanges[] = $request->operation;
+
+        return $runtime->exchange($request);
+    });
+    $this->app->instance(WorkbookRuntime::class, $counted);
+    $this->app->forgetInstance(WorkbookOperations::class);
+    $this->app->forgetInstance(WorkbookRangeReader::class);
+
     // 1. Read grid!A1:E3 on fresh budget-v2 (unindexed runtime path) and compare with Sheets HTTP /ranges.
     $allFields = ['value', 'formula', 'literal', 'display_text', 'number_format', 'calc_error', 'calculated_position'];
     [$gridPhp] = callRangePhpAndHttp($this, $fixture, [
@@ -301,6 +319,29 @@ test('budget-v2 sheet_range matches office-cases fields, grid formatting, spill 
     $rangeInput['after_receipt'] = $receiptId;
     unset($rangeInput['resource_id']);
 
+    $exchanges = [];
+    Config::set('vaulter-sheets.runtime_command', ['no-sheets-runtime-test-fixture']);
+
+    $a1 = ['selector' => ['kind' => 'sheet_range', 'sheet_id' => 'grid', 'range' => 'A1', 'fields' => $allFields]];
+    [$indexedA1] = callRangePhpAndHttp($this, $fixture, $a1, 200, $rangeValidator);
+    $catalog = $fixture->catalog();
+    $indexedOwner = $fixture->drive->actingAs($fixture->actor)->extension(DriveWorkbookOperations::class);
+    $ownerA1 = $indexedOwner->readMarkedRange($fixture->node->id, 'grid', 'A1', 1, $allFields);
+    $ownerHttp = $this->getJson('/api/vaulter-sheets/v1/workbooks/'.$fixture->node->id.'/ranges?sheet_id=grid&range=A1&fields='.implode(',', $allFields))
+        ->assertOk()->json('data.0.cells');
+    expect($ownerA1['marker'])->toEqual($catalog['marker'])
+        ->and($ownerA1['ranges'][0]->cells)->toEqual($ownerHttp)
+        ->and($indexedA1->toArray()['result']['data']['cells'])->toEqual($ownerHttp);
+    [$indexedGrid] = callRangePhpAndHttp($this, $fixture, [
+        'selector' => ['kind' => 'sheet_range', 'sheet_id' => 'grid', 'range' => 'A1:E3', 'fields' => $allFields],
+    ], 200, $rangeValidator);
+    $liveGrid = $gridPhp->toArray()['result']['data']['cells'];
+    foreach ($liveGrid as &$cell) {
+        $cell['calculated_position'] = $catalog['marker']->position;
+    }
+    unset($cell);
+    expect($indexedGrid->toArray()['result']['data']['cells'])->toBe($liveGrid);
+
     [$budgetPhp] = callRangePhpAndHttp($this, $fixture, $rangeInput, 200, $rangeValidator);
     $expectedExample = $cases['read_result_example']['result'];
     expect($budgetPhp->result->truncated)->toBeFalse()
@@ -327,6 +368,13 @@ test('budget-v2 sheet_range matches office-cases fields, grid formatting, spill 
         ksort($httpCell);
         expect($cell)->toBe($httpCell);
     }
+    expect($exchanges)->toBe([]);
+    $candidate = new WorkbookCommand('needs-live-calculator', 'exact_base', $catalog['marker']->generation, $catalog['etag'], [
+        (object) ['kind' => 'set_number', 'sheet_id' => 'budget', 'row' => 4, 'column' => 5, 'expected' => (object) ['number' => 77], 'value' => 79],
+    ]);
+    expect(fn () => $indexedOwner->commit($fixture->node->id, $candidate))->toThrow(WorkbookProblem::class, 'runtime_failed');
+    expect($exchanges)->toBe(['apply'])->and($fixture->catalog()['marker'])->toEqual($catalog['marker']);
+    Config::set('vaulter-sheets.runtime_command', $runtimeCommand);
 
     // 4. Omitting fields defaults strictly to ["value", "formula"].
     [$defaultFieldsPhp] = callRangePhpAndHttp($this, $fixture, [
@@ -495,6 +543,125 @@ test('sheet_range enforces row, cell, syntax, out-of-bounds, and byte boundaries
         ->and((string) $overHttp->getContent())->not->toContain('read_token')
         ->and($db->query('ai_read_tokens')->count())->toBe($tokensBeforeOver);
 });
+
+test('office.read verifies each calculated position even when only values were requested', function (): void {
+    Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    $fixture = new SheetCommandFixture($this->app, workbook: budgetV2Workbook());
+    $state = $fixture->snapshot();
+    $marker = new WorkbookMarker($state->epoch, $state->stateVersion, $state->content->contentHash());
+    $owner = Mockery::mock(WorkbookOperations::class, WorkbookRangeReader::class);
+    $owner->shouldReceive('readMarkedRange')->twice()
+        ->withArgs(fn ($context, $node, $sheet, $range, $limit, $fields): bool => $node === $fixture->node->id
+            && $sheet === 'grid' && $range === 'A1' && $fields === ['value', 'calculated_position'])
+        ->andReturn(['marker' => $marker, 'ranges' => [(object) ['sheet_id' => 'grid', 'range' => 'A1', 'cells' => [
+            (object) ['sheet_id' => 'grid', 'row' => 1, 'column' => 1, 'a1' => 'A1', 'value' => 45659, 'calculated_position' => $marker->position + 1],
+        ]]]]);
+    $this->app->instance(WorkbookOperations::class, $owner);
+    $fixture->authorizeHttp();
+    [$response, $http] = callRangePhpAndHttp($this, $fixture, [
+        'selector' => ['kind' => 'sheet_range', 'sheet_id' => 'grid', 'range' => 'A1', 'fields' => ['value']],
+    ], 503);
+    expect($response->errorCode)->toBe(ErrorCode::TemporarilyUnavailable);
+    $http->assertJsonMissingPath('result');
+});
+
+test('office.read checks workbook access after collecting cells and keeps independent report access', function (bool $indexed, bool $http): void {
+    Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    $fixture = new SheetCommandFixture($this->app, workbook: budgetV2Workbook());
+    $fixture->authorizeHttp();
+    $state = $fixture->snapshot();
+    if ($indexed) {
+        expect(app(PublishCellProjection::class)->publish($fixture->node->id, $state->epoch, $state->stateVersion))->toBeTrue();
+    }
+    $report = Documents::in($fixture->drive)->create('Текстовый отчёт', 'vaulter/rich-text', [
+        'type' => 'doc',
+        'content' => [['type' => 'paragraph', 'attrs' => ['blockId' => 'report'], 'content' => [['type' => 'text', 'text' => 'Проверено']]]],
+    ]);
+    $fixture->revoke();
+    $subject = Subject::ofModel($fixture->actor);
+    $grant = $fixture->drive->access()->grant($fixture->node->id, new GrantInput($subject, RoleRegistry::READER));
+    $fixture->drive->access()->grant($report->id, new GrantInput($subject, RoleRegistry::READER));
+
+    $revoked = false;
+    $revoke = static function () use ($fixture, $grant, &$revoked): void {
+        $revoked = true;
+        $fixture->drive->access()->revoke($fixture->node->id, $grant);
+    };
+    $runtime = app(WorkbookRuntime::class);
+    $counted = Mockery::mock(WorkbookRuntime::class);
+    $counted->shouldReceive('exchange')->times($indexed ? 0 : 1)->andReturnUsing(
+        static function (stdClass $request) use ($runtime, $revoke): stdClass {
+            $response = $runtime->exchange($request);
+            $revoke();
+
+            return $response;
+        },
+    );
+    $this->app->instance(WorkbookRuntime::class, $counted);
+    if ($indexed) {
+        $schema = app(SchemaHelpers::class);
+        $schema->dbConnection()->listen(static function (QueryExecuted $query) use ($schema, $revoke, &$revoked): void {
+            if (! $revoked && str_contains($query->sql, $schema->table('sheets_projection_cells'))) {
+                $revoke();
+            }
+        });
+    }
+    $input = ['selector' => (object) ['kind' => 'sheet_range', 'sheet_id' => 'grid', 'range' => 'A1']];
+    if ($http) {
+        $failed = $this->postJson('/api/vaulter-ai/v1/operations', [
+            'version' => 1, 'operation' => 'office.read', 'input' => $input + ['resource_id' => $fixture->node->id],
+        ], ['Authorization' => 'Bearer scenario-test-token'])->assertNotFound()->assertJsonPath('error.code', 'resource_unavailable')->json();
+    } else {
+        $failed = $fixture->call(OfficeOperation::Read, $input)->toArray();
+        expect($failed['error']['code'])->toBe('resource_unavailable');
+    }
+    expect($revoked)->toBeTrue()->and($failed)->not->toHaveKey('result')
+        ->and(json_encode($failed, JSON_THROW_ON_ERROR))->not->toContain('title', 'cells', 'marker', 'read_token');
+    $readReport = $this->app->make(Office::class)->handle($fixture->context, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => $report->id, 'selector' => (object) ['kind' => 'text_block', 'block_id' => 'report'],
+    ]));
+    expect($readReport->ok)->toBeTrue()->and($readReport->result->data->segments[0]->text)->toBe('Проверено');
+})->with([
+    'index via Office SDK' => [true, false],
+    'index via Office HTTP' => [true, true],
+    'calculation via Office SDK' => [false, false],
+    'calculation via Office HTTP' => [false, true],
+]);
+
+test('office.read retries an unavailable or timed out workbook calculation', function (int $transportStatus, string $transportBody, int $officeStatus, ErrorCode $code): void {
+    Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    $fixture = new SheetCommandFixture($this->app, workbook: budgetV2Workbook());
+    $fixture->authorizeHttp();
+    $input = ['selector' => ['kind' => 'sheet_range', 'sheet_id' => 'grid', 'range' => 'A1:B1']];
+    $token = tempnam(sys_get_temp_dir(), 'office-runtime-test-');
+    file_put_contents($token, 'test-runtime-token');
+    try {
+        $real = $this->app->make(WorkbookRuntime::class);
+        Config::set('vaulter-sheets.runtime_url', 'http://sheets.test');
+        Config::set('vaulter-sheets.runtime_token_file', $token);
+        Http::preventStrayRequests();
+        Http::fake(['sheets.test/v1/operations' => $transportStatus === 0
+            ? Http::failedConnection()
+            : static fn () => Http::response($transportBody, $transportStatus)]);
+        $this->app->instance(WorkbookRuntime::class, $this->app->make(HttpWorkbookRuntime::class));
+        [$problem, $http] = callRangePhpAndHttp($this, $fixture, $input, $officeStatus);
+        expect($problem->errorCode)->toBe($code)->and($problem->retryable)->toBeTrue();
+        $http->assertJsonMissingPath('result');
+
+        Config::set('vaulter-sheets.runtime_url', null);
+        $this->app->instance(WorkbookRuntime::class, $real);
+        $this->app->forgetInstance(WorkbookOperations::class);
+        [$retry] = callRangePhpAndHttp($this, $fixture, $input, 200);
+        expect(array_column($retry->result->data->cells, 'a1'))->toBe(['A1', 'B1']);
+    } finally {
+        unlink($token);
+    }
+})->with([
+    'disconnected' => [0, '', 503, ErrorCode::TemporarilyUnavailable],
+    'HTML gateway timeout' => [504, '<h1>504 Gateway Timeout</h1>', 503, ErrorCode::TemporarilyUnavailable],
+    'empty gateway timeout' => [504, '', 503, ErrorCode::TemporarilyUnavailable],
+    'confirmed calculation timeout' => [504, '{"error":"calculation_timeout"}'."\n", 409, ErrorCode::CalculationPending],
+]);
 
 test('sheet_range enforces ACL isolation, after_receipt barriers, runtime corruption checks, and restore retry', function (): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);

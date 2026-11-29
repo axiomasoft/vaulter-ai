@@ -420,13 +420,14 @@ final readonly class SheetReader implements ResourceReader
 
         $requiredMarker = $this->resolveAfterReceipt($context, $resource->resourceId, $workbooks, $afterReceipt);
 
+        $ownerFields = array_values(array_unique([...$fields, 'calculated_position']));
         $readResult = WorkbookProblemMapper::call(
             static fn (): array => $workbooks->readMarkedRange(
                 $resource->resourceId,
                 $sheetId,
                 $range,
                 $maxCells,
-                $fields,
+                $ownerFields,
             ),
             unknownTargetCode: 'resource_unavailable',
         );
@@ -464,6 +465,10 @@ final readonly class SheetReader implements ResourceReader
                 || ($vars['column'] ?? null) !== $expectedCol) {
                 throw OfficeException::temporarilyUnavailable('Range cell coordinates do not match requested grid.');
             }
+            $calculatedPosition = $vars['calculated_position'] ?? null;
+            if ($calculatedPosition !== $marker->position) {
+                throw OfficeException::temporarilyUnavailable('Range cell calculated_position mismatch.');
+            }
 
             $cellOut = (object) [
                 'sheet_id' => $sheetId,
@@ -488,9 +493,7 @@ final readonly class SheetReader implements ResourceReader
                     'number_format', 'calc_error' => $rawVal === null || is_string($rawVal)
                         ? $rawVal
                         : throw OfficeException::temporarilyUnavailable("Malformed {$field} field in range cell."),
-                    'calculated_position' => is_int($rawVal) && $rawVal === $marker->position
-                        ? $rawVal
-                        : throw OfficeException::temporarilyUnavailable('Range cell calculated_position mismatch.'),
+                    'calculated_position' => $calculatedPosition,
                 };
             }
 

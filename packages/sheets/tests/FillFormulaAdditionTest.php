@@ -2,9 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Str;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\ReadPage;
@@ -21,13 +24,19 @@ use Vaulter\Ai\Sheets\Host\DriveWorkbookOperations;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Vaulter\Ai\Tests\Support\TestActor;
+use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\VaulterCollaborationServiceProvider;
+use Vaulter\Documents\Events\Documents\DocumentContentUpdated;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Schema\SchemaHelpers;
 use Vaulter\Sheets\Contracts\WorkbookOperations;
+use Vaulter\Sheets\Contracts\WorkbookRuntime;
 use Vaulter\Sheets\Data\WorkbookCommand;
 use Vaulter\Sheets\Projections\PublishCellProjection;
 use Vaulter\Sheets\Projections\ReadCellProjection;
+use Vaulter\Sheets\Support\WorkbookClock;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 class AdditionOfficeTestCase extends OfficeTestCase
 {
@@ -43,6 +52,10 @@ class AdditionOfficeTestCase extends OfficeTestCase
         $app['config']->set('vaulter.modules.collaboration', true);
         $app['config']->set('vaulter.modules.sheets-realtime', true);
         $app['config']->set('vaulter-sheets.realtime.url', 'ws://localhost:3101');
+        $app['config']->set('vaulter-collaboration.hub.issuer', 'http://localhost');
+        $app['config']->set('vaulter-collaboration.hub.jwt_keys', ['realtime' => str_repeat('j', 32)]);
+        $app['config']->set('vaulter-collaboration.hub.jwt_active_kid', 'realtime');
+        $app['config']->set('vaulter-collaboration.hub.webhook_secret', str_repeat('w', 32));
     }
 }
 
@@ -320,11 +333,16 @@ test('addition rejects non-numeric typed operands', function (array $operand): v
 ]);
 
 test('authorized editors get snapshot formula commands, journal rejects them, and viewer ACL wins', function (bool $legacy): void {
-    $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
+    $fixture = new SheetCommandFixture($this->app, automatic: false, workbook: additionBudget());
+    $fixture->authorizeHttp();
+    Bus::fake([DispatchApprovedCommand::class]);
     $this->actingAs($fixture->actor);
     $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(columns: ['rent', 'utilities', 'expenses', 'income'])]);
     $token = $read->result->read_token;
     $pending = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($token))->result;
+    $scope = new CommandScope($fixture->context, $fixture->node->id, 'add-in-journal');
+    expect($pending->approval)->toBe('human')
+        ->and($this->app->make(ResolveProposal::class)->resolve($scope, $pending->proposal_id, $pending->digest, $fixture->context, true))->toBeTrue();
     $tools = $this->app->make(ChatTools::class);
     $catalog = $tools->catalog($fixture->context, [$fixture->node->id]);
     expect(array_keys($catalog['office_describe']['commands'][$fixture->node->id]))->toBe([
@@ -347,28 +365,197 @@ test('authorized editors get snapshot formula commands, journal rejects them, an
     }
     $baseline = $fixture->snapshot();
     $schema = $this->app->make(SchemaHelpers::class);
-    $ownerCommands = $schema->dbConnection()->table($schema->table('sheets_commands'))->where('document_id', $baseline->documentId);
+    $db = $schema->dbConnection();
+    $ownerCommands = $db->table($schema->table('sheets_commands'))->where('document_id', $baseline->documentId);
+    $journal = $db->table($schema->table('collaboration_updates'));
+    $journalCount = $journal->count();
+    $callHttp = fn (OfficeOperation $operation, array $input) => $this->postJson('/api/vaulter-ai/v1/operations', [
+        'version' => 1, 'operation' => $operation->value, 'input' => ['resource_id' => $fixture->node->id] + $input,
+    ], ['Authorization' => 'Bearer scenario-test-token']);
     expect($ownerCommands->count())->toBe(0);
     foreach (['sheet.fill_formula@1' => 'subtract', 'sheet.fill_formula@2' => 'add'] as $command => $op) {
         expect($fixture->call(OfficeOperation::Describe, ['command' => $command])->errorCode)->toBe(ErrorCode::UnsupportedContent)
             ->and($fixture->call(OfficeOperation::Prepare, [
                 'command' => $command, 'read_token' => $token, 'arguments' => additionArguments($op),
             ])->errorCode)->toBe(ErrorCode::UnsupportedContent);
+        $callHttp(OfficeOperation::Describe, ['command' => $command])->assertUnprocessable()->assertJsonPath('error.code', 'unsupported_content');
+        $callHttp(OfficeOperation::Prepare, ['command' => $command, 'read_token' => $token, 'arguments' => additionArguments($op)])
+            ->assertUnprocessable()->assertJsonPath('error.code', 'unsupported_content');
     }
     expect($tools->catalog($fixture->context, [$fixture->node->id]))->not->toHaveKey('office_describe');
-    expect($fixture->call(OfficeOperation::Commit, [
-        'command_id' => 'add-in-journal', 'proposal_id' => $pending->proposal_id, 'digest' => $pending->digest,
-    ])->errorCode)->toBe(ErrorCode::UnsupportedContent)
-        ->and($fixture->snapshot()->stateVersion)->toBe($baseline->stateVersion)
-        ->and($ownerCommands->count())->toBe(0);
+    $callHttp(OfficeOperation::Commit, [
+        'command_id' => $scope->commandId, 'proposal_id' => $pending->proposal_id, 'digest' => $pending->digest,
+    ])->assertUnprocessable()->assertJsonPath('error.code', 'unsupported_content');
+    $after = $fixture->snapshot();
+    expect([$after->epoch, $after->stateVersion, $after->content->contentHash()])
+        ->toBe([$baseline->epoch, $baseline->stateVersion, $baseline->content->contentHash()])
+        ->and($ownerCommands->count())->toBe(0)
+        ->and($journal->count())->toBe($journalCount);
 
     $fixture->downgradeToReader();
     foreach (['sheet.fill_formula@1' => 'subtract', 'sheet.fill_formula@2' => 'add'] as $command => $op) {
         expect($fixture->call(OfficeOperation::Describe, ['command' => $command])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
             ->and($fixture->call(OfficeOperation::Prepare, ['command' => $command] + prepareAdditionInput($token, additionArguments($op)))->errorCode)
             ->toBe(ErrorCode::ResourceUnavailable);
+        $callHttp(OfficeOperation::Describe, ['command' => $command])->assertNotFound()->assertJsonPath('error.code', 'resource_unavailable');
+        $callHttp(OfficeOperation::Prepare, ['command' => $command, 'read_token' => $token, 'arguments' => additionArguments($op)])
+            ->assertNotFound()->assertJsonPath('error.code', 'resource_unavailable');
     }
 })->with(['addition owner' => [false], 'legacy owner' => [true]]);
+
+test('office.read uses the exact journal projection during Node outage and waits for the delayed projection', function (): void {
+    Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
+    $fixture->authorizeHttp();
+    $this->actingAs($fixture->actor);
+    $this->app->instance(HostUserResolver::class, new class($fixture->actor) implements HostUserResolver
+    {
+        public function __construct(private readonly TestActor $actor) {}
+
+        public function find(ActorRef $principal): ?Authorizable
+        {
+            return (string) $principal->id === (string) $this->actor->getKey() ? $this->actor : null;
+        }
+    });
+    $runtimeCommand = config('vaulter-sheets.runtime_command');
+    $runtime = app(WorkbookRuntime::class);
+    $calls = 0;
+    $counted = Mockery::mock(WorkbookRuntime::class);
+    $counted->shouldReceive('exchange')->andReturnUsing(static function (stdClass $request) use ($runtime, &$calls): stdClass {
+        $calls++;
+
+        return $runtime->exchange($request);
+    });
+    $this->app->instance(WorkbookRuntime::class, $counted);
+    $keyFile = tempnam(sys_get_temp_dir(), 'office-journal-owner-');
+    $ownerKey = str_repeat('o', 32);
+    file_put_contents($keyFile, $ownerKey);
+    Config::set('vaulter-sheets.realtime.owner_token_file', $keyFile);
+    try {
+        $url = '/api/vaulter-sheets/v1/workbooks/'.$fixture->node->id;
+        $this->putJson($url.'/realtime/profile', ['mode' => 'journal'], ['If-Match' => $fixture->catalog()['etag']])->assertOk();
+        $session = $this->postJson($url.'/realtime/session')->assertOk()->json('data');
+        $headers = ['X-Vaulter-Sheets-Owner' => $ownerKey, 'Authorization' => 'Bearer '.$session['token']];
+        $owner = ['room' => $session['options']['room'], 'owner_id' => (string) Str::uuid()];
+        $port = '/api/vaulter-sheets/v1/realtime/owner/';
+        $load = $this->postJson($port.'acquire', $owner, $headers)->assertOk()->json();
+        $append = fn (int $seq, array $expected, int $value) => $this->postJson($port.'append', $owner + [
+            'owner_fence' => $load['owner_fence'], 'base_seq' => $seq, 'if_match' => $load['etag'],
+            'intent' => [
+                'command_id' => 'change-a1-'.$seq, 'expected_generation' => $session['generation'], 'policy' => 'rebase_cells',
+                'commands' => [[
+                    'kind' => 'set_number', 'sheet_id' => 'grid', 'row' => 1, 'column' => 1, 'expected' => $expected, 'value' => $value,
+                ]],
+            ],
+        ], $headers)->assertOk();
+        $office = fn () => $this->postJson('/api/vaulter-ai/v1/operations', [
+            'version' => 1, 'operation' => 'office.read', 'input' => [
+                'resource_id' => $fixture->node->id,
+                'selector' => ['kind' => 'sheet_range', 'sheet_id' => 'grid', 'range' => 'A1', 'fields' => ['value']],
+            ],
+        ], ['Authorization' => 'Bearer scenario-test-token']);
+
+        $committed = $append(0, ['number' => 45659], 71);
+        $before = $calls;
+        Config::set('vaulter-sheets.runtime_command', ['no-sheets-runtime-test-fixture']);
+        $office()->assertOk()->assertJsonPath('result.data.cells.0.value', 71)
+            ->assertJsonPath('result.marker.position', $committed->json('marker.position'));
+        expect($calls - $before)->toBe(0);
+
+        Config::set('vaulter-sheets.runtime_command', $runtimeCommand);
+        $next = Event::fakeFor(fn () => $append(1, ['number' => 71], 72), [DocumentContentUpdated::class]);
+        $before = $calls;
+        Config::set('vaulter-sheets.runtime_command', ['no-sheets-runtime-test-fixture']);
+        $office()->assertStatus(503)->assertJsonPath('error.code', 'temporarily_unavailable')->assertJsonMissingPath('result');
+        expect($calls - $before)->toBe(1);
+
+        Config::set('vaulter-sheets.runtime_command', $runtimeCommand);
+        $this->artisan('vaulter:relay', ['--once' => true, '--consumer' => PublishCellProjection::ID])->assertSuccessful();
+        $before = $calls;
+        $office()->assertOk()->assertJsonPath('result.data.cells.0.value', 72)
+            ->assertJsonPath('result.marker.position', $next->json('marker.position'));
+        expect($calls - $before)->toBe(0);
+    } finally {
+        unlink($keyFile);
+    }
+});
+
+test('reports the owner lease as running in Office and recovers one receipt after losing the response', function (): void {
+    $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
+    $this->actingAs($fixture->actor);
+    $fixture->authorizeHttp();
+    $base = $fixture->snapshot();
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    $proposal = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token))->result;
+    $id = 'p35-office-lease';
+    $input = ['command_id' => $id, 'proposal_id' => $proposal->proposal_id, 'digest' => $proposal->digest];
+    $schema = $this->app->make(SchemaHelpers::class);
+    $db = $schema->dbConnection();
+    $ledger = $db->table($schema->table('sheets_commands'))->where('command_id', $id);
+    $runtime = app(WorkbookRuntime::class);
+    $tokens = [];
+    $counted = Mockery::mock(WorkbookRuntime::class);
+    $counted->shouldReceive('exchange')->andReturnUsing(static function (stdClass $request) use ($runtime, $ledger, $db, &$tokens): stdClass {
+        $result = $runtime->exchange($request);
+        if ($request->operation === 'apply') {
+            expect($db->transactionLevel())->toBe(0);
+            $tokens[] = (clone $ledger)->value('worker_token');
+            Fiber::suspend(count($tokens));
+        }
+
+        return $result;
+    });
+    $this->app->instance(WorkbookRuntime::class, $counted);
+    $this->app->forgetInstance(WorkbookOperations::class);
+    $a = new Fiber(fn () => $fixture->call(OfficeOperation::Commit, $input));
+    expect($a->start())->toBe(1);
+    $claim = (clone $ledger)->first();
+    $expiredAt = WorkbookClock::futureTimestamp($db, -1);
+    expect($ledger->update(['lease_until' => $expiredAt]))->toBe(1)
+        ->and((clone $ledger)->where('lease_until', '<=', WorkbookClock::nowExpr($db))->exists())->toBeTrue();
+
+    $intent = json_decode($claim->intent, true, flags: JSON_THROW_ON_ERROR);
+    unset($intent['node_id'], $intent['if_match']);
+    $url = '/api/vaulter-sheets/v1/workbooks/'.$fixture->node->id;
+    $b = new Fiber(fn () => $this->postJson($url.'/commands', $intent));
+    expect($b->start())->toBe(2)
+        ->and($tokens[0])->toBe($claim->worker_token)
+        ->and($tokens[1])->toBeString()->not->toBe($tokens[0]);
+
+    $a->resume();
+    $running = ['command_id' => $id, 'state' => 'running'];
+    expect($a->getReturn()->toArray()['result'])->toBe($running);
+    $retry = $fixture->call(OfficeOperation::Commit, $input);
+    $status = $fixture->call(OfficeOperation::Status, ['command_id' => $id]);
+    expect($retry->ok)->toBeTrue()->and($retry->toArray()['result'])->toBe($running)
+        ->and($status->ok)->toBeTrue()->and($status->toArray()['result'])->toBe($running)
+        ->and((clone $ledger)->value('worker_token'))->toBe($tokens[1])
+        ->and((clone $ledger)->value('fingerprint'))->toBe($claim->fingerprint)
+        ->and($ledger->count())->toBe(1)
+        ->and((clone $ledger)->where('state', 'committed')->count())->toBe(0)
+        ->and($fixture->snapshot()->stateVersion)->toBe($base->stateVersion)
+        ->and($fixture->snapshot()->content->contentHash())->toBe($base->content->contentHash());
+    $this->postJson($url.'/commands', $intent)->assertAccepted()->assertExactJson(['data' => $running]);
+    $this->getJson($url.'/commands/'.$id)->assertAccepted()->assertExactJson(['data' => $running]);
+    $grid = $url.'/ranges?sheet_id=budget&range=E2:F4';
+    $before = $this->getJson($grid)->assertOk()->json('data.0.cells');
+    expect(array_column($before, 'value'))->toBe([null, null, null, null, 77, 88]);
+
+    $b->resume(); // Deliberately discard the successful HTTP delivery.
+    expect($b->isTerminated())->toBeTrue()
+        ->and((clone $ledger)->where('state', 'committed')->count())->toBe(1);
+    $settled = $fixture->call(OfficeOperation::Status, ['command_id' => $id])->toArray()['result'];
+    expect($settled)->toBe([
+        'command_id' => $id, 'state' => 'committed', 'receipt_id' => (clone $ledger)->value('receipt_id'),
+        'marker' => ['generation' => $base->epoch, 'position' => $base->stateVersion + 1],
+    ]);
+    expect($fixture->call(OfficeOperation::Commit, $input)->toArray()['result'])->toBe($settled);
+    $this->postJson($url.'/commands', $intent)->assertOk()
+        ->assertJsonPath('data.receipt_id', $settled['receipt_id'])
+        ->assertJsonPath('data.marker.position', $settled['marker']['position']);
+    $after = $this->getJson($grid)->assertOk()->json('data.0.cells');
+    expect(array_column($after, 'value'))->toBe([450, null, 390, null, 77, 88])->and($tokens)->toHaveCount(2);
+});
 
 test('addition preserves positional expectations for reserved IDs and doubles a repeated operand', function (bool $reserved): void {
     $budget = additionBudget();

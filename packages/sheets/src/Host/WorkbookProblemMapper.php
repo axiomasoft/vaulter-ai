@@ -69,6 +69,7 @@ final class WorkbookProblemMapper
             'evidence_unavailable' => ErrorCode::EvidenceUnavailable,
             'limit_exceeded' => ErrorCode::LimitExceeded,
             'calculation_pending' => ErrorCode::CalculationPending,
+            'runtime_failed' => ErrorCode::TemporarilyUnavailable,
             'unknown_target' => ErrorCode::tryFrom($unknownTargetCode) ?? ErrorCode::PreconditionFailed,
             default => ErrorCode::TemporarilyUnavailable,
         };
