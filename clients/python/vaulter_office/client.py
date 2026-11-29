@@ -245,7 +245,7 @@ class OfficeClient:
             ep_parts = urlsplit(self._endpoint)
             path = ep_parts.path.rstrip("/")
             if path.endswith("/operations"):
-                cap_path = f"{path[:-len('/operations')]}/capabilities"
+                cap_path = f"{path[: -len('/operations')]}/capabilities"
                 self._capabilities_endpoint = urlunsplit((ep_parts.scheme, ep_parts.netloc, cap_path, "", ""))
             else:
                 self._capabilities_endpoint = None
