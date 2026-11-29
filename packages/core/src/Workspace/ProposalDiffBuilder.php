@@ -29,7 +29,7 @@ final readonly class ProposalDiffBuilder
         }
 
         if ($plan->command === 'sheet.fill_formula@1' || isset($pre['sheet_id'], $pre['table_id'])) {
-            return $this->buildSheetDiff($plan->targets, $pre);
+            return $this->buildSheetDiff($plan->targets, $pre, $plan->command === 'sheet.fill_formula@2' && ($pre['op'] ?? null) === 'add');
         }
 
         return [
@@ -86,7 +86,7 @@ final readonly class ProposalDiffBuilder
      * @param  array<string, mixed>  $pre
      * @return array<string, mixed>
      */
-    private function buildSheetDiff(array $targets, array $pre): array
+    private function buildSheetDiff(array $targets, array $pre, bool $addition): array
     {
         $sheetId = is_string($pre['sheet_id'] ?? null) ? $pre['sheet_id'] : '';
         $tableId = is_string($pre['table_id'] ?? null) ? $pre['table_id'] : '';
@@ -111,18 +111,23 @@ final readonly class ProposalDiffBuilder
                 if (is_array($rowInput)) {
                     $leftNum = is_array($rowInput['left'] ?? null) ? ($rowInput['left']['number'] ?? null) : null;
                     $rightNum = is_array($rowInput['right'] ?? null) ? ($rowInput['right']['number'] ?? null) : null;
-                    $inputs[] = [
+                    $input = [
                         'row_id' => $rowId,
                         'left' => is_int($leftNum) || is_float($leftNum) ? $leftNum : null,
                         'right' => is_int($rightNum) || is_float($rightNum) ? $rightNum : null,
                     ];
+                    if ($addition && $input['left'] !== null && $input['right'] !== null) {
+                        $input['expected_after'] = $input['left'] + $input['right'];
+                    }
+                    $inputs[] = $input;
                 }
             }
         }
 
+        $symbol = $addition ? '+' : '-';
         $template = $leftLetter !== '' && $rightLetter !== ''
-            ? "={$leftLetter}{row}-{$rightLetter}{row}"
-            : 'subtract';
+            ? "={$leftLetter}{row}{$symbol}{$rightLetter}{row}"
+            : ($addition ? 'add' : 'subtract');
 
         return [
             'kind' => 'sheet_fill_formula',

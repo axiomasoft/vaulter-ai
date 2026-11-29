@@ -199,7 +199,7 @@ final readonly class TextProjectionReader
     /**
      * Read a single formatted block atomically joined to the active published head.
      *
-     * @return array{marker: Marker, block: array<string, mixed>, segments: list<array{text: string, marks: list<string>}>}|null
+     * @return array{marker: Marker, block: array<string, mixed>, segments: list<array{text: string, marks: list<string>, href?: string}>}|null
      */
     public function readBlock(
         int|string $tenantKey,
@@ -235,7 +235,7 @@ final readonly class TextProjectionReader
         }
 
         /** @var array<string, mixed> $decoded */
-        $segments = RichTextBlockExtractor::wireSegmentsFromFormattedNode($decoded);
+        $segments = RichTextBlockExtractor::wireSegmentsFromFormattedNode($decoded, includeHref: true);
 
         return [
             'marker' => new Marker(QueryRecord::int($row, 'source_generation'), QueryRecord::int($row, 'source_position')),

@@ -40,7 +40,7 @@ final readonly class OfficeController
         if ($body === false) {
             throw new RuntimeException('Unable to read the Office request body.');
         }
-        $parsed = $validator->parseHttpPayload($body);
+        $parsed = $validator->parseDispatchHttpPayload($body);
 
         if (! $parsed['ok']) {
             if ($parsed['kind'] === 'too_large') {

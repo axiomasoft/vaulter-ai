@@ -1,0 +1,250 @@
+{
+  "format_version": 2,
+  "profile": {
+    "id": "univer-oss-basic-1",
+    "engine": "@univerjs/core@1.5.2",
+    "plugins": [
+      {
+        "name": "@univerjs/data-validation",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/docs",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/engine-formula",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/engine-render",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/sheets",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/sheets-conditional-formatting",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/sheets-data-validation",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/sheets-filter",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/sheets-formula",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/sheets-hyper-link",
+        "version": "1.5.2"
+      },
+      {
+        "name": "@univerjs/sheets-numfmt",
+        "version": "1.5.2"
+      }
+    ]
+  },
+  "native": {
+    "id": "home-office-budget",
+    "name": "Домашний бюджет",
+    "appVersion": "1.5.2",
+    "locale": "enUS",
+    "styles": {
+      "date": {
+        "n": {
+          "pattern": "yyyy-mm-dd"
+        }
+      },
+      "hiddenNumber": {
+        "n": {
+          "pattern": ";;;"
+        }
+      }
+    },
+    "resources": [],
+    "sheetOrder": [
+      "budget",
+      "grid"
+    ],
+    "sheets": {
+      "budget": {
+        "id": "budget",
+        "name": "Budget",
+        "rowCount": 200,
+        "columnCount": 110,
+        "cellData": {
+          "0": {
+            "0": {
+              "t": 1,
+              "v": "Месяц"
+            },
+            "1": {
+              "t": 1,
+              "v": "Доход"
+            },
+            "2": {
+              "t": 1,
+              "v": "Аренда"
+            },
+            "3": {
+              "t": 1,
+              "v": "Коммунальные"
+            },
+            "4": {
+              "t": 1,
+              "v": "Расходы"
+            },
+            "5": {
+              "t": 1,
+              "v": "Остаток"
+            }
+          },
+          "1": {
+            "0": {
+              "t": 1,
+              "v": "Январь"
+            },
+            "1": {
+              "t": 2,
+              "v": 1000
+            },
+            "2": {
+              "t": 2,
+              "v": 400
+            },
+            "3": {
+              "t": 2,
+              "v": 50
+            }
+          },
+          "2": {
+            "0": {
+              "t": 1,
+              "v": "Февраль"
+            },
+            "1": {
+              "t": 2,
+              "v": 900
+            },
+            "2": {
+              "t": 2,
+              "v": 350
+            },
+            "3": {
+              "t": 2,
+              "v": 40
+            }
+          },
+          "3": {
+            "0": {
+              "t": 1,
+              "v": "Март"
+            },
+            "1": {
+              "t": 2,
+              "v": 800
+            },
+            "2": {
+              "t": 2,
+              "v": 300
+            },
+            "3": {
+              "t": 2,
+              "v": 30
+            },
+            "4": {
+              "t": 2,
+              "v": 77
+            },
+            "5": {
+              "t": 2,
+              "v": 88
+            }
+          }
+        }
+      },
+      "grid": {
+        "id": "grid",
+        "name": "Grid",
+        "rowCount": 200,
+        "columnCount": 110,
+        "cellData": {
+          "0": {
+            "0": {
+              "t": 2,
+              "v": 45659,
+              "s": "date"
+            },
+            "1": {
+              "t": 2,
+              "v": 45659,
+              "s": "hiddenNumber"
+            },
+            "2": {
+              "f": "=1/0"
+            },
+            "3": {
+              "f": "=SEQUENCE(3)"
+            },
+            "4": {
+              "f": "=\"#DIV/0!\""
+            }
+          }
+        }
+      }
+    }
+  },
+  "tables": [
+    {
+      "sheet_id": "budget",
+      "table_id": "monthly",
+      "header_row": 1,
+      "columns": [
+        {
+          "column_id": "month",
+          "column": 1
+        },
+        {
+          "column_id": "income",
+          "column": 2
+        },
+        {
+          "column_id": "rent",
+          "column": 3
+        },
+        {
+          "column_id": "utilities",
+          "column": 4
+        },
+        {
+          "column_id": "expenses",
+          "column": 5
+        },
+        {
+          "column_id": "balance",
+          "column": 6
+        }
+      ],
+      "rows": [
+        {
+          "row_id": "jan",
+          "row": 2
+        },
+        {
+          "row_id": "feb",
+          "row": 3
+        },
+        {
+          "row_id": "mar",
+          "row": 4
+        }
+      ]
+    }
+  ]
+}

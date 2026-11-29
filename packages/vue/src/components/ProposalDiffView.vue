@@ -126,6 +126,11 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
       <div class="vai-diff__rows" data-testid="diff-sheet-rows">
         Строки: {{ diff.row_ids.join(', ') }}
       </div>
+      <template v-for="input in diff.inputs" :key="input.row_id">
+        <div v-if="input.expected_after !== undefined" data-testid="diff-sheet-result">
+          {{ input.row_id }}: {{ input.left }} + {{ input.right }} = {{ input.expected_after }}
+        </div>
+      </template>
     </div>
 
     <div v-else class="vai-diff__command">

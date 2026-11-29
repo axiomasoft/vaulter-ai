@@ -25,6 +25,8 @@ use Vaulter\Sheets\Data\WorkbookProblem;
  */
 final class WorkbookProblemMapper
 {
+    private const int MAX_SAFE_INTEGER = 9_007_199_254_740_991;
+
     /**
      * @template T
      *
@@ -67,6 +69,7 @@ final class WorkbookProblemMapper
             'evidence_unavailable' => ErrorCode::EvidenceUnavailable,
             'limit_exceeded' => ErrorCode::LimitExceeded,
             'calculation_pending' => ErrorCode::CalculationPending,
+            'runtime_failed' => ErrorCode::TemporarilyUnavailable,
             'unknown_target' => ErrorCode::tryFrom($unknownTargetCode) ?? ErrorCode::PreconditionFailed,
             default => ErrorCode::TemporarilyUnavailable,
         };
@@ -110,7 +113,7 @@ final class WorkbookProblemMapper
             if (! is_finite($value)) {
                 throw OfficeException::unsupportedContent('Non-finite numeric cell value.');
             }
-            if (floor($value) === $value && abs($value) <= 9_007_199_254_740_991.0) {
+            if (floor($value) === $value && abs($value) <= self::MAX_SAFE_INTEGER) {
                 return (int) $value;
             }
 
@@ -123,10 +126,11 @@ final class WorkbookProblemMapper
     public static function normalizeNumericValue(mixed $value): int|float|null
     {
         if (is_int($value)) {
-            return $value;
+            // JSON persistence can decode a Sheets double as an int. Restore its runtime type.
+            return abs($value) <= self::MAX_SAFE_INTEGER ? $value : (float) $value;
         }
         if (is_float($value) && is_finite($value)) {
-            if (floor($value) === $value && abs($value) <= 9_007_199_254_740_991.0) {
+            if (floor($value) === $value && abs($value) <= self::MAX_SAFE_INTEGER) {
                 return (int) $value;
             }
 
@@ -144,9 +148,7 @@ final class WorkbookProblemMapper
         if ($cell === null) {
             return null;
         }
-        if ($cell instanceof stdClass) {
-            return $cell;
-        }
+        $cell = $cell instanceof stdClass ? get_object_vars($cell) : $cell;
         if (is_array($cell)) {
             $obj = new stdClass;
             foreach ($cell as $key => $val) {
@@ -154,6 +156,9 @@ final class WorkbookProblemMapper
                     throw OfficeException::preconditionFailed('Malformed expected cell key.');
                 }
                 $obj->{$key} = $val;
+            }
+            if (isset($obj->number)) {
+                $obj->number = self::normalizeNumericValue($obj->number) ?? $obj->number;
             }
 
             return $obj;

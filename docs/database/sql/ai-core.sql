@@ -9,7 +9,7 @@ CREATE TABLE v_ai_read_tokens (
     project_scope varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(project_scope) BETWEEN 1 AND 255),
     effective_subject varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(effective_subject) BETWEEN 1 AND 255),
     resource_id varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(resource_id) BETWEEN 1 AND 255),
-    selector_kind varchar(16) NOT NULL CHECK (selector_kind IN ('text_outline','text_block','sheet_catalog','sheet_table')),
+    selector_kind varchar(16) NOT NULL CHECK (selector_kind IN ('text_outline','text_block','sheet_catalog','sheet_table','sheet_range')),
     source_generation bigint NOT NULL CHECK (source_generation BETWEEN 0 AND 9007199254740991),
     source_position bigint NOT NULL CHECK (source_position BETWEEN 0 AND 9007199254740991),
     schema_revision varchar(128) NOT NULL CHECK (schema_revision <> ''),

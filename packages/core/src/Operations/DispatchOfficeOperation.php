@@ -42,7 +42,7 @@ final readonly class DispatchOfficeOperation implements Office
             'operation' => $request->operation->value,
             'input' => $request->input,
         ];
-        if (! $this->validator->isValidRequest($envelope)) {
+        if (! $this->validator->isValidDispatchRequest($envelope)) {
             return $this->errorMapper->toResponse($request->operation, ErrorCode::InvalidInput, 1);
         }
 

@@ -28,6 +28,7 @@ export interface SheetFormulaInputRow {
   row_id: string
   left: number | null
   right: number | null
+  expected_after?: number
 }
 
 export interface SheetFillFormulaDiff {

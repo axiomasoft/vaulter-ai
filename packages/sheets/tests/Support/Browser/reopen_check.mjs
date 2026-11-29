@@ -4,9 +4,9 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [, , workbookPath, sheetsRepo, nodeId] = process.argv;
+const [, , workbookPath, sheetsRepo, nodeId, scenario = 'fixed-members'] = process.argv;
 if (!workbookPath || !sheetsRepo || !nodeId) {
-    console.error('Usage: node reopen_check.mjs <workbook.json> <vaulter-sheets-dir> <node-id>');
+    console.error('Usage: node reopen_check.mjs <workbook.json> <vaulter-sheets-dir> <node-id> [fixed-members|budget]');
     process.exit(2);
 }
 
@@ -168,8 +168,7 @@ try {
         { timeout: 15_000 },
     );
     await page.goto(`${baseUrl}/?node=${encodeURIComponent(nodeId)}`, { waitUntil: 'domcontentloaded' });
-    const loadedResp = await loadedPromise;
-    const loadedJson = await loadedResp.json();
+    await loadedPromise;
 
     const canvas = page.locator('canvas[id^=univer-sheet-main-canvas_]').first();
     await canvas.waitFor({ state: 'visible', timeout: 20_000 });
@@ -184,8 +183,9 @@ try {
         throw new Error(`Unexpected alert: ${await page.locator('[role="alert"]').innerText()}`);
     }
     const bodyText = await page.locator('body').innerText();
-    if (!bodyText.includes('Расходы')) {
-        throw new Error(`Expected sheet tab "Расходы" in reopened UI, got: ${bodyText}`);
+    const [sheetId, sheetName] = scenario === 'budget' ? ['budget', 'Budget'] : ['expenses', 'Расходы'];
+    if (!bodyText.includes(sheetName)) {
+        throw new Error(`Expected sheet tab "${sheetName}" in reopened UI, got: ${bodyText}`);
     }
 
     // Cold close + reopen cycle confirms clean mount/unmount and identical persisted cells.
@@ -196,17 +196,21 @@ try {
         { timeout: 15_000 },
     );
     await page.click('#toggle-wb');
-    await reopenedPromise;
+    const reopened = await (await reopenedPromise).json();
     await canvas.waitFor({ state: 'visible', timeout: 20_000 });
 
-    const cells = loadedJson.data.workbook.native.sheets.expenses.cellData;
-    const d2 = cells['1']['3'];
-    const d3 = cells['2']?.['3'] ?? null;
-    const d4 = cells['3']['3'];
-    const d5 = cells['4']['3'];
-
-    if (d2?.f !== '=C2-B2' || d2?.v !== 20 || d3 !== null || d4?.f !== '=C4-B4' || d4?.v !== -20 || d5?.f !== undefined || d5?.v !== 77) {
-        throw new Error(`Unexpected reopened cellData: ${JSON.stringify({ d2, d3, d4, d5 })}`);
+    const cells = reopened.data.workbook.native.sheets[sheetId].cellData;
+    const expectedCells = scenario === 'budget' ? [
+        [1, 4, '=C2+D2', 450], [2, 4, '=C3+D3', 390], [3, 4, null, 77],
+        [1, 5, '=B2-C2', 600], [2, 5, '=B3-C3', 550], [3, 5, null, 88],
+    ] : [
+        [1, 3, '=C2-B2', 20], [2, 3, null, null], [3, 3, '=C4-B4', -20], [4, 3, null, 77],
+    ];
+    for (const [row, column, formula, value] of expectedCells) {
+        const cell = cells[row]?.[column];
+        if ((cell?.f ?? null) !== formula || (cell?.v ?? null) !== value) {
+            throw new Error(`Unexpected reopened cell at ${sheetId} [${row},${column}]: ${JSON.stringify(cell)}`);
+        }
     }
     if (errors.length > 0) {
         throw new Error(`Browser errors during reopen: ${errors.join(' | ')}`);

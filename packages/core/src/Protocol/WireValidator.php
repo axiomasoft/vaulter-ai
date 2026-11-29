@@ -25,30 +25,115 @@ final class WireValidator
      */
     public const int MAX_HTTP_BODY_BYTES = 1_048_576;
 
+    private readonly ?string $schemaPath;
+
+    private readonly bool $sheetRange;
+
+    private readonly bool $sheetAddition;
+
     private readonly stdClass $schema;
 
     private readonly Validator $validator;
 
-    public function __construct(?string $schemaPath = null)
+    private ?self $withSheetRangeCache = null;
+
+    private ?self $withSheetAdditionCache = null;
+
+    public function __construct(?string $schemaPath = null, bool $sheetRange = false, bool $sheetAddition = false)
     {
+        $this->schemaPath = $schemaPath;
+        $this->sheetRange = $sheetRange;
+        $this->sheetAddition = $sheetAddition;
         $path = $schemaPath ?? dirname(__DIR__, 2).'/resources/contracts/office-v1.schema.json';
+        $decoded = self::readJson($path);
+        if (! $decoded instanceof stdClass) {
+            throw new RuntimeException("Office schema root at [{$path}] must be a JSON object.");
+        }
+
+        if ($sheetRange) {
+            self::applyAdditions($decoded, 'office-range.patch.json');
+        }
+
+        if ($sheetAddition) {
+            self::applyAdditions($decoded, 'office-add.patch.json');
+        }
+
+        $this->schema = $decoded;
+        $this->validator = new Validator;
+    }
+
+    public function withSheetRange(): self
+    {
+        if ($this->sheetRange) {
+            return $this;
+        }
+
+        return $this->withSheetRangeCache ??= new self($this->schemaPath, sheetRange: true, sheetAddition: $this->sheetAddition);
+    }
+
+    public function withSheetAddition(): self
+    {
+        if ($this->sheetAddition) {
+            return $this;
+        }
+
+        return $this->withSheetAdditionCache ??= new self($this->schemaPath, sheetRange: $this->sheetRange, sheetAddition: true);
+    }
+
+    private static function readJson(string $path): mixed
+    {
         $raw = file_get_contents($path);
         if (! is_string($raw) || $raw === '') {
             throw new RuntimeException("Unable to read Office schema file at [{$path}].");
         }
 
         try {
-            $decoded = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+            return json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException $e) {
             throw new RuntimeException("Invalid JSON in Office schema file at [{$path}].", 0, $e);
         }
+    }
 
-        if (! $decoded instanceof stdClass) {
-            throw new RuntimeException("Office schema root at [{$path}] must be a JSON object.");
+    private static function applyAdditions(stdClass $schema, string $file): void
+    {
+        $patch = self::readJson(dirname(__DIR__, 2).'/resources/contracts/'.$file);
+        if (! is_array($patch) || $patch === []) {
+            throw new RuntimeException("Office schema patch [{$file}] must be a nonempty list.");
         }
 
-        $this->schema = $decoded;
-        $this->validator = new Validator;
+        // This patch only adds named properties and appends alternatives to existing arrays.
+        foreach ($patch as $addition) {
+            if (
+                ! $addition instanceof stdClass
+                || ($addition->op ?? null) !== 'add'
+                || ! is_string($addition->path ?? null)
+                || ! str_starts_with($addition->path, '/$defs/')
+                || ! property_exists($addition, 'value')
+            ) {
+                throw new RuntimeException("Invalid addition in Office schema patch [{$file}].");
+            }
+
+            $parts = explode('/', substr($addition->path, 1));
+            $key = array_pop($parts);
+            $target = &$schema;
+            foreach ($parts as $part) {
+                if (! $target instanceof stdClass || ! property_exists($target, $part)) {
+                    throw new RuntimeException("Missing parent for Office schema addition at [{$addition->path}].");
+                }
+
+                $target = &$target->{$part};
+            }
+
+            if ($key === '-' && is_array($target)) {
+                $target[] = $addition->value;
+            } elseif ($target instanceof stdClass && $key !== '-' && ! property_exists($target, $key)) {
+                $target->{$key} = $addition->value;
+            } else {
+                throw new RuntimeException("Unexpected target for Office schema addition at [{$addition->path}].");
+            }
+
+            unset($target);
+        }
     }
 
     /**
@@ -75,6 +160,11 @@ final class WireValidator
             && ! property_exists($envelope, 'result')
             && ! property_exists($envelope, 'error')
             && $this->isValidMessage($envelope);
+    }
+
+    public function isValidDispatchRequest(stdClass $envelope): bool
+    {
+        return $this->validatorForDispatchEnvelope($envelope)->isValidRequest($envelope);
     }
 
     public function toolInputSchema(OfficeOperation $operation): stdClass
@@ -149,6 +239,22 @@ final class WireValidator
      */
     public function parseHttpPayload(string $rawBody): array
     {
+        return $this->parseHttpPayloadWith($rawBody, allowOptInSelectors: false);
+    }
+
+    /**
+     * @return array{ok: true, request: OfficeRequest}|array{ok: false, kind: 'invalid_request'}|array{ok: false, kind: 'too_large'}|array{ok: false, kind: 'envelope', operation: OfficeOperation, error_code: ErrorCode}
+     */
+    public function parseDispatchHttpPayload(string $rawBody): array
+    {
+        return $this->parseHttpPayloadWith($rawBody, allowOptInSelectors: true);
+    }
+
+    /**
+     * @return array{ok: true, request: OfficeRequest}|array{ok: false, kind: 'invalid_request'}|array{ok: false, kind: 'too_large'}|array{ok: false, kind: 'envelope', operation: OfficeOperation, error_code: ErrorCode}
+     */
+    private function parseHttpPayloadWith(string $rawBody, bool $allowOptInSelectors): array
+    {
         if (strlen($rawBody) > self::MAX_HTTP_BODY_BYTES) {
             return ['ok' => false, 'kind' => 'too_large'];
         }
@@ -184,11 +290,12 @@ final class WireValidator
             ];
         }
 
+        $validator = $allowOptInSelectors ? $this->validatorForDispatchEnvelope($decoded) : $this;
         if (
             property_exists($decoded, 'ok')
             || property_exists($decoded, 'result')
             || property_exists($decoded, 'error')
-            || ! $this->isValidMessage($decoded)
+            || ! $validator->isValidMessage($decoded)
             || ! property_exists($decoded, 'input')
             || ! $decoded->input instanceof stdClass
         ) {
@@ -208,5 +315,23 @@ final class WireValidator
                 input: $decoded->input,
             ),
         ];
+    }
+
+    private function validatorForDispatchEnvelope(stdClass $envelope): self
+    {
+        $input = $envelope->input ?? null;
+        $operation = $envelope->operation ?? null;
+        if ($input instanceof stdClass && ($input->command ?? null) === 'sheet.fill_formula@2'
+            && ($operation === OfficeOperation::Describe->value || $operation === OfficeOperation::Prepare->value)) {
+            return $this->withSheetAddition();
+        }
+        if ($operation !== OfficeOperation::Read->value) {
+            return $this;
+        }
+
+        $selector = $input instanceof stdClass ? ($input->selector ?? null) : null;
+        $kind = $selector instanceof stdClass ? ($selector->kind ?? null) : null;
+
+        return $kind === 'sheet_range' ? $this->withSheetRange() : $this;
     }
 }

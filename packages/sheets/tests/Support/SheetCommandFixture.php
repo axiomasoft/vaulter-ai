@@ -8,7 +8,9 @@ use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Str;
+use ReflectionClass;
 use stdClass;
+use Symfony\Component\Process\Process;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -49,12 +51,14 @@ final readonly class SheetCommandFixture
     /**
      * @param  array<string, mixed>|null  $seed
      * @param  array<string, array{formula?: string, number?: int|float, text?: string}>  $initialDeltaOverrides
+     * @param  array<string, mixed>|null  $workbook
      */
     public function __construct(
         private Application $app,
         bool $automatic = true,
         ?array $seed = null,
         array $initialDeltaOverrides = [],
+        ?array $workbook = null,
     ) {
         Config::set('vaulter-ai-documents.default_tenant_id', '61');
         Config::set('vaulter-ai-sheets.default_tenant_id', '61');
@@ -66,7 +70,7 @@ final readonly class SheetCommandFixture
         $grant = $this->drive->access()->grant($this->drive->root()->id, new GrantInput(Subject::ofModel($this->actor), RoleRegistry::WRITER));
         $this->grantId = $grant->id;
 
-        $workbookPayload = self::buildWorkbookPayload($seed, $initialDeltaOverrides);
+        $workbookPayload = $workbook ?? self::buildWorkbookPayload($seed, $initialDeltaOverrides);
         $this->node = Documents::in($this->drive->actingAs($this->actor))
             ->create('Бюджет', 'vaulter/spreadsheet', $workbookPayload);
 
@@ -122,6 +126,41 @@ final readonly class SheetCommandFixture
         $grant = $this->drive->access()->grant($this->drive->root()->id, new GrantInput(Subject::ofModel($this->actor), RoleRegistry::READER));
 
         return $grant->id;
+    }
+
+    public function assertColdReopen(string $scenario): void
+    {
+        $codec = $this->app->make(WorkbookCodec::class);
+        $committedWorkbook = $codec->snapshot($this->snapshot()->content);
+
+        $tmp = sys_get_temp_dir().'/vaulter-ai-sheets-browser-'.bin2hex(random_bytes(4));
+        mkdir($tmp, 0775, true);
+        $source = (new ReflectionClass(WorkbookCodec::class))->getFileName();
+        $sheetsRepo = $source === false ? '' : dirname($source, 5);
+        if (! is_file($sheetsRepo.'/packages/vue/dist/vaulter-sheets-vue.js')) {
+            $sheetsRepo = dirname(__DIR__, 5).'/vaulter-sheets';
+        }
+
+        try {
+            file_put_contents($tmp.'/workbook.json', json_encode($committedWorkbook, JSON_THROW_ON_ERROR));
+
+            $ownerScript = __DIR__.'/Browser/reopen_check.mjs';
+            expect(is_file($ownerScript))->toBeTrue();
+
+            $proc = new Process(
+                ['node', $ownerScript, $tmp.'/workbook.json', $sheetsRepo, $this->node->id, $scenario],
+                $sheetsRepo,
+                ['APP_ENV' => 'testing'],
+                timeout: 60,
+            );
+            $proc->run();
+            expect($proc->getExitCode())->toBe(0, $proc->getOutput()."\n".$proc->getErrorOutput());
+        } finally {
+            foreach (glob($tmp.'/*') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($tmp);
+        }
     }
 
     public function snapshot(): DocumentSnapshot

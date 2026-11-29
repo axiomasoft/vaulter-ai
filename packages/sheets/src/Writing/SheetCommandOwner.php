@@ -18,7 +18,10 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Sheets\Commands\BinaryFormula;
 use Vaulter\Ai\Sheets\Commands\FillFormula;
+use Vaulter\Ai\Sheets\Commands\FillFormulaAddition;
+use Vaulter\Ai\Sheets\Commands\FormulaSum;
 use Vaulter\Ai\Sheets\Host\DriveWorkbookOperations;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
@@ -48,7 +51,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
     public function supports(string $command, ?string $writeMode = null): bool
     {
-        return $command === FillFormula::COMMAND && ($writeMode === null || $writeMode === 'snapshot');
+        return in_array($command, [FillFormula::COMMAND, FillFormulaAddition::COMMAND], true) && ($writeMode === null || $writeMode === 'snapshot');
     }
 
     public static function ownerCommandIdFor(string $wireCommandId): string
@@ -63,10 +66,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
     public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome
     {
         $resource = $this->access->resource($scope->context, $scope->resourceId, 'edit');
-        if (($resource->writeMode ?? 'snapshot') !== 'snapshot') {
-            return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::GenerationChanged);
-        }
-
         $conditions = $plan->preconditions;
         if ($conditions === []) {
             return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::PreconditionFailed);
@@ -89,6 +88,11 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
         if ($alreadyRecorded === null || ($alreadyRecorded['state'] ?? null) === 'running') {
             $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($scope->resourceId));
+            if ($plan->command === FillFormulaAddition::COMMAND
+                && (! $workbooks->supportsAddition() || ! is_array($catalog['commands'] ?? null)
+                    || ! in_array('fill_formula', $catalog['commands'], true))) {
+                throw OfficeException::unsupportedContent();
+            }
             $liveMarker = WorkbookProblemMapper::marker($catalog['marker'] ?? null);
             if ($liveMarker->generation === $plan->base->generation && $liveMarker->position < $plan->base->position) {
                 throw new OfficeException(ErrorCode::CalculationPending);
@@ -240,6 +244,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
     /** @param array<string, mixed> $conditions */
     private function buildWorkbookCommand(string $ownerCommandId, PreparedPlan $plan, array $conditions): WorkbookCommand
     {
+        $op = BinaryFormula::fromPlan($plan->command, $conditions['op'] ?? null);
         $sheetId = $this->requireConditionString($conditions, 'sheet_id');
         $tableId = $this->requireConditionString($conditions, 'table_id');
         $scope = $this->requireConditionString($conditions, 'scope');
@@ -247,6 +252,10 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $leftColId = $this->requireConditionString($conditions, 'left_column_id');
         $rightColId = $this->requireConditionString($conditions, 'right_column_id');
         $rowIds = $this->requireConditionStringList($conditions, 'row_ids');
+
+        if ($op === BinaryFormula::Add && $scope !== 'fixed_members') {
+            throw OfficeException::preconditionFailed('Sealed addition requires fixed_members scope.');
+        }
 
         $rawExpected = $conditions['expected_destination'] ?? null;
         if (! is_array($rawExpected) || count($rawExpected) !== count($rowIds)) {
@@ -261,6 +270,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         if (! is_array($rawInputs)) {
             throw OfficeException::preconditionFailed('Malformed sealed input preconditions.');
         }
+        $positional = $op === BinaryFormula::Subtract
+            || in_array($leftColId, ['left', 'right'], true) || in_array($rightColId, ['left', 'right'], true);
         $expectedInputs = [];
         foreach ($rowIds as $rowId) {
             $rowInputs = $rawInputs[$rowId] ?? null;
@@ -268,8 +279,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                 throw OfficeException::preconditionFailed('Malformed sealed input preconditions.');
             }
             $expectedInputs[] = (object) [
-                'left' => $this->buildOperandExpectation($rowInputs['left'] ?? null),
-                'right' => $this->buildOperandExpectation($rowInputs['right'] ?? null),
+                ($positional ? 'left' : $leftColId) => $this->buildOperandExpectation($rowInputs['left'] ?? null),
+                ($positional ? 'right' : $rightColId) => $this->buildOperandExpectation($rowInputs['right'] ?? null),
             ];
         }
 
@@ -288,7 +299,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                         'row_ids' => $rowIds,
                         'destination_column_id' => $destColId,
                         'expression' => (object) [
-                            'op' => 'subtract',
+                            'op' => $op->value,
                             'left_column_id' => $leftColId,
                             'right_column_id' => $rightColId,
                         ],
@@ -362,6 +373,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
     /**
      * @return array{
+     *     op: BinaryFormula,
+     *     bound_rows: list<array{row: int, left: string, right: string}>,
      *     receipt_marker: Marker,
      *     sheet_id: string,
      *     table_id: string,
@@ -392,6 +405,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         }
 
         $conditions = $proposal->plan->preconditions;
+        $op = BinaryFormula::fromPlan($proposal->plan->command, $conditions['op'] ?? null);
         $sheetId = $this->requireConditionString($conditions, 'sheet_id');
         $tableId = $this->requireConditionString($conditions, 'table_id');
         $rowIds = $this->requireConditionStringList($conditions, 'row_ids');
@@ -402,8 +416,9 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $rightLetter = $this->requireConditionString($conditions, 'right_column_letter');
         $expectedInputs = is_array($conditions['expected_inputs'] ?? null) ? $conditions['expected_inputs'] : [];
 
+        $ownerCommandId = self::ownerCommandIdFor($route->commandId);
         $rawOutcome = WorkbookProblemMapper::call(
-            static fn (): array => $workbooks->verify($resourceId, self::ownerCommandIdFor($route->commandId)),
+            static fn (): array => $workbooks->verify($resourceId, $ownerCommandId),
         );
         if (($rawOutcome['receipt_id'] ?? null) !== $receiptId) {
             throw new OfficeException(ErrorCode::EvidenceUnavailable);
@@ -426,7 +441,46 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             }
         }
 
+        $boundRows = [];
+        if ($op === BinaryFormula::Add) {
+            $bindings = is_object($checksRaw) ? ($checksRaw->formula_bindings ?? null)
+                : (is_array($checksRaw) ? ($checksRaw['formula_bindings'] ?? null) : null);
+            $bindings = is_array($bindings) || $bindings instanceof stdClass ? (object) $bindings : null;
+            if (($rawOutcome['command_id'] ?? null) !== $ownerCommandId || ($rawOutcome['state'] ?? null) !== 'committed'
+                || $bindings === null || ($bindings->sheet_id ?? null) !== $sheetId || ($bindings->table_id ?? null) !== $tableId
+                || ($bindings->left_column_id ?? null) !== $leftColId || ($bindings->right_column_id ?? null) !== $rightColId
+                || ($bindings->destination_column_id ?? null) !== $destColId
+                || ! is_array($bindings->rows ?? null) || count($bindings->rows) !== count($rowIds)
+                || count($cellsRaw) !== count($rowIds) || count($writtenCells) !== count($rowIds)) {
+                throw new OfficeException(ErrorCode::EvidenceUnavailable);
+            }
+            foreach ($rowIds as $index => $rowId) {
+                $binding = $bindings->rows[$index] ?? null;
+                $binding = is_array($binding) || $binding instanceof stdClass ? (object) $binding : null;
+                $cell = $writtenCells[$index];
+                $row = $binding->row ?? null;
+                $left = $binding->left_column ?? null;
+                $right = $binding->right_column ?? null;
+                $destination = $binding->destination_column ?? null;
+                if (($binding->row_id ?? null) !== $rowId || ! is_int($row) || $row < 1
+                    || ! is_int($left) || $left < 1 || ! is_int($right) || $right < 1
+                    || ! is_int($destination) || $destination < 1
+                    || ($cell->sheet_id ?? null) !== $sheetId || ($cell->row ?? null) !== $row
+                    || ($cell->column ?? null) !== $destination
+                    || ($cell->a1 ?? null) !== WorkbookProblemMapper::columnLetter($destination).$row) {
+                    throw new OfficeException(ErrorCode::EvidenceUnavailable);
+                }
+                $boundRows[] = [
+                    'row' => $row,
+                    'left' => WorkbookProblemMapper::columnLetter($left),
+                    'right' => WorkbookProblemMapper::columnLetter($right),
+                ];
+            }
+        }
+
         return [
+            'op' => $op,
+            'bound_rows' => $boundRows,
             'receipt_marker' => $receiptMarker,
             'sheet_id' => $sheetId,
             'table_id' => $tableId,
@@ -443,6 +497,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
     /**
      * @param  array{
+     *     op: BinaryFormula,
+     *     bound_rows: list<array{row: int, left: string, right: string}>,
      *     receipt_marker: Marker,
      *     sheet_id: string,
      *     table_id: string,
@@ -476,6 +532,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $leftLetter = $evidence['left_letter'];
         $rightLetter = $evidence['right_letter'];
         $expectedInputs = $evidence['expected_inputs'];
+        $op = $evidence['op'];
+        $symbol = $op->symbol();
 
         $rowIdsPassed = count($cells) === count($rowIds) && $rowIds !== [];
         $formulas = [];
@@ -484,14 +542,10 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $expectedValues = [];
         $valuesPassed = $rowIdsPassed;
         $previousRow = 0;
-        $actualSum = 0.0;
-        $expectedSum = 0.0;
-        $allActualInts = true;
-        $allExpectedInts = true;
 
         foreach ($rowIds as $index => $rowId) {
             $cell = $cells[$index] ?? null;
-            if (! $cell instanceof stdClass || ! is_int($cell->row ?? null) || $cell->row <= $previousRow) {
+            if (! $cell instanceof stdClass || ! is_int($cell->row ?? null) || ($op === BinaryFormula::Subtract && $cell->row <= $previousRow)) {
                 $rowIdsPassed = false;
                 $formulasPassed = false;
                 $valuesPassed = false;
@@ -501,7 +555,11 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                 continue;
             }
             $previousRow = $cell->row;
-            $expectedFormula = "={$leftLetter}{$cell->row}-{$rightLetter}{$cell->row}";
+            $bound = $evidence['bound_rows'][$index] ?? null;
+            $row = $bound['row'] ?? $cell->row;
+            $left = $bound['left'] ?? $leftLetter;
+            $right = $bound['right'] ?? $rightLetter;
+            $expectedFormula = "={$left}{$row}{$symbol}{$right}{$row}";
             $actualFormula = is_string($cell->formula ?? null) && $cell->formula !== '' ? $cell->formula : '(literal)';
             $formulas[] = $actualFormula;
             if ($actualFormula !== $expectedFormula) {
@@ -521,25 +579,19 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
             $computedDiff = null;
             if ($leftNum !== null && $rightNum !== null) {
-                $computedDiff = is_int($leftNum) && is_int($rightNum)
-                    ? ($leftNum - $rightNum)
-                    : ((float) $leftNum - (float) $rightNum);
-                if (! is_int($computedDiff)) {
-                    $allExpectedInts = false;
-                }
+                $computedDiff = $op->expected($leftNum, $rightNum);
                 $expectedValues[] = $computedDiff;
-                $expectedSum += (float) $computedDiff;
+            }
+
+            if ($op === BinaryFormula::Add && $computedDiff === null) {
+                throw new OfficeException(ErrorCode::EvidenceUnavailable);
             }
 
             if ($numeric === null) {
                 $valuesPassed = false;
-                $values[] = is_scalar($rawValue) || $rawValue === null ? $rawValue : null;
+                $values[] = is_scalar($rawValue) ? WorkbookProblemMapper::normalizeScalarCell($rawValue) : null;
             } else {
                 $values[] = $numeric;
-                if (! is_int($numeric)) {
-                    $allActualInts = false;
-                }
-                $actualSum += (float) $numeric;
 
                 if ($computedDiff !== null) {
                     if (abs((float) $numeric - (float) $computedDiff) > 1e-9) {
@@ -547,17 +599,13 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                     }
                 } else {
                     $expectedValues[] = $numeric;
-                    if (! is_int($numeric)) {
-                        $allExpectedInts = false;
-                    }
-                    $expectedSum += (float) $numeric;
                 }
             }
         }
 
-        $normalizedActualSum = $allActualInts ? (int) round($actualSum) : $actualSum;
-        $normalizedExpectedSum = $allExpectedInts ? (int) round($expectedSum) : $expectedSum;
-        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $normalizedActualSum - (float) $normalizedExpectedSum) <= 1e-9;
+        $actualSum = FormulaSum::of($values);
+        $expectedSum = FormulaSum::of($expectedValues);
+        $sumPassed = $valuesPassed && $expectedValues !== [] && FormulaSum::matches($actualSum, $expectedSum);
         $passed = $rowIdsPassed && $formulasPassed && $valuesPassed && $sumPassed;
 
         return [
@@ -569,14 +617,16 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             'values' => $values,
             'expected_values' => $expectedValues,
             'values_passed' => $valuesPassed,
-            'sum' => $normalizedActualSum,
-            'expected_sum' => $normalizedExpectedSum,
+            'sum' => $actualSum,
+            'expected_sum' => $expectedSum,
             'sum_passed' => $sumPassed,
         ];
     }
 
     /**
      * @param  array{
+     *     op: BinaryFormula,
+     *     bound_rows: list<array{row: int, left: string, right: string}>,
      *     receipt_marker: Marker,
      *     sheet_id: string,
      *     table_id: string,
@@ -612,7 +662,9 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $leftColId = $evidence['left_col_id'];
         $rightColId = $evidence['right_col_id'];
         $destColId = $evidence['dest_col_id'];
-        $neededCols = [$leftColId, $rightColId, $destColId];
+        $neededCols = array_values(array_unique([$leftColId, $rightColId, $destColId]));
+        $op = $evidence['op'];
+        $symbol = $op->symbol();
 
         $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($resourceId));
         $catalogMarker = WorkbookProblemMapper::marker($catalog['marker'] ?? null);
@@ -677,14 +729,10 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $expectedValues = [];
         $valuesPassed = $columnsExist;
         $previousRow = 0;
-        $actualSum = 0.0;
-        $expectedSum = 0.0;
-        $allActualInts = true;
-        $allExpectedInts = true;
 
         foreach ($targetRowIds as $rowId) {
             $rowNum = $rowMap[$rowId] ?? null;
-            if (! $columnsExist || $rowNum === null || $rowNum <= $previousRow) {
+            if (! $columnsExist || $rowNum === null || ($op === BinaryFormula::Subtract && $rowNum <= $previousRow)) {
                 $rowIdsPassed = false;
                 $formulasPassed = false;
                 $valuesPassed = false;
@@ -698,7 +746,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $leftCell = $cellGrid[$rowNum][$colMap[$leftColId]] ?? null;
             $rightCell = $cellGrid[$rowNum][$colMap[$rightColId]] ?? null;
 
-            $expectedFormula = "={$leftLetter}{$rowNum}-{$rightLetter}{$rowNum}";
+            $expectedFormula = "={$leftLetter}{$rowNum}{$symbol}{$rightLetter}{$rowNum}";
             $expectedFormulas[] = $expectedFormula;
 
             $destFormula = $destCell !== null && is_string($destCell->formula ?? null) && $destCell->formula !== ''
@@ -721,13 +769,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $rightNum = WorkbookProblemMapper::normalizeNumericValue($rightCell !== null ? ($rightCell->value ?? null) : null);
 
             if ($leftNum !== null && $rightNum !== null) {
-                $computedDiffRaw = (float) $leftNum - (float) $rightNum;
-                $computedDiff = is_int($leftNum) && is_int($rightNum) ? ($leftNum - $rightNum) : $computedDiffRaw;
-                if (! is_int($computedDiff)) {
-                    $allExpectedInts = false;
-                }
+                $computedDiff = $op->expected($leftNum, $rightNum);
                 $expectedValues[] = $computedDiff;
-                $expectedSum += (float) $computedDiff;
 
                 if ($destNum === null || abs((float) $destNum - (float) $computedDiff) > 1e-9) {
                     $valuesPassed = false;
@@ -738,13 +781,9 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
             if ($destNum !== null) {
                 $actualValues[] = $destNum;
-                if (! is_int($destNum)) {
-                    $allActualInts = false;
-                }
-                $actualSum += (float) $destNum;
             } else {
                 $valuesPassed = false;
-                $actualValues[] = is_scalar($destRawVal) || $destRawVal === null ? $destRawVal : null;
+                $actualValues[] = is_scalar($destRawVal) ? WorkbookProblemMapper::normalizeScalarCell($destRawVal) : null;
             }
         }
 
@@ -752,9 +791,9 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $rowIdsPassed = false;
         }
 
-        $normalizedActualSum = $allActualInts ? (int) round($actualSum) : $actualSum;
-        $normalizedExpectedSum = $allExpectedInts ? (int) round($expectedSum) : $expectedSum;
-        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $normalizedActualSum - (float) $normalizedExpectedSum) <= 1e-9;
+        $actualSum = FormulaSum::of($actualValues);
+        $expectedSum = FormulaSum::of($expectedValues);
+        $sumPassed = $valuesPassed && $expectedValues !== [] && FormulaSum::matches($actualSum, $expectedSum);
 
         return [
             'passed' => $rowIdsPassed && $formulasPassed && $valuesPassed && $sumPassed,
@@ -767,8 +806,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             'values' => $actualValues,
             'expected_values' => $expectedValues,
             'values_passed' => $valuesPassed,
-            'sum' => $normalizedActualSum,
-            'expected_sum' => $normalizedExpectedSum,
+            'sum' => $actualSum,
+            'expected_sum' => $expectedSum,
             'sum_passed' => $sumPassed,
         ];
     }

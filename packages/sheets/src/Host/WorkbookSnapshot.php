@@ -66,6 +66,21 @@ final class WorkbookSnapshot
         return $cell instanceof stdClass ? $cell : null;
     }
 
+    /** @return array{formula: string}|array{number: int|float}|array{boolean: bool}|array{text: string}|null */
+    public static function cellContent(?stdClass $cell): ?array
+    {
+        $formula = $cell->formula ?? null;
+        $literal = $cell->literal ?? null;
+
+        return match (true) {
+            is_string($formula) && $formula !== '' => ['formula' => $formula],
+            is_bool($literal) => ['boolean' => $literal],
+            is_string($literal) => ['text' => $literal],
+            is_int($literal), is_float($literal) => ['number' => WorkbookProblemMapper::normalizeNumericValue($literal) ?? $literal],
+            default => null,
+        };
+    }
+
     /** @return array<string, int> */
     public static function columnMap(stdClass $table): array
     {

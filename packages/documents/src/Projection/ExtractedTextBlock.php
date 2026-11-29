@@ -28,10 +28,10 @@ final readonly class ExtractedTextBlock
     /**
      * Wire segments with unique mark names and U+FFFC leaf tokens matching agent-sdk.md.
      *
-     * @return list<array{text: string, marks: list<string>}>
+     * @return list<array{text: string, marks: list<string>, href?: string}>
      */
     public function wireSegments(): array
     {
-        return RichTextBlockExtractor::wireSegmentsFromFormattedNode($this->formattedNode);
+        return RichTextBlockExtractor::wireSegmentsFromFormattedNode($this->formattedNode, includeHref: true);
     }
 }

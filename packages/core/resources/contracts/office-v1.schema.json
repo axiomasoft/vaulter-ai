@@ -133,7 +133,8 @@
       "required": ["text", "marks"],
       "properties": {
         "text": {"type": "string"},
-        "marks": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true}
+        "marks": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "href": {"type": "string", "minLength": 1, "description": "The stored href of a link segment, subject to Documents URL validation."}
       },
       "additionalProperties": false
     },

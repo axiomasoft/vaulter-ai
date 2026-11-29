@@ -23,6 +23,7 @@ use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
+use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -63,6 +64,7 @@ test('WireValidator validates all 68 messages across all 7 operations in office-
     $sdkPath = dirname(__DIR__, 3).'/tests/Fixtures/office-sdk.json';
     $sdk = json_decode((string) file_get_contents($sdkPath), false, 512, JSON_THROW_ON_ERROR);
 
+    $rangeValidator = new WireValidator(sheetRange: true);
     $messageCount = 0;
     $seenOps = [];
 
@@ -72,6 +74,9 @@ test('WireValidator validates all 68 messages across all 7 operations in office-
                 ->toBeTrue("Request failed validation in {$scenario->id} step {$index}");
             expect($validator->isValidMessage($step->response))
                 ->toBeTrue("Response failed validation in {$scenario->id} step {$index}");
+
+            expect($rangeValidator->isValidMessage($step->request))->toBeTrue()
+                ->and($rangeValidator->isValidMessage($step->response))->toBeTrue();
 
             $seenOps[$step->request->operation] = true;
             $messageCount += 2;
@@ -83,6 +88,97 @@ test('WireValidator validates all 68 messages across all 7 operations in office-
         static fn (OfficeOperation $op): string => $op->value,
         OfficeOperation::cases(),
     ));
+});
+
+test('the opt-in sheet_range projection validates reads and enforces its closed wire shapes', function (): void {
+    $base = $this->app->make(WireValidator::class);
+    $range = new WireValidator(sheetRange: true);
+    $request = (object) [
+        'version' => 1,
+        'operation' => 'office.read',
+        'input' => (object) [
+            'resource_id' => 'book-17',
+            'selector' => (object) [
+                'kind' => 'sheet_range',
+                'sheet_id' => 'budget',
+                'range' => 'E2:E3',
+                'fields' => ['value', 'formula', 'literal', 'display_text', 'number_format', 'calc_error', 'calculated_position'],
+            ],
+            'limit' => 2,
+            'after_receipt' => 'receipt-1',
+        ],
+    ];
+    $inputSchema = $range->toolInputSchema(OfficeOperation::Read);
+    $serialize = static fn (stdClass $message): string => json_encode($message, JSON_THROW_ON_ERROR);
+
+    expect($base->isValidRequest($request))->toBeFalse()
+        ->and($base->parseHttpPayload($serialize($request))['error_code'])->toBe(ErrorCode::InvalidInput)
+        ->and($range->isValidRequest($request))->toBeTrue()
+        ->and($range->parseHttpPayload($serialize($request))['ok'])->toBeTrue()
+        ->and($range->isValidToolArguments($request->input, $inputSchema))->toBeTrue()
+        ->and($base->isValidToolArguments($request->input, $base->toolInputSchema(OfficeOperation::Read)))->toBeFalse();
+
+    $selector = $request->input->selector;
+    foreach ([
+        ['range' => 'e2:e3'],
+        ['range' => 'A0'],
+        ['range' => 'AAAA1'],
+        ['sheet_id' => ''],
+        ['sheet_id' => str_repeat('x', 256)],
+        ['table_id' => 'unexpected'],
+        ['fields' => []],
+        ['fields' => ['value', 'value']],
+        ['fields' => ['unknown']],
+    ] as $changes) {
+        $request->input->selector = (object) array_replace((array) $selector, $changes);
+        expect($range->parseHttpPayload($serialize($request))['error_code'])->toBe(ErrorCode::InvalidInput)
+            ->and($range->isValidToolArguments($request->input, $inputSchema))->toBeFalse();
+    }
+    $request->input->selector = (object) ['kind' => 'sheet_range', 'sheet_id' => 'budget', 'range' => 'E2'];
+    expect($range->isValidRequest($request))->toBeTrue();
+    $request->input->cursor = 'cursor-1';
+    expect($range->isValidRequest($request))->toBeFalse()
+        ->and($range->isValidToolArguments($request->input, $inputSchema))->toBeFalse();
+
+    $cell = (object) ['sheet_id' => 'budget', 'a1' => 'E2', 'row' => 2, 'column' => 5, 'formula' => '=C2+D2', 'value' => 450];
+    $response = (object) [
+        'version' => 1,
+        'operation' => 'office.read',
+        'ok' => true,
+        'result' => (object) [
+            'marker' => (object) ['generation' => 0, 'position' => 1],
+            'read_token' => 'rt-example',
+            'data' => (object) ['kind' => 'sheet_range', 'sheet_id' => 'budget', 'range' => 'E2:E3', 'cells' => [$cell]],
+            'truncated' => false,
+            'next_cursor' => null,
+        ],
+    ];
+    expect($range->isValidMessage($response))->toBeTrue()
+        ->and($base->isValidMessage($response))->toBeFalse();
+    $result = $response->result;
+    $result->data->cells = array_fill(0, 100, $cell);
+    expect($range->isValidMessage($response))->toBeTrue();
+    foreach ([[], array_fill(0, 101, $cell)] as $cells) {
+        $result->data->cells = $cells;
+        expect($range->isValidMessage($response))->toBeFalse();
+    }
+    foreach ([
+        ['row' => 0],
+        ['column' => 18279],
+        ['a1' => 'E2:E3'],
+        ['value' => (object) ['unknown' => true]],
+        ['unexpected' => true],
+    ] as $changes) {
+        $result->data->cells = [(object) array_replace((array) $cell, $changes)];
+        expect($range->isValidMessage($response))->toBeFalse();
+    }
+
+    $result->data->cells = [(object) array_diff_key((array) $cell, ['formula' => true, 'value' => true])];
+    expect($range->isValidMessage($response))->toBeFalse();
+    $result->data->cells = [$cell];
+    $result->truncated = true;
+    $result->next_cursor = 'cursor-1';
+    expect($range->isValidMessage($response))->toBeFalse();
 });
 
 test('ProposalDigest matches office-sdk.json and RFC 8785 JCS edge vectors', function (): void {
@@ -343,4 +439,33 @@ test('a cached operations controller takes its authentication resolver from the 
 
         expect($response->getStatusCode())->toBe(401)->and($resolver->calls)->toBe(1);
     }
+});
+
+test('sheet addition opts in to closed @2 wire shapes while preserving the frozen @1 contract', function (): void {
+    $fixtures = json_decode(file_get_contents(dirname(__DIR__, 2).'/sheets/tests/Fixtures/office-cases.json'), false, 512, JSON_THROW_ON_ERROR);
+    $base = new WireValidator;
+    $addition = $base->withSheetAddition();
+    expect($base->isValidMessage($fixtures->describe_add_result))->toBeFalse()
+        ->and($addition->isValidMessage($fixtures->describe_add_result))->toBeTrue()
+        ->and($addition->isValidRequest($fixtures->prepare_add))->toBeTrue()
+        ->and($addition->isValidRequest($fixtures->prepare_subtract))->toBeTrue()
+        ->and($base->isValidDispatchRequest($fixtures->prepare_add))->toBeTrue()
+        ->and($base->parseHttpPayload(json_encode($fixtures->prepare_add, JSON_THROW_ON_ERROR))['ok'])->toBeFalse()
+        ->and($base->parseDispatchHttpPayload(json_encode($fixtures->prepare_add, JSON_THROW_ON_ERROR))['ok'])->toBeTrue();
+
+    foreach ([
+        static fn (stdClass $args) => $args->scope = 'current_rows',
+        static fn (stdClass $args) => $args->expression->op = 'subtract',
+        static fn (stdClass $args) => $args->expression->formula = '=C2+D2',
+        static fn (stdClass $args) => $args->unexpected = true,
+    ] as $mutate) {
+        $request = json_decode(json_encode($fixtures->prepare_add, JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
+        $mutate($request->input->arguments);
+        expect($base->isValidDispatchRequest($request))->toBeFalse();
+    }
+    $fixtures->prepare_subtract->input->arguments->expression->op = 'add';
+    expect($addition->isValidRequest($fixtures->prepare_subtract))->toBeFalse();
+
+    $fixtures->describe_add_result->result->input_schema->properties->expression->properties->op->const = 'subtract';
+    expect($addition->isValidMessage($fixtures->describe_add_result))->toBeFalse();
 });
