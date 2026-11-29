@@ -119,6 +119,12 @@ final readonly class ReviewReconciler
                 $settlement = $lookup['settlement'] ?? null;
                 if ($settlement?->settledAt !== null) {
                     $this->notifications->recordSettlement($proposal, $settlement, $proposal->decisionCommandId);
+                    $dispatchQuery->whereIn('state', ['ready', 'leased'])->update([
+                        'state' => $settlement->state === 'committed' ? 'delivered' : 'exhausted',
+                        'available_at' => $this->db->utcTimestamp($now),
+                        'lease_token' => null,
+                        'lease_until' => null,
+                    ]);
 
                     return;
                 }

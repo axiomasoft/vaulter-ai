@@ -152,7 +152,7 @@ function commitMirrorOwner(TextCommandFixture $fixture, object $prepared): strin
     return $result->receiptId;
 }
 
-it('materializes a prefixed mirror and recovers the owner receipt after a crash and ACL revocation', function (): void {
+it('materializes a prefixed mirror and recovers the owner receipt after a crash and ACL revocation', function (bool $retryDispatch): void {
     $proposal = $this->fixture->prepare();
     $this->fixture->edit('p71', static fn (array $children): array => [['type' => 'text', 'text' => 'A neighbor changed.']]);
     $rows = $this->db->query(OfficeReviewNotifications::TABLE);
@@ -180,7 +180,12 @@ it('materializes a prefixed mirror and recovers the owner receipt after a crash 
     $this->fixture->revoke();
     expect($this->fixture->call(OfficeOperation::Status, ['command_id' => 'edit-1'])->errorCode)->toBe(ErrorCode::ResourceUnavailable);
     expect($dispatches->finish($scope, $proposal->proposal_id, $lease, 'exhausted'))->toBeFalse();
-    $this->fixedClock->advanceSeconds(3600);
+    if ($retryDispatch) {
+        $this->fixedClock->advanceSeconds(61);
+        $this->app->call([new DispatchApprovedCommand('61', $proposal->proposal_id), 'handle']);
+    }
+    $dispatch = $this->db->query('ai_dispatches')->where('proposal_id', $proposal->proposal_id);
+    expect($dispatch->value('state'))->toBe($retryDispatch ? 'ready' : 'leased');
     $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61'])->assertSuccessful();
 
     $suggestions = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'));
@@ -193,7 +198,13 @@ it('materializes a prefixed mirror and recovers the owner receipt after a crash 
         ->and($this->db->query('ai_owner_routes')->value('receipt_id'))->toBe($receipt)
         ->and($this->fixture->call(OfficeOperation::Status, ['command_id' => 'edit-1'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
         ->and($reconciler->run('61', 10))->toBe(0);
-});
+
+    $payload = $this->db->query('ai_proposal_payloads')->where('proposal_id', $proposal->proposal_id);
+    expect($payload->exists())->toBeTrue();
+    $this->fixedClock->advanceSeconds(3601);
+    $this->artisan('office:prune-data')->assertSuccessful();
+    expect($payload->exists())->toBeFalse()->and($dispatch->value('state'))->toBe('delivered');
+})->with(['crashed worker' => false, 'retried worker' => true]);
 
 it('recovers a lost acknowledgement and fences a version one lease replaced by version three', function (): void {
     $proposal = $this->fixture->prepare();
