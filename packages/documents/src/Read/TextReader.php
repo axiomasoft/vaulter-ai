@@ -322,10 +322,7 @@ final readonly class TextReader implements ResourceReader
         }
 
         $segmentObjects = array_map(
-            static fn (array $seg): stdClass => (object) [
-                'text' => $seg['text'],
-                'marks' => $seg['marks'],
-            ],
+            static fn (array $seg): stdClass => (object) $seg,
             $found['segments'],
         );
 
@@ -476,10 +473,7 @@ final readonly class TextReader implements ResourceReader
         }
 
         $segmentObjects = array_map(
-            static fn (array $seg): stdClass => (object) [
-                'text' => $seg['text'],
-                'marks' => $seg['marks'],
-            ],
+            static fn (array $seg): stdClass => (object) $seg,
             $target->wireSegments(),
         );
 
