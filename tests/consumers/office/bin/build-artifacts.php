@@ -7,15 +7,26 @@ declare(strict_types=1);
  * Local artifact builder for the tests/consumers/office stand.
  * Packs first-party and SDK dist ZIPs + copies local third-party vendor mirror without symlinks,
  * emitting an artifacts.json v1 manifest ready for `./stack.sh prepare <profile> <artifacts.json>`.
+ * The live profile also takes --editor-dir=<built Collaboration e2e editor> and
+ * --hub-image=<published Hub repository@sha256:digest>.
  */
 $standDir = dirname(__DIR__);
 $repoRoot = dirname($standDir, 3);
 $parentRoot = dirname($repoRoot);
 
 $out = null;
+$hubImage = null;
+$editorDir = null;
+$vaulterRoot = $parentRoot.'/vaulter';
 foreach (array_slice($argv, 1) as $arg) {
     if (str_starts_with($arg, '--out=')) {
         $out = substr($arg, 6);
+    } elseif (str_starts_with($arg, '--hub-image=')) {
+        $hubImage = substr($arg, strlen('--hub-image='));
+    } elseif (str_starts_with($arg, '--editor-dir=')) {
+        $editorDir = rtrim(substr($arg, strlen('--editor-dir=')), '/');
+    } elseif (str_starts_with($arg, '--vaulter-root=')) {
+        $vaulterRoot = rtrim(substr($arg, strlen('--vaulter-root=')), '/');
     }
 }
 if ($out === null || $out === '') {
@@ -135,7 +146,7 @@ $packages = [
     ['axiomasoft/vaulter-ai-laravel-ai', '1.0.0', $repoRoot.'/packages/laravel-ai', ['axiomasoft/vaulter-ai-core' => '^1.0']],
     ['axiomasoft/vaulter-ai-agentools', '1.0.0', $repoRoot.'/packages/agentools', ['axiomasoft/vaulter-ai-core' => '^1.0', 'agentools/sdk' => '^1.0']],
     ['agentools/sdk', '1.0.0', $parentRoot.'/agentools/php', []],
-    ['axiomasoft/vaulter', '1.0.0', $parentRoot.'/vaulter/packages/vaulter', [
+    ['axiomasoft/vaulter', '1.0.0', $vaulterRoot.'/packages/vaulter', [
         'axiomasoft/vaulter-core' => '1.0.0',
         'axiomasoft/vaulter-media' => '1.0.0',
         'axiomasoft/vaulter-drive' => '1.0.0',
@@ -144,25 +155,25 @@ $packages = [
         'axiomasoft/packman-plugins' => '0.1.1',
         'axiomasoft/packman-schema' => '0.1.1',
     ]],
-    ['axiomasoft/vaulter-core', '1.0.0', $parentRoot.'/vaulter/packages/core', [
+    ['axiomasoft/vaulter-core', '1.0.0', $vaulterRoot.'/packages/core', [
         'axiomasoft/packman' => '0.1.1',
         'axiomasoft/packman-plugins' => '0.1.1',
         'axiomasoft/packman-schema' => '0.1.1',
     ]],
-    ['axiomasoft/vaulter-media', '1.0.0', $parentRoot.'/vaulter/packages/media', [
+    ['axiomasoft/vaulter-media', '1.0.0', $vaulterRoot.'/packages/media', [
         'axiomasoft/vaulter-core' => '1.0.0',
         'axiomasoft/packman' => '0.1.1',
         'axiomasoft/packman-plugins' => '0.1.1',
         'axiomasoft/packman-schema' => '0.1.1',
     ]],
-    ['axiomasoft/vaulter-drive', '1.0.0', $parentRoot.'/vaulter/packages/drive', [
+    ['axiomasoft/vaulter-drive', '1.0.0', $vaulterRoot.'/packages/drive', [
         'axiomasoft/vaulter-core' => '1.0.0',
         'axiomasoft/vaulter-media' => '1.0.0',
         'axiomasoft/packman' => '0.1.1',
         'axiomasoft/packman-plugins' => '0.1.1',
         'axiomasoft/packman-schema' => '0.1.1',
     ]],
-    ['axiomasoft/vaulter-documents', '1.0.0', $parentRoot.'/vaulter/packages/documents', [
+    ['axiomasoft/vaulter-documents', '1.0.0', $vaulterRoot.'/packages/documents', [
         'axiomasoft/vaulter-core' => '1.0.0',
         'axiomasoft/vaulter-drive' => '1.0.0',
         'axiomasoft/packman' => '0.1.1',
@@ -217,6 +228,19 @@ $manifest = [
     'vendor_mirror' => 'vendor-mirror',
     'vendor_versions' => $vendorVersions,
 ];
+
+if ($editorDir !== null || $hubImage !== null) {
+    $isPinnedDigest = $hubImage !== null && preg_match('/\A[a-zA-Z0-9.\/:_-]+@sha256:[a-f0-9]{64}\z/', $hubImage) === 1;
+    $isLocalTag = $hubImage !== null && preg_match('/\A[a-zA-Z0-9.\/_-]+:[a-zA-Z0-9._-]+\z/', $hubImage) === 1;
+    if ($editorDir === null || ! is_file($editorDir.'/index.html') || glob($editorDir.'/assets/*.js') === []
+        || (! $isPinnedDigest && ! $isLocalTag)) {
+        throw new RuntimeException('Live artifacts require --editor-dir=<Vite build> and --hub-image=<repository@sha256:digest|repository:tag>.');
+    }
+    $path = 'document-live-editor.zip';
+    packArtifactZip($editorDir, $out.'/'.$path, '1.0.0');
+    $manifest['document_live_editor'] = ['path' => $path, 'sha256' => hash_file('sha256', $out.'/'.$path)];
+    $manifest['images'][] = ['service' => 'hub', 'reference' => $hubImage];
+}
 
 $manifestPath = $out.'/artifacts.json';
 file_put_contents($manifestPath, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n");

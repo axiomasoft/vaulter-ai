@@ -36,15 +36,22 @@ require_run_dir() {
 compose_for_run() {
     local run_dir="$1"
     shift
-    local project_name image_postgres
+    local project_name image_postgres profile image_hub
+    local -a profile_args=()
     project_name="$(grep -E '^COMPOSE_PROJECT_NAME=' "$run_dir/.env" | head -n1 | cut -d= -f2-)"
     image_postgres="$(grep -E '^IMAGE_POSTGRES=' "$run_dir/.env" | head -n1 | cut -d= -f2-)"
     [[ -n "$project_name" && "$project_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Invalid or missing COMPOSE_PROJECT_NAME in $run_dir/.env"
     [[ -n "$image_postgres" && "$image_postgres" =~ ^[A-Za-z0-9./:@_-]+$ ]] || die "Invalid or missing IMAGE_POSTGRES in $run_dir/.env"
-    env -u COMPOSE_PROJECT_NAME -u IMAGE_POSTGRES \
+    profile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profile"])' "$run_dir/build.json")"
+    image_hub="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"].get("hub", ""))' "$run_dir/build.json")"
+    while IFS= read -r compose_profile; do
+        if [[ -n "$compose_profile" ]]; then profile_args+=(--profile "$compose_profile"); fi
+    done < <(python3 -c 'import json,sys; print(*json.load(open(sys.argv[1])).get("compose_profiles", []), sep="\n")' "$run_dir/build.json")
+    env -u COMPOSE_PROFILES -u COMPOSE_PROJECT_NAME -u IMAGE_POSTGRES -u IMAGE_HUB -u STAND_PROFILE \
+        -u LIVE_JWT_KEYS -u LIVE_WEBHOOK_SECRET \
         COMPOSE_PROJECT_NAME="$project_name" \
-        IMAGE_POSTGRES="$image_postgres" \
-        docker compose --project-name "$project_name" --project-directory "$STAND_DIR" -f "$COMPOSE_FILE" --env-file "$run_dir/.env" "$@"
+        IMAGE_POSTGRES="$image_postgres" IMAGE_HUB="$image_hub" STAND_PROFILE="$profile" \
+        docker compose "${profile_args[@]}" --project-name "$project_name" --project-directory "$STAND_DIR" -f "$COMPOSE_FILE" --env-file "$run_dir/.env" "$@"
 }
 
 cmd_prepare() {
@@ -59,12 +66,23 @@ cmd_prepare() {
     trap 'rm -rf "$run_dir"' ERR
     mkdir -p "$run_dir/host/artifacts" "$run_dir/host/vendor-mirror" "$run_dir/python/tests" "$run_dir/secrets" "$run_dir/composer-home"
     chmod 700 "$run_dir/secrets"
+    mkdir -m 700 "$run_dir/settle-ipc"
 
-    local owner_port pg_pw app_key fix_tok
-    owner_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+    local owner_port pg_pw app_key fix_tok live_webhook live_jwt
+    owner_port="${OFFICE_OWNER_HTTP_PORT:-}"
+    if [[ -z "$owner_port" ]]; then
+        owner_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+    fi
+    [[ "$owner_port" =~ ^[0-9]{1,5}$ ]] && ((10#$owner_port > 0 && 10#$owner_port <= 65535)) || die 'Invalid OFFICE_OWNER_HTTP_PORT'
     pg_pw="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
     app_key="base64:$(python3 -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())')"
     fix_tok="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+
+    live_webhook='' live_jwt=''
+    if [[ "$profile" == "ai-collaboration" || "$profile" == "ai-collaboration-live" ]]; then
+        live_webhook="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+        live_jwt="k1:$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    fi
 
     printf '%s' "$pg_pw" > "$run_dir/secrets/pg_password"
     printf '%s' "$app_key" > "$run_dir/secrets/app_key"
@@ -168,6 +186,7 @@ for req in required_packages:
 
 # Copy stand host skeleton files (never copying vendor or symlinks).
 shutil.copytree(stand_dir / 'host', host_dir, dirs_exist_ok=True)
+shutil.copy2(repo_root / 'tests' / 'Fixtures' / 'pilot-contract-v1.json', host_dir / 'pilot-contract-v1.json')
 artisan_path = host_dir / 'artisan'
 if artisan_path.is_file():
     artisan_path.chmod(0o755)
@@ -318,6 +337,38 @@ if pg_image is None:
     pg_image = 'postgres:18.7'
 images_map['postgres'] = pg_image
 
+browser_assets = {}
+if profile_name == 'ai-collaboration-live':
+    hub = images_map.get('hub', '')
+    is_digest = re.fullmatch(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}', hub) is not None
+    is_local_tag = re.fullmatch(r'[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+', hub) is not None
+    if not is_digest and not is_local_tag:
+        raise SystemExit('ai-collaboration-live requires the Hub image pinned to an OCI sha256 digest or local repository:tag')
+    if is_local_tag and not is_digest:
+        import subprocess
+        inspect = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', hub], capture_output=True, text=True)
+        if inspect.returncode != 0 or not inspect.stdout.strip().startswith('sha256:'):
+            raise SystemExit(f'ai-collaboration-live local Hub image not found in Docker: {hub}')
+    artifact = artifacts.get('document_live_editor', {})
+    if not isinstance(artifact, dict) or not isinstance(artifact.get('path'), str):
+        raise SystemExit('Missing ai-collaboration-live document_live_editor artifact')
+    editor_zip = base_dir / artifact['path']
+    editor_hash = hashlib.sha256(editor_zip.read_bytes()).hexdigest()
+    if artifact.get('sha256') != editor_hash:
+        raise SystemExit('document_live_editor artifact hash mismatch')
+    editor_dst = assets_dst / 'document-live'
+    with zipfile.ZipFile(editor_zip) as archive:
+        if 'index.html' not in archive.namelist() or not any(name.startswith('assets/') and name.endswith('.js') for name in archive.namelist()):
+            raise SystemExit('document_live_editor must contain index.html and compiled assets')
+        for name in archive.namelist():
+            if re.fullmatch(r'(?:index\.html|assets/[A-Za-z0-9_.-]+)', name) is None:
+                raise SystemExit(f'Unexpected document_live_editor entry: {name}')
+        archive.extractall(editor_dst)
+    browser_assets = {'document_live_editor': {'sha256': editor_hash}}
+else:
+    images_map.pop('hub', None)
+
+
 build_manifest = {
     'schema_version': 1,
     'run_id': run_dir.name,
@@ -327,6 +378,8 @@ build_manifest = {
         for req in required_packages
     ],
     'images': images_map,
+    'compose_profiles': list(profile.get('compose_profiles', [])),
+    'browser_assets': browser_assets,
     'services': list(profile.get('long_lived_services', [])),
     'ports': {'owner_http': owner_port},
 }
@@ -340,6 +393,9 @@ PY
 STAND_DIR=$STAND_DIR
 FIXTURE_HOST_DIR=$run_dir/host
 FIXTURE_PYTHON_DIR=$run_dir/python
+STAND_IPC_DIR=$run_dir/settle-ipc
+LIVE_WEBHOOK_SECRET=$live_webhook
+LIVE_JWT_KEYS=$live_jwt
 STAND_RUN_ID=$run_id
 STAND_PROFILE=$profile
 COMPOSE_PROJECT_NAME=vaulter_ai_${run_id//[-.]/_}
@@ -411,7 +467,11 @@ cmd_up() {
     compose_for_run "$run_dir" run --rm migrate >&2
 
     log "Starting owner-http and background workers..."
-    compose_for_run "$run_dir" up -d --wait owner-http agent-worker projection-worker scheduler >&2
+    local -a services
+    mapfile -t services < <(python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))["services"], sep="\n")' "$run_dir/build.json")
+    compose_for_run "$run_dir" up -d --wait "${services[@]}" >&2
+    compose_for_run "$run_dir" ps --services --status running | sort | tee "$run_dir/running-services.txt"
+    diff -u <(printf '%s\n' "${services[@]}" | sort) "$run_dir/running-services.txt"
 
     local port
     port="$(grep -E '^OWNER_HTTP_PORT=' "$run_dir/.env" | cut -d= -f2)"
@@ -433,6 +493,47 @@ cmd_restart() {
     fi
 }
 
+run_document_live() {
+    local run_dir="$1" ipc="$1/settle-ipc"
+    [[ ! -e "$ipc/consumed.json" && ! -e "$ipc/arm.json" ]] || die "Prepare a fresh document-live run for the one-shot settle barrier"
+    local service
+    for service in hub-a hub-b; do
+        compose_for_run "$run_dir" exec -T "$service" node -e '
+            Promise.all(["livez", "readyz"].map(path => fetch("http://127.0.0.1:1235/" + path)))
+                .then(results => process.exit(results.every(response => response.ok) ? 0 : 1))
+                .catch(() => process.exit(1))
+        '
+    done
+    compose_for_run "$run_dir" build browser-test >&2
+
+    (
+        local deadline=$((SECONDS + 180))
+        while [[ ! -s "$ipc/marker.json" ]]; do
+            ((SECONDS < deadline)) || exit 1
+            sleep 0.1
+        done
+        python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["settle_committed_response_dropped"] == 1 and len(m["receipt_sha256"]) == 64' "$ipc/marker.json" || exit 1
+        compose_for_run "$run_dir" kill -s SIGKILL hub-a >&2 || exit 1
+        local running
+        running="$(compose_for_run "$run_dir" ps --status running --services hub-a)" || exit 1
+        [[ -z "$running" ]] || exit 1
+        touch "$ipc/release"
+    ) &
+    local monitor_pid=$! result=0
+    compose_for_run "$run_dir" --profile browser run --rm browser-test node --test --test-isolation=none \
+        --test-reporter=spec --test-reporter=junit \
+        --test-reporter-destination=stdout --test-reporter-destination=/run/office-live/document-live.xml \
+        /work/tests/pilot_document_live_e2e.mjs 2>&1 | tee "$run_dir/document-live.log" || result=$?
+    if ((result == 0)); then
+        wait "$monitor_pid" || result=$?
+    else
+        kill "$monitor_pid" 2>/dev/null || true
+        wait "$monitor_pid" 2>/dev/null || true
+    fi
+    compose_for_run "$run_dir" logs --no-color owner-http hub-a hub-b projection-worker scheduler > "$run_dir/document-live-services.log"
+    return "$result"
+}
+
 cmd_test_run() {
     local run_id="${1:-}"
     local mode="${2:-standard}"
@@ -440,9 +541,15 @@ cmd_test_run() {
     run_dir="$(require_run_dir "$run_id")"
 
     local port fix_tok profile
+    profile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profile"])' "$run_dir/build.json")"
+    if [[ "$profile" == "ai-collaboration-live" && "$mode" != "document-live" ]]; then
+        die "ai-collaboration-live requires document-live"
+    fi
+    if [[ "$mode" == "document-live" && "$profile" != "ai-collaboration-live" ]]; then
+        die "document-live requires a run prepared as ai-collaboration-live"
+    fi
     port="$(grep -E '^OWNER_HTTP_PORT=' "$run_dir/.env" | cut -d= -f2)"
     fix_tok="$(grep -E '^FIXTURE_TOKEN=' "$run_dir/.env" | cut -d= -f2)"
-    profile="$(grep -E '^STAND_PROFILE=' "$run_dir/.env" | cut -d= -f2)"
 
     log "Verifying profile [$profile] executor and package composition..."
     local readyz_json installed_file
@@ -482,6 +589,11 @@ PY
     rm -f "$installed_file"
 
     log "Running stand tests for [$run_id] (profile=$profile mode=$mode)..."
+    if [[ "$mode" == "document-live" ]]; then
+        run_document_live "$run_dir"
+        return
+    fi
+
     local seed_json
     seed_json="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{}' "http://127.0.0.1:${port}/_fixture/seed")"
 
@@ -575,16 +687,17 @@ PY
 
     if [[ "$profile" == "ai-collaboration" ]]; then
         log "Verifying Hub A42 live-journal routing, settle, and outbox wakeup over HTTP inside container [$run_id]..."
-        local journal_seed
+        local journal_seed live_webhook
         journal_seed="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{"journal":true}' "http://127.0.0.1:${port}/_fixture/seed")"
-        python3 - "$port" "$journal_seed" >&2 <<'PY'
-import base64, hashlib, hmac, json, sys, time, urllib.request, uuid
+        live_webhook="$(sed -n 's/^LIVE_WEBHOOK_SECRET=//p' "$run_dir/.env")"
+        LIVE_WEBHOOK_SECRET="$live_webhook" python3 - "$port" "$journal_seed" >&2 <<'PY'
+import base64, hashlib, hmac, json, os, sys, time, urllib.request, uuid
 
 port = sys.argv[1]
 seed = json.loads(sys.argv[2])
 node_id = seed['resource_id']
 token = seed['writer_token']
-secret = 'stand-collab-webhook-secret-different'
+secret = os.environ['LIVE_WEBHOOK_SECRET'] or 'stand-collab-webhook-secret-different'
 
 def op(name, inp):
     body = json.dumps({'version': 1, 'operation': name, 'input': inp}).encode('utf-8')

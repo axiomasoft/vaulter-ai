@@ -5,11 +5,15 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use AgenTools\Contracts\LlmPort;
+use App\Http\Middleware\ResolveStandDocumentActor;
+use App\Http\Middleware\SettleResponseBarrier;
 use App\Models\StandActor;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Ai\AiManager;
@@ -33,10 +37,32 @@ final class StandServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        if ((string) config('stand.profile', 'ai-text') === 'ai-collaboration') {
+        $profile = (string) config('stand.profile');
+        if ($profile === 'ai-collaboration-live') {
+            config()->set('vaulter.routes.middleware.authenticated', ['api', ResolveStandDocumentActor::class]);
+        }
+        if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true)) {
             config()->set('auth.providers.users.model', StandActor::class);
             config()->set('vaulter.modules.collaboration', true);
             config()->set('vaulter-collaboration.strict_profile', true);
+            $jwtKeys = config('stand.collaboration_jwt_keys');
+            $webhookSecret = config('stand.collaboration_webhook_secret');
+            if ($profile === 'ai-collaboration') {
+                $jwtKeys = $jwtKeys ?: ['k1' => 'stand-collab-jwt-secret-key-at-least-32-bytes'];
+                $webhookSecret = $webhookSecret ?: 'stand-collab-webhook-secret-different';
+            } else {
+                config()->set('vaulter.routes.rate_limits.public', 6000);
+                config()->set('vaulter-collaboration.mode', 'durable');
+                config()->set('vaulter-collaboration.hub.url', 'ws://hub-a:1234');
+            }
+            config()->set('vaulter-collaboration.hub.jwt_keys', $jwtKeys);
+            config()->set('vaulter-collaboration.hub.webhook_secret', $webhookSecret);
+            config()->set('vaulter-collaboration.hub.jwt_active_kid', 'k1');
+            config()->set('vaulter-collaboration.hub.issuer', 'https://stand.vaulter-ai.local');
+            config()->set('vaulter-collaboration.control.transport', 'http');
+            config()->set('vaulter-collaboration.control.http.urls', $profile === 'ai-collaboration-live'
+                ? ['http://hub-b:1235', 'http://hub-a:1235']
+                : [rtrim((string) config('app.url', 'http://owner-http:8000'), '/').'/_fixture/hub-control']);
         }
 
         $this->app->singleton(CallContextResolver::class, static fn (): CallContextResolver => new class implements CallContextResolver
@@ -68,6 +94,9 @@ final class StandServiceProvider extends ServiceProvider
                         policyRevision: (string) $row->policy_revision,
                         driveId: (string) $row->drive_id,
                         actor: $actor,
+                        attributes: config('stand.profile') === 'ai-collaboration-live'
+                            ? ['can_approve' => str_starts_with($rawToken, 'v-')]
+                            : [],
                     );
                 }
 
@@ -208,7 +237,15 @@ final class StandServiceProvider extends ServiceProvider
         $profile = (string) config('stand.profile', 'ai-text');
         config()->set('vaulter.ids.strategy', 'uuid7');
         config()->set('vaulter.ids.host_keys', 'bigint');
-        config()->set('vaulter.routes.middleware.authenticated', ['api']);
+        if ($profile === 'ai-collaboration-live' && config('stand.settle_ipc') !== '') {
+            Event::listen(RouteMatched::class, static function (RouteMatched $event): void {
+                if ($event->route->getName() === 'vaulter.v1.collaboration.hub.commands.settle') {
+                    $event->route->middleware(SettleResponseBarrier::class);
+                }
+            });
+        } elseif ($profile !== 'ai-collaboration-live') {
+            config()->set('vaulter.routes.middleware.authenticated', ['api']);
+        }
         config()->set('vaulter-drive.access.permission_driver', 'database');
         config()->set('vaulter-ai-documents.default_tenant_id', '61');
         config()->set('vaulter-ai-documents.default_project_scope', 'default');
@@ -224,17 +261,6 @@ final class StandServiceProvider extends ServiceProvider
                 config()->set('vaulter-sheets.runtime_command', ['node', $sheetsCli]);
                 break;
             }
-        }
-        if ($profile === 'ai-collaboration') {
-            config()->set('auth.providers.users.model', StandActor::class);
-            config()->set('vaulter.modules.collaboration', true);
-            config()->set('vaulter-collaboration.strict_profile', true);
-            config()->set('vaulter-collaboration.hub.jwt_keys', ['k1' => 'stand-collab-jwt-secret-key-at-least-32-bytes']);
-            config()->set('vaulter-collaboration.hub.jwt_active_kid', 'k1');
-            config()->set('vaulter-collaboration.hub.issuer', 'https://stand.vaulter-ai.local');
-            config()->set('vaulter-collaboration.hub.webhook_secret', 'stand-collab-webhook-secret-different');
-            config()->set('vaulter-collaboration.control.transport', 'http');
-            config()->set('vaulter-collaboration.control.http.urls', [rtrim((string) config('app.url', 'http://owner-http:8000'), '/').'/_fixture/hub-control']);
         }
         $approval = (string) config('stand.approval', 'automatic');
         if (! in_array($approval, ['automatic', 'human'], true)) {
@@ -280,7 +306,7 @@ final class StandServiceProvider extends ServiceProvider
             $requiredTables = ['v_ai_runs', 'v_ai_run_steps', 'v_ai_proposals', 'v_ai_owner_routes', 'v_ai_text_commands', 'v_outbox', 'jobs', 'cache', 'cache_locks'];
             if ($profile === 'ai-sheets') {
                 $requiredTables[] = 'v_sheets_commands';
-            } elseif ($profile === 'ai-collaboration') {
+            } elseif (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true)) {
                 $requiredTables[] = 'v_collaboration_commands';
                 $requiredTables[] = 'v_collaboration_heads';
             }
@@ -293,7 +319,7 @@ final class StandServiceProvider extends ServiceProvider
             }
 
             $registry = app(OfficeRegistry::class);
-            if (in_array($profile, ['ai-text', 'ai-sheets', 'ai-collaboration'], true)) {
+            if (in_array($profile, ['ai-text', 'ai-sheets', 'ai-collaboration', 'ai-collaboration-live'], true)) {
                 if ($registry->executor('laravel-ai') === null || $registry->executor('agentools') !== null) {
                     $this->error("Invalid executor composition for {$profile}.");
 
@@ -311,7 +337,7 @@ final class StandServiceProvider extends ServiceProvider
 
                 return 1;
             }
-            if ($profile === 'ai-collaboration' && $registry->ownerFor('text.replace_exact@1', 'journal') === null) {
+            if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true) && $registry->ownerFor('text.replace_exact@1', 'journal') === null) {
                 $this->error('Missing live-journal command owner for ai-collaboration.');
 
                 return 1;
