@@ -21,7 +21,16 @@ final class OfficeToolSchema
         OfficeOperation $operation,
         JsonSchema $schema,
         ?ContentProtectionPolicy $protection = null,
+        string $modelToolSchema = 'native',
     ): array {
+        if ($modelToolSchema === 'json-string' && in_array($operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
+            return [
+                'input_json' => $schema->string()
+                    ->description('One JSON object matching the Office input schema for this operation.')
+                    ->required(),
+            ];
+        }
+
         $policy = $protection ?? ContentProtectionPolicy::resolve();
         $fields = match ($operation) {
             OfficeOperation::Search => [
@@ -33,11 +42,13 @@ final class OfficeToolSchema
             OfficeOperation::Read => [
                 'resource_id' => $schema->string()->min(1)->description('Target resource identifier.')->required(),
                 'selector' => $schema->object([
-                    'kind' => $schema->string()->enum(['text_outline', 'text_block', 'sheet_catalog', 'sheet_table'])->required(),
+                    'kind' => $schema->string()->enum(['text_outline', 'text_block', 'sheet_catalog', 'sheet_table', 'sheet_range'])->required(),
                     'query' => $schema->string(),
                     'block_id' => $schema->string()->min(1),
                     'sheet_id' => $schema->string()->min(1),
                     'table_id' => $schema->string()->min(1),
+                    'range' => $schema->string()->min(2),
+                    'fields' => $schema->array()->items($schema->string()->min(1)),
                     'columns' => $schema->array()->items($schema->string()->min(1)),
                     'row_ids' => $schema->array()->items($schema->string()->min(1)),
                 ])->description('Typed selector matching the target resource kind.')->required(),

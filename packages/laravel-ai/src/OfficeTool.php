@@ -78,13 +78,40 @@ final readonly class OfficeTool implements Tool
      */
     public function schema(JsonSchema $schema): array
     {
-        return OfficeToolSchema::forOperation($this->operation, $schema, ContentProtectionPolicy::resolve($this->context));
+        return OfficeToolSchema::forOperation(
+            $this->operation,
+            $schema,
+            ContentProtectionPolicy::resolve($this->context),
+            $this->profile->modelToolSchema,
+        );
     }
 
     public function handle(Request $request): string
     {
         $startedAt = hrtime(true);
         $rawArgs = $request->all();
+        if ($this->profile->modelToolSchema === 'json-string'
+            && in_array($this->operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
+            try {
+                $encoded = json_encode($rawArgs, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+                $features = $this->profile->additionalReadSelectors;
+                if (in_array('sheet.fill_formula@2', $this->profile->commands, true)) {
+                    $features[] = 'sheet.fill_formula@2';
+                }
+                $decodedJson = \Vaulter\Ai\Core\Protocol\ModelToolArguments::decode(
+                    $this->operation,
+                    $this->profile->modelToolSchema,
+                    $encoded,
+                    $this->validator,
+                    $features,
+                );
+                $rawArgs = json_decode($decodedJson, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\Vaulter\Ai\Core\Exceptions\OfficeException $e) {
+                return $this->errorMapper->toResponse($this->operation, $e->errorCode)->toJson();
+            } catch (\JsonException) {
+                return $this->errorMapper->toResponse($this->operation, ErrorCode::InvalidInput)->toJson();
+            }
+        }
         $allowedKeys = self::ALLOWED_KEYS[$this->operation->value];
 
         foreach (array_keys($rawArgs) as $key) {

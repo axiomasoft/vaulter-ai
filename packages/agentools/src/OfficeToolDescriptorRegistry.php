@@ -10,10 +10,13 @@ use AgenTools\Tool\ToolAnnotations;
 use AgenTools\Tool\ToolDescriptor;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -218,6 +221,14 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
      */
     private function buildDescriptors(): array
     {
+        $validator = new WireValidator;
+        $profile = ($this->context !== null && $this->policy !== null)
+            ? $this->policy->profile($this->context)
+            : null;
+        $modelToolSchema = $profile?->modelToolSchema ?? 'native';
+        $features = $this->enabledFeatures($profile);
+        $schemaFor = fn (OfficeOperation $operation): array => $this->inputSchemaFor($operation, $validator, $features, $modelToolSchema);
+
         $idSchema = ['type' => 'string', 'minLength' => 1];
         $markerSchema = [
             'type' => 'object',
@@ -233,17 +244,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             OfficeOperation::Search->toolName() => new ToolDescriptor(
                 name: OfficeOperation::Search->toolName(),
                 description: "Purpose: Search authorized Office resources.\nCall when: You need to locate a contract, document, or sheet ID by title or text.\nRequired arguments: query.\nExample: {\"query\":\"договор\",\"resource_type\":\"text\",\"limit\":5}",
-                inputSchema: [
-                    'type' => 'object',
-                    'required' => ['query'],
-                    'properties' => [
-                        'query' => ['type' => 'string'],
-                        'resource_type' => ['type' => 'string', 'enum' => ['text', 'sheet']],
-                        'limit' => ['type' => 'integer', 'minimum' => 1],
-                        'cursor' => $idSchema,
-                    ],
-                    'additionalProperties' => false,
-                ],
+                inputSchema: $schemaFor(OfficeOperation::Search),
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
@@ -267,18 +268,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             OfficeOperation::Read->toolName() => new ToolDescriptor(
                 name: OfficeOperation::Read->toolName(),
                 description: "Purpose: Read an authorized Office outline, block, or table slice.\nCall when: You have a resource_id and need addressable text or sheet contents plus a read_token.\nRequired arguments: resource_id, selector.\nExample: {\"resource_id\":\"doc-1\",\"selector\":{\"kind\":\"text_block\",\"block_id\":\"p42\"}}",
-                inputSchema: [
-                    'type' => 'object',
-                    'required' => ['resource_id', 'selector'],
-                    'properties' => [
-                        'resource_id' => $idSchema,
-                        'selector' => ['type' => 'object'],
-                        'limit' => ['type' => 'integer', 'minimum' => 1],
-                        'cursor' => $idSchema,
-                        'after_receipt' => $idSchema,
-                    ],
-                    'additionalProperties' => false,
-                ],
+                inputSchema: $schemaFor(OfficeOperation::Read),
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
@@ -304,15 +294,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             OfficeOperation::Describe->toolName() => new ToolDescriptor(
                 name: OfficeOperation::Describe->toolName(),
                 description: "Purpose: Inspect a versioned Office command schema and verification profile.\nCall when: You need exact argument rules for a command on a resource.\nRequired arguments: resource_id, command.\nExample: {\"resource_id\":\"doc-1\",\"command\":\"text.replace_exact@1\"}",
-                inputSchema: [
-                    'type' => 'object',
-                    'required' => ['resource_id', 'command'],
-                    'properties' => [
-                        'resource_id' => $idSchema,
-                        'command' => $idSchema,
-                    ],
-                    'additionalProperties' => false,
-                ],
+                inputSchema: $schemaFor(OfficeOperation::Describe),
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
@@ -336,17 +318,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             OfficeOperation::Prepare->toolName() => new ToolDescriptor(
                 name: OfficeOperation::Prepare->toolName(),
                 description: "Purpose: Prepare an immutable proposal and digest without mutating content.\nCall when: You hold a complete-scope read_token and verified target arguments.\nRequired arguments: resource_id, command, read_token, arguments.\nExample: {\"resource_id\":\"doc-1\",\"command\":\"text.replace_exact@1\",\"read_token\":\"rt-1\",\"arguments\":{\"block_id\":\"p42\",\"expected\":\"15\",\"replacement\":\"30\"}}",
-                inputSchema: [
-                    'type' => 'object',
-                    'required' => ['resource_id', 'command', 'read_token', 'arguments'],
-                    'properties' => [
-                        'resource_id' => $idSchema,
-                        'command' => $idSchema,
-                        'read_token' => $idSchema,
-                        'arguments' => ['type' => 'object'],
-                    ],
-                    'additionalProperties' => false,
-                ],
+                inputSchema: $schemaFor(OfficeOperation::Prepare),
                 actionProfile: new ActionProfile(
                     sideEffect: 'draft',
                     confirmation: 'none',
@@ -373,17 +345,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             OfficeOperation::Commit->toolName() => new ToolDescriptor(
                 name: OfficeOperation::Commit->toolName(),
                 description: "Purpose: Commit a prepared Office proposal under an idempotent step key.\nCall when: A proposal is prepared and any required human approval has been granted.\nRequired arguments: resource_id, proposal_id, digest.\nExample: {\"resource_id\":\"doc-1\",\"proposal_id\":\"019a...\",\"digest\":\"0123...\"}",
-                inputSchema: [
-                    'type' => 'object',
-                    'required' => ['resource_id', 'proposal_id', 'digest'],
-                    'properties' => [
-                        'resource_id' => $idSchema,
-                        'proposal_id' => $idSchema,
-                        'digest' => ['type' => 'string', 'minLength' => 64, 'maxLength' => 64],
-                        'command_id' => $idSchema,
-                    ],
-                    'additionalProperties' => false,
-                ],
+                inputSchema: $schemaFor(OfficeOperation::Commit),
                 actionProfile: new ActionProfile(
                     sideEffect: 'write',
                     confirmation: 'confirm',
@@ -407,15 +369,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             OfficeOperation::Status->toolName() => new ToolDescriptor(
                 name: OfficeOperation::Status->toolName(),
                 description: "Purpose: Query authoritative command status after a crash or ambiguous response.\nCall when: Checking whether a submitted command_id committed, is running, or was rejected.\nRequired arguments: resource_id, command_id.\nExample: {\"resource_id\":\"doc-1\",\"command_id\":\"cmd-1\"}",
-                inputSchema: [
-                    'type' => 'object',
-                    'required' => ['resource_id', 'command_id'],
-                    'properties' => [
-                        'resource_id' => $idSchema,
-                        'command_id' => $idSchema,
-                    ],
-                    'additionalProperties' => false,
-                ],
+                inputSchema: $schemaFor(OfficeOperation::Status),
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
@@ -428,16 +382,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             OfficeOperation::Verify->toolName() => new ToolDescriptor(
                 name: OfficeOperation::Verify->toolName(),
                 description: "Purpose: Verify a committed receipt at commit time or against current state.\nCall when: Confirming postconditions of a committed Office mutation.\nRequired arguments: resource_id, receipt_id, mode.\nExample: {\"resource_id\":\"doc-1\",\"receipt_id\":\"rcpt-1\",\"mode\":\"at_commit\"}",
-                inputSchema: [
-                    'type' => 'object',
-                    'required' => ['resource_id', 'receipt_id', 'mode'],
-                    'properties' => [
-                        'resource_id' => $idSchema,
-                        'receipt_id' => $idSchema,
-                        'mode' => ['type' => 'string', 'enum' => ['at_commit', 'current']],
-                    ],
-                    'additionalProperties' => false,
-                ],
+                inputSchema: $schemaFor(OfficeOperation::Verify),
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
@@ -449,5 +394,71 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
                 title: 'Office Verify',
             ),
         ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function enabledFeatures(?\Vaulter\Ai\Core\Data\HostProfile $profile): array
+    {
+        if ($profile === null || $this->context === null) {
+            return [];
+        }
+
+        $features = [];
+        $sheetReader = $this->officeRegistry?->reader(ResourceType::Sheet);
+        if (in_array('sheet_range', $profile->additionalReadSelectors, true)) {
+            if ($sheetReader instanceof ListsAdditionalReadSelectors) {
+                if (in_array('sheet_range', $sheetReader->additionalSelectors($this->context, $this->resource), true)) {
+                    $features[] = 'sheet_range';
+                }
+            } elseif ($this->officeRegistry === null) {
+                $features[] = 'sheet_range';
+            }
+        }
+
+        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
+            if ($this->officeRegistry === null || $this->officeRegistry->command('sheet.fill_formula@2') !== null) {
+                $features[] = 'sheet.fill_formula@2';
+            }
+        }
+
+        return $features;
+    }
+
+    /**
+     * @param  list<string>  $features
+     * @return array<string, mixed>
+     */
+    private function inputSchemaFor(
+        OfficeOperation $operation,
+        WireValidator $validator,
+        array $features,
+        string $modelToolSchema,
+    ): array {
+        if ($modelToolSchema === 'json-string'
+            && in_array($operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
+            return [
+                'type' => 'object',
+                'properties' => [
+                    'input_json' => [
+                        'type' => 'string',
+                        'description' => 'One JSON object matching the Office input schema for this operation.',
+                    ],
+                ],
+                'required' => ['input_json'],
+                'additionalProperties' => false,
+            ];
+        }
+
+        /** @var array<string, mixed> $decoded */
+        $decoded = json_decode(
+            json_encode($validator->operationInputSchema($operation, $features, toolAssignsCommandId: true), JSON_THROW_ON_ERROR),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+
+        return $decoded;
     }
 }

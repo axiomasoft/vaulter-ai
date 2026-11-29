@@ -169,8 +169,29 @@ final class WireValidator
 
     public function toolInputSchema(OfficeOperation $operation): stdClass
     {
+        return $this->operationInputSchema($operation, toolAssignsCommandId: true);
+    }
+
+    /**
+     * Build the standalone operation input JSON Schema for the requested operation and enabled features.
+     *
+     * @param  list<string>  $features
+     */
+    public function operationInputSchema(
+        OfficeOperation $operation,
+        array $features = [],
+        bool $toolAssignsCommandId = false,
+    ): stdClass {
+        $validator = $this;
+        if (in_array('sheet_range', $features, true)) {
+            $validator = $validator->withSheetRange();
+        }
+        if (in_array('sheet.fill_formula@2', $features, true)) {
+            $validator = $validator->withSheetAddition();
+        }
+
         $name = substr($operation->value, strlen('office.')).'Input';
-        $definitions = $this->schema->{'$defs'} ?? null;
+        $definitions = $validator->schema->{'$defs'} ?? null;
         if (! $definitions instanceof stdClass) {
             throw new RuntimeException('Office schema definitions are missing.');
         }
@@ -179,20 +200,33 @@ final class WireValidator
             throw new RuntimeException('Office tool input schema is missing.');
         }
 
-        $used = $this->inputDefinitions($definitions, [$name => true], $input);
+        $used = $validator->inputDefinitions($definitions, [$name => true], $input);
         $subset = array_intersect_key(get_object_vars($definitions), $used);
-        if ($operation === OfficeOperation::Commit) {
-            $commit = clone $input;
-            $required = $commit->required ?? null;
+        $rootInput = clone $input;
+        if ($toolAssignsCommandId && $operation === OfficeOperation::Commit) {
+            $required = $rootInput->required ?? null;
             if (is_array($required)) {
-                $commit->required = array_values(array_filter($required, static fn (mixed $field): bool => $field !== 'command_id'));
+                $rootInput->required = array_values(array_filter($required, static fn (mixed $field): bool => $field !== 'command_id'));
             }
-            $subset[$name] = $commit;
         }
-        $schema = json_decode(json_encode((object) [
-            '$ref' => '#/$defs/'.$name,
-            '$defs' => $subset,
-        ], JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        unset($subset[$name]);
+
+        $root = get_object_vars($rootInput);
+        if (! isset($root['type']) && isset($root['oneOf'])) {
+            $root['type'] = 'object';
+            $root['required'] = ['resource_id', 'command', 'read_token', 'arguments'];
+            $root['properties'] = (object) [
+                'resource_id' => (object) ['$ref' => '#/$defs/id'],
+                'command' => (object) ['$ref' => '#/$defs/id'],
+                'read_token' => (object) ['$ref' => '#/$defs/id'],
+                'arguments' => (object) ['type' => 'object'],
+            ];
+            $root['additionalProperties'] = false;
+        }
+        if ($subset !== []) {
+            $root['$defs'] = $subset;
+        }
+        $schema = json_decode(json_encode((object) $root, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
 
         return $schema instanceof stdClass ? $schema : throw new RuntimeException('Malformed Office tool input schema.');
     }

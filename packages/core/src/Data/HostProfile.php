@@ -13,6 +13,7 @@ final readonly class HostProfile
 {
     /**
      * @param  list<string>  $commands
+     * @param  list<string>  $additionalReadSelectors
      */
     public function __construct(
         public string $name,
@@ -26,6 +27,8 @@ final readonly class HostProfile
         public int $inputCostMicrosPerMillion = 0,
         public int $outputCostMicrosPerMillion = 0,
         public bool $requireHostRevision = false,
+        public array $additionalReadSelectors = [],
+        public string $modelToolSchema = 'native',
     ) {}
 
     public function acceptsHostRevision(?string $savedRevision, CallContext $context): bool

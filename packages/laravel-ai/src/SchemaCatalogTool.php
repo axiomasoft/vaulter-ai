@@ -25,6 +25,7 @@ final readonly class SchemaCatalogTool implements Tool
         private OfficeOperation $operation,
         private array $resourceIds = [],
         private array $commandNames = [],
+        private string $modelToolSchema = 'native',
     ) {}
 
     public function name(): string
@@ -53,6 +54,6 @@ final readonly class SchemaCatalogTool implements Tool
      */
     public function schema(JsonSchema $schema): array
     {
-        return OfficeToolSchema::forOperation($this->operation, $schema);
+        return OfficeToolSchema::forOperation($this->operation, $schema, modelToolSchema: $this->modelToolSchema);
     }
 }

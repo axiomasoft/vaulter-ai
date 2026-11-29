@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Sheets\Read;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\Marker;
@@ -22,12 +23,13 @@ use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
+use Vaulter\Sheets\Contracts\WorkbookRangeReader;
 
 /**
  * Authorized ResourceReader for Vaulter spreadsheets supporting sheet_catalog, sheet_table, and opt-in
  * sheet_range selectors with stable ID resolution, bounded pagination, and after_receipt barriers.
  */
-final readonly class SheetReader implements ResourceReader
+final readonly class SheetReader implements ListsAdditionalReadSelectors, ResourceReader
 {
     /** @var list<string> */
     private const array RANGE_FIELDS = [
@@ -54,6 +56,28 @@ final readonly class SheetReader implements ResourceReader
     public function resourceType(): ResourceType
     {
         return ResourceType::Sheet;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function additionalSelectors(CallContext $context, ?ResourceEntry $resource = null): array
+    {
+        if ($this->config->get('vaulter-ai-sheets.range_read.enabled', false) !== true) {
+            return [];
+        }
+
+        if ($resource !== null) {
+            try {
+                $workbooks = $this->access->workbooks($context, $resource);
+
+                return $workbooks instanceof WorkbookRangeReader ? ['sheet_range'] : [];
+            } catch (OfficeException) {
+                return interface_exists(WorkbookRangeReader::class) ? ['sheet_range'] : [];
+            }
+        }
+
+        return interface_exists(WorkbookRangeReader::class) ? ['sheet_range'] : [];
     }
 
     public function read(

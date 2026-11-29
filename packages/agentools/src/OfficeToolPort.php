@@ -111,9 +111,15 @@ final readonly class OfficeToolPort implements ToolPort
             ));
         }
 
+        $profile = $this->policy->profile($this->context);
+        $features = $profile->additionalReadSelectors;
+        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
+            $features[] = 'sheet.fill_formula@2';
+        }
+        $canonicalSchema = (new \Vaulter\Ai\Core\Protocol\WireValidator)->operationInputSchema($operation, $features, toolAssignsCommandId: true);
         /** @var array<string, mixed> $allowedProps */
-        $allowedProps = is_array($descriptor->inputSchema['properties'] ?? null)
-            ? $descriptor->inputSchema['properties']
+        $allowedProps = $canonicalSchema->properties instanceof \stdClass
+            ? get_object_vars($canonicalSchema->properties)
             : [];
         foreach (array_keys($arguments) as $argKey) {
             if (! array_key_exists($argKey, $allowedProps)) {
@@ -135,8 +141,6 @@ final readonly class OfficeToolPort implements ToolPort
                 return $this->toToolResult($this->errorMapper->toResponse($operation, ErrorCode::ResourceUnavailable));
             }
         }
-
-        $profile = $this->policy->profile($this->context);
         if (in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)) {
             $command = $arguments['command'] ?? null;
             if (! is_string($command) || ! in_array($command, $profile->commands, true)) {

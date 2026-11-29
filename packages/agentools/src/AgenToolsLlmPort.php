@@ -462,6 +462,18 @@ final readonly class AgenToolsLlmPort implements LlmPort
     ): array {
         $instructions = $this->instructions($profile, $tools);
 
+        $jsonStringSchema = [
+            'type' => 'object',
+            'properties' => [
+                'input_json' => [
+                    'type' => 'string',
+                    'description' => 'One JSON object matching the Office input schema for this operation.',
+                ],
+            ],
+            'required' => ['input_json'],
+            'additionalProperties' => false,
+        ];
+
         if ($format === 'chat_completions') {
             $toolSpecs = [];
             foreach ($tools as $toolName => $meta) {
@@ -469,12 +481,17 @@ final readonly class AgenToolsLlmPort implements LlmPort
                 if ($descriptor === null) {
                     continue;
                 }
+                $op = OfficeOperation::fromToolName($toolName);
+                $parameters = $profile->modelToolSchema === 'json-string'
+                    && in_array($op, [OfficeOperation::Read, OfficeOperation::Prepare], true)
+                    ? $jsonStringSchema
+                    : $descriptor->inputSchema;
                 $toolSpecs[] = [
                     'type' => 'function',
                     'function' => [
                         'name' => $toolName,
                         'description' => $descriptor->description,
-                        'parameters' => $descriptor->inputSchema,
+                        'parameters' => $parameters,
                     ],
                 ];
             }
@@ -504,10 +521,15 @@ final readonly class AgenToolsLlmPort implements LlmPort
                 if ($descriptor === null) {
                     continue;
                 }
+                $op = OfficeOperation::fromToolName($toolName);
+                $inputSchema = $profile->modelToolSchema === 'json-string'
+                    && in_array($op, [OfficeOperation::Read, OfficeOperation::Prepare], true)
+                    ? $jsonStringSchema
+                    : $descriptor->inputSchema;
                 $toolSpecs[] = [
                     'name' => $toolName,
                     'description' => $descriptor->description,
-                    'input_schema' => $descriptor->inputSchema,
+                    'input_schema' => $inputSchema,
                 ];
             }
 

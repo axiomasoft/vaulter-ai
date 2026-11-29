@@ -6,6 +6,8 @@ namespace Vaulter\Ai\Core\Operations;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
@@ -26,6 +28,7 @@ final readonly class Read
         private OfficeRegistry $registry,
         private ReadTokens $tokens,
         private ConfigRepository $config,
+        private ?HostPolicy $policy = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -74,6 +77,17 @@ final readonly class Read
         $reader = $this->registry->reader($entry->resourceType);
         if ($reader === null) {
             throw OfficeException::operationUnknown();
+        }
+
+        $kind = $selector->kind ?? null;
+        if ($kind === 'sheet_range') {
+            $profile = $this->policy?->profile($context);
+            $profileAllows = $profile === null || in_array('sheet_range', $profile->additionalReadSelectors, true);
+            $readerAllows = $reader instanceof ListsAdditionalReadSelectors
+                && in_array('sheet_range', $reader->additionalSelectors($context, $entry), true);
+            if (! $profileAllows || ! $readerAllows) {
+                throw OfficeException::unsupportedContent('sheet_range is not enabled for this profile or resource.');
+            }
         }
 
         $page = $reader->read(

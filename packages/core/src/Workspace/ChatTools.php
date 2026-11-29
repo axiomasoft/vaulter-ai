@@ -25,6 +25,7 @@ use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
+use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -118,6 +119,12 @@ final readonly class ChatTools
         int $ordinal, string $tool, string $json, array $scope,
     ): void {
         $operation = OfficeOperation::fromToolName($tool) ?? throw OfficeException::invalidInput();
+        $profile = $this->policy->profile($context);
+        $features = $profile->additionalReadSelectors;
+        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
+            $features[] = 'sheet.fill_formula@2';
+        }
+        $json = ModelToolArguments::decode($operation, $profile->modelToolSchema, $json, $this->validator, $features);
         $request = $this->ledger->parse($operation, $json);
         $this->authorize($context, $request, $scope);
 

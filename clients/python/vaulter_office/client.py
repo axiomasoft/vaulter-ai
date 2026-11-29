@@ -45,6 +45,23 @@ class OfficeProtocolError(RuntimeError):
         super().__init__(f"Office HTTP error {status}: {body!r}")
 
 
+class OfficeDiscoveryError(OfficeProtocolError):
+    """Raised when the Office discovery endpoint returns a structured Office error envelope."""
+
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        retryable: bool,
+        next_action: str,
+        body: Any,
+    ) -> None:
+        self.code = code
+        self.retryable = retryable
+        self.next_action = next_action
+        super().__init__(status, body)
+
+
 @contextmanager
 def _transport_errors(kind: str) -> Iterator[None]:
     """Map socket/HTTP-library failures to TimeoutError or ConnectionError; HTTP status errors pass through."""
@@ -184,6 +201,7 @@ class OfficeClient:
         timeout: float = 10.0,
         *,
         workspace_endpoint: str | None = None,
+        capabilities_endpoint: str | None = None,
         max_retries: int = 2,
         retry_backoff: float = 0.1,
     ) -> None:
@@ -193,6 +211,21 @@ class OfficeClient:
             if workspace_endpoint is not None
             else _derive_workspace_endpoint(endpoint)
         )
+        if capabilities_endpoint is not None:
+            cap_url = _require_http_url(capabilities_endpoint)
+            ep_parts = urlsplit(self._endpoint)
+            cap_parts = urlsplit(cap_url)
+            if (ep_parts.scheme, ep_parts.netloc) != (cap_parts.scheme, cap_parts.netloc):
+                raise ValueError("capabilities_endpoint must share scheme, host, and port with endpoint")
+            self._capabilities_endpoint: str | None = cap_url
+        else:
+            ep_parts = urlsplit(self._endpoint)
+            path = ep_parts.path.rstrip("/")
+            if path.endswith("/operations"):
+                cap_path = f"{path[:-len('/operations')]}/capabilities"
+                self._capabilities_endpoint = urlunsplit((ep_parts.scheme, ep_parts.netloc, cap_path, "", ""))
+            else:
+                self._capabilities_endpoint = None
         self._credentials_provider = credentials_provider
         self._timeout = timeout
         self._max_retries = max(0, max_retries)
@@ -238,6 +271,77 @@ class OfficeClient:
         if query:
             return f"{url}?{urlencode(query)}"
         return url
+
+    def _get_capabilities_response(self, url: str) -> tuple[int, dict[str, str], bytes]:
+        headers = {
+            "Accept": "application/json",
+            **self._credentials_provider(),
+        }
+        req = Request(url, headers=headers, method="GET")  # noqa: S310 -- http(s) enforced in __init__
+        try:
+            with _transport_errors("HTTP"), self._opener.open(req, timeout=self._timeout) as resp:
+                resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+                return int(resp.status), resp_headers, resp.read()
+        except HTTPError as exc:
+            raw = _drain(exc)
+            resp_headers = {str(k).lower(): str(v) for k, v in (exc.headers.items() if exc.headers else [])}
+            if HTTPStatus.MULTIPLE_CHOICES <= exc.code < HTTPStatus.BAD_REQUEST:
+                raise OfficeProtocolError(exc.code, raw.decode("utf-8", errors="replace")) from exc
+            return int(exc.code), resp_headers, raw
+
+    def capabilities(
+        self,
+        resource_id: str,
+        *,
+        schema_for: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not isinstance(resource_id, str) or resource_id == "":
+            raise ValueError("resource_id must be a non-empty string")
+        if self._capabilities_endpoint is None:
+            raise ValueError("capabilities_endpoint is required when endpoint does not end with /operations")
+
+        params: dict[str, str] = {"resource_id": resource_id}
+        if schema_for is not None:
+            params["schema_for"] = schema_for
+        url = f"{self._capabilities_endpoint}?{urlencode(params)}"
+        status, headers, raw = self._get_capabilities_response(url)
+        marked = headers.get("vaulter-office-discovery") == "1"
+
+        decoded: Any = None
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            decoded = None
+
+        if status == 200:
+            if not isinstance(decoded, dict) or not isinstance(decoded.get("data"), dict):
+                raise OfficeProtocolError(status, raw.decode("utf-8", errors="replace"))
+            data = decoded["data"]
+            required_keys = ("version", "resource_id", "resource_type", "selectors", "commands", "operations", "limits")
+            if any(key not in data for key in required_keys) or data["resource_id"] != resource_id:
+                raise OfficeProtocolError(status, decoded)
+            if not isinstance(data["operations"], list):
+                raise OfficeProtocolError(status, decoded)
+            if schema_for is not None and (not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"]):
+                raise OfficeProtocolError(status, decoded)
+            return data
+
+        error = decoded.get("error") if isinstance(decoded, dict) else None
+        if (
+            isinstance(error, dict)
+            and isinstance(error.get("code"), str)
+            and isinstance(error.get("retryable"), bool)
+            and isinstance(error.get("next_action"), str)
+        ):
+            raise OfficeDiscoveryError(status, error["code"], error["retryable"], error["next_action"], decoded)
+
+        if status in (401, 403):
+            raise OfficeProtocolError(status, decoded if decoded is not None else raw.decode("utf-8", errors="replace"))
+
+        if status == 404 and not marked:
+            return None
+
+        raise OfficeProtocolError(status, decoded if decoded is not None else raw.decode("utf-8", errors="replace"))
 
     def call(self, operation: str, payload_input: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
         envelope = {
@@ -489,6 +593,7 @@ class AsyncOfficeClient:
         timeout: float = 10.0,
         *,
         workspace_endpoint: str | None = None,
+        capabilities_endpoint: str | None = None,
         max_retries: int = 2,
         retry_backoff: float = 0.1,
     ) -> None:
@@ -498,6 +603,7 @@ class AsyncOfficeClient:
             credentials_provider=dict,
             timeout=timeout,
             workspace_endpoint=workspace_endpoint,
+            capabilities_endpoint=capabilities_endpoint,
             max_retries=max_retries,
             retry_backoff=retry_backoff,
         )
@@ -529,6 +635,14 @@ class AsyncOfficeClient:
         """
         client = self._sync._with_credentials(await self._resolve_headers())
         return await asyncio.to_thread(method, client, *args, **kwargs)
+
+    async def capabilities(
+        self,
+        resource_id: str,
+        *,
+        schema_for: str | None = None,
+    ) -> dict[str, Any] | None:
+        return await self._call(OfficeClient.capabilities, resource_id, schema_for=schema_for)
 
     async def call(self, operation: str, payload_input: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
         return await self._call(OfficeClient.call, operation, payload_input, version=version)
