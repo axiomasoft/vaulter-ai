@@ -368,7 +368,10 @@ final readonly class OfficeWorkspaceService
             $resources[] = $item;
             $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
             $isConfirmed = $isStrict
-                ? (($item['verification']['at_commit']['outcome'] ?? null) === 'passed' && $item['status'] === 'completed')
+                ? ($item['status'] === 'completed'
+                    && ($item['verification']['status'] ?? null) === 'passed'
+                    && ($item['verification']['mode'] ?? null) === 'at_commit'
+                    && ($item['verification']['outcome'] ?? null) === 'passed')
                 : in_array($item['status'], ['completed', 'committed'], true);
             if ($isConfirmed) {
                 $confirmedSteps[] = $item;
@@ -1068,21 +1071,41 @@ final readonly class OfficeWorkspaceService
                 'rejection_reason' => $latestCommit?->safeError,
             ];
 
+        $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
         $receiptId = is_string($execution['receipt_id'] ?? null) ? $execution['receipt_id'] : null;
         $latestVerify = null;
         if ($receiptId !== null) {
             foreach ($steps as $s) {
-                if ($s->operation === OfficeOperation::Verify && $s->receiptId === $receiptId) {
+                if ($s->operation !== OfficeOperation::Verify || $s->receiptId !== $receiptId) {
+                    continue;
+                }
+                if ($isStrict) {
+                    $vr = $this->stepResultMap($s);
+                    if (($vr['mode'] ?? null) !== 'at_commit') {
+                        continue;
+                    }
+                    if ($s->state === 'verified' && ($s->compactResult['ok'] ?? null) === true && ($vr['outcome'] ?? null) === 'passed') {
+                        $latestVerify = $s;
+                    } elseif ($latestVerify === null) {
+                        $latestVerify = $s;
+                    }
+                } else {
                     $latestVerify = $s;
                 }
             }
         }
 
         $ownerKey = is_string($execution['owner_key'] ?? null) ? $execution['owner_key'] : null;
-        /** @var array<string, mixed> $verification */
-        $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
-            ? $proposalView['verification']
-            : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false);
+        if ($isStrict) {
+            $verification = $latestVerify !== null
+                ? $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false)
+                : ['status' => 'unverified', 'mode' => null, 'outcome' => null, 'marker' => null, 'checks' => null];
+        } else {
+            /** @var array<string, mixed> $verification */
+            $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
+                ? $proposalView['verification']
+                : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false);
+        }
 
         $errorCode = null;
         if (is_string($execution['rejection_reason'] ?? null)) {
@@ -1099,6 +1122,10 @@ final readonly class OfficeWorkspaceService
             ? $proposalView['approval']
             : [];
         $humanDecision = is_string($approvalView['decision'] ?? null) ? $approvalView['decision'] : null;
+        if ($humanDecision === null && $latestPrep !== null && $latestPrep->state !== 'failed'
+            && ($this->stepResultMap($latestPrep)['approval'] ?? null) === 'human') {
+            $humanDecision = 'pending';
+        }
 
         if ($latestPrep !== null && $latestCommit !== null && $latestPrep->stepId > $latestCommit->stepId) {
             if ($latestPrep->state === 'failed') {
@@ -1272,7 +1299,9 @@ final readonly class OfficeWorkspaceService
                 } elseif (in_array($status, ['conflict', 'failed', 'unavailable'], true)) {
                     $hasConflictOrFailed = true;
                 } elseif (in_array($status, ['completed', 'committed'], true)) {
-                    $atCommitPassed = ($res['verification']['at_commit']['outcome'] ?? null) === 'passed';
+                    $atCommitPassed = ($res['verification']['status'] ?? null) === 'passed'
+                        && ($res['verification']['mode'] ?? null) === 'at_commit'
+                        && ($res['verification']['outcome'] ?? null) === 'passed';
                     if ($atCommitPassed && is_string($res['resource_id'] ?? null)) {
                         $verifiedIds[] = $res['resource_id'];
                     } else {

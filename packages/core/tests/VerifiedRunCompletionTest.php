@@ -232,13 +232,22 @@ test('Runs persists require_verified@1, rejects contract mismatch, and replays T
         expect($state)->toBe($cp['strict'], $cp['case']);
 
         $http = $this->getJson('/office/runs/'.$run->runId)->assertOk();
-        expect($http->json('data.run_id'))->toBe($run->runId);
+        expect($http->json('data.run_id'))->toBe($run->runId)
+            ->and($http->json('data.state'))->toBe($cp['strict'], $cp['case'].' (GET state)');
     }
 
-    // Delete ai_run_inputs (simulating TTL expiry) and re-verify strict reducer still yields completed.
+    // Delete ai_run_inputs (simulating TTL expiry) and re-verify strict reducer and GET /office/runs/{id} still yield completed.
     DB::table('v_ai_run_inputs')->where('run_id', $run->runId)->delete();
     $afterClear = $runs->find($ctx, $run->runId);
     expect($afterClear?->input)->toBeNull()
         ->and($reducer->reduce($runs->listSteps($ctx, $run->runId), expectedResources: [], completion: $afterClear?->completion))
         ->toBe('completed');
+    $this->getJson('/office/runs/'.$run->runId)
+        ->assertOk()
+        ->assertJsonPath('data.state', 'completed');
+
+    // Revoking view on one resource prevents completed from being returned.
+    $directory->revoke('61', 'default', 'user/1', $targets[0]);
+    $afterRevoke = $this->getJson('/office/runs/'.$run->runId)->assertOk();
+    expect($afterRevoke->json('data.state'))->not->toBe('completed');
 });

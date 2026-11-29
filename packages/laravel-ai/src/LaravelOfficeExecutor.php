@@ -296,8 +296,10 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
         }
 
         try {
+            $run = $this->runs->find($context, $runId);
             $steps = $this->runs->listSteps($context, $runId);
-            $nextState = $this->stateReducer->reduce($steps);
+            $expectedResources = $run !== null ? $this->expectedResourcesFromRun($run) : [];
+            $nextState = $this->stateReducer->reduce($steps, expectedResources: $expectedResources, completion: $run?->completion);
             $this->runs->finishRun($context, $runId, $lease, $nextState);
             $this->channelChat?->syncLinkedRunEvents($context, $runId);
 
