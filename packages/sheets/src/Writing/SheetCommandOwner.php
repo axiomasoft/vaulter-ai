@@ -21,13 +21,13 @@ use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Sheets\Commands\BinaryFormula;
 use Vaulter\Ai\Sheets\Commands\FillFormula;
 use Vaulter\Ai\Sheets\Commands\FillFormulaAddition;
+use Vaulter\Ai\Sheets\Commands\FormulaSum;
 use Vaulter\Ai\Sheets\Host\DriveWorkbookOperations;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
 use Vaulter\Sheets\Data\WorkbookCommand;
 use Vaulter\Sheets\Data\WorkbookProblem;
-use Vaulter\Sheets\Runtime\CanonicalJson;
 
 /**
  * Spreadsheet command owner delegating formula writes, status recovery, and receipt evidence
@@ -603,9 +603,9 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             }
         }
 
-        $actualSum = $this->verificationSum($values);
-        $expectedSum = $this->verificationSum($expectedValues);
-        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $actualSum - (float) $expectedSum) <= 1e-9;
+        $actualSum = FormulaSum::of($values);
+        $expectedSum = FormulaSum::of($expectedValues);
+        $sumPassed = $valuesPassed && $expectedValues !== [] && FormulaSum::matches($actualSum, $expectedSum);
         $passed = $rowIdsPassed && $formulasPassed && $valuesPassed && $sumPassed;
 
         return [
@@ -791,9 +791,9 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $rowIdsPassed = false;
         }
 
-        $actualSum = $this->verificationSum($actualValues);
-        $expectedSum = $this->verificationSum($expectedValues);
-        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $actualSum - (float) $expectedSum) <= 1e-9;
+        $actualSum = FormulaSum::of($actualValues);
+        $expectedSum = FormulaSum::of($expectedValues);
+        $sumPassed = $valuesPassed && $expectedValues !== [] && FormulaSum::matches($actualSum, $expectedSum);
 
         return [
             'passed' => $rowIdsPassed && $formulasPassed && $valuesPassed && $sumPassed,
@@ -810,44 +810,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             'expected_sum' => $expectedSum,
             'sum_passed' => $sumPassed,
         ];
-    }
-
-    /** @param list<string|int|float|bool|null> $values */
-    private function verificationSum(array $values): int|float
-    {
-        $nativeSum = 0;
-        $sum = 0.0;
-        $correction = 0.0;
-        foreach ($values as $value) {
-            if (! is_int($value) && ! is_float($value)) {
-                continue;
-            }
-
-            $value = WorkbookProblemMapper::normalizeNumericValue($value) ?? $value;
-            if (is_float($value) && abs($value) <= (float) PHP_INT_MAX && floor($value) === $value) {
-                // Match the decimal Sheets writes to JSON before adding in PHP integer precision.
-                $integer = filter_var(CanonicalJson::encode($value), FILTER_VALIDATE_INT);
-                if ($integer !== false) {
-                    $value = $integer;
-                }
-            }
-
-            // Preserve exact integer totals while the running sum fits in an int.
-            $nativeSum += $value;
-            $next = $sum + $value;
-            // Neumaier summation keeps the rounding error of each floating-point addition.
-            $correction += abs($sum) >= abs($value)
-                ? ($sum - $next) + $value
-                : ($value - $next) + $sum;
-            $sum = $next;
-        }
-
-        if (is_int($nativeSum)) {
-            return $nativeSum;
-        }
-
-        return WorkbookProblemMapper::normalizeNumericValue($sum + $correction)
-            ?? throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
     }
 
     /**

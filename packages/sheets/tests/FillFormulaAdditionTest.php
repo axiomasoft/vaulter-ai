@@ -446,7 +446,9 @@ test('addition distinguishes a spill operand from a literal or formula with the 
 ])->with(['runtime read' => [false], 'ready projection' => [true]]);
 
 test('both verification modes preserve finite sums with large operands', function (array $rents, array $rowIds, int|float $expectedSum, array $utilities = []): void {
-    $budget = additionBudget();
+    $budget = array_replace_recursive(additionBudget(), [
+        'tables' => [['rows' => [3 => ['row_id' => 'apr', 'row' => 5]]]],
+    ]);
     foreach ($rents as $index => $rent) {
         $row = $index + 1;
         $budget['native']['sheets']['budget']['cellData'][$row][2] = ['t' => 2, 'v' => $rent];
@@ -489,6 +491,13 @@ test('both verification modes preserve finite sums with large operands', functio
     'sum above the PHP integer limit' => [[5e18, 5e18], ['jan', 'feb'], 1e19],
     'small term between cancelling large terms' => [[5e18, 1, -5e18], ['jan', 'feb', 'mar'], 1],
     'canonical decimal differs from the binary integer' => [[2e17, 1], ['jan', 'feb'], 50000000000000031, [-1.4999999999999997e17, 0]],
+    'positive intermediate overflow' => [[5e18, 5e18, -5e18, 1], ['jan', 'feb', 'mar', 'apr'], 5000000000000000001],
+    'same terms with earlier cancellation' => [[5e18, -5e18, 5e18, 1], ['jan', 'feb', 'mar', 'apr'], 5000000000000000001],
+    'cancellation near the PHP integer limit' => [[9223372036854775000, 1001, -9223372036854774000], ['jan', 'feb', 'mar'], 2001],
+    'negative intermediate overflow' => [[-5e18, -5e18, 5e18, -1], ['jan', 'feb', 'mar', 'apr'], -5000000000000000001],
+    'exact minimum PHP integer' => [[-9223372036854775000, -808], ['jan', 'feb'], PHP_INT_MIN],
+    'cancellation across the PHP integer limit' => [[9223372036854776000.0, -9223372036854775000], ['jan', 'feb'], 1000],
+    'scientific notation with intermediate floating-point overflow' => [[1e308, 1e308, -1e308, -1e308], ['jan', 'feb', 'mar', 'apr'], 0],
 ]);
 
 test('addition accepts a fresh token for cells above the safe integer limit', function (array $operand, int $expectedSum, ?int $destination = null): void {

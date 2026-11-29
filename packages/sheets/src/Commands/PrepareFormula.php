@@ -213,7 +213,7 @@ final readonly class PrepareFormula
         $tokenRowValues = is_array($token->dependencies['row_values'] ?? null) ? $token->dependencies['row_values'] : [];
 
         $expectedInputs = [];
-        $expectedSum = 0.0;
+        $expectedValues = [];
         foreach ($targetRowIds as $index => $rowId) {
             if (! isset($rowMap[$rowId])) {
                 throw OfficeException::preconditionFailed("Target row [{$rowId}] missing from table.");
@@ -269,11 +269,11 @@ final readonly class PrepareFormula
             }
 
             if ($addition) {
-                $result = (float) $operation->expected($leftNum, $rightNum);
+                $result = $operation->expected($leftNum, $rightNum);
                 if (! is_finite($result)) {
                     throw OfficeException::unsupportedContent('Addition result must be finite.');
                 }
-                $expectedSum += $result;
+                $expectedValues[] = $result;
             }
 
             $readRow = $tokenRowValues[$rowId] ?? null;
@@ -294,8 +294,8 @@ final readonly class PrepareFormula
             ];
         }
 
-        if ($addition && ! is_finite($expectedSum)) {
-            throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
+        if ($addition) {
+            FormulaSum::of($expectedValues);
         }
 
         $writeMode = $resource->writeMode ?? 'snapshot';
