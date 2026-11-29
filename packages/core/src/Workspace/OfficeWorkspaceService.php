@@ -26,6 +26,7 @@ use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Data\OwnerRoute;
 use Vaulter\Ai\Core\Data\ResourceEntry;
+use Vaulter\Ai\Core\Data\RunCompletionContract;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
@@ -284,6 +285,17 @@ final readonly class OfficeWorkspaceService
             throw OfficeException::invalidInput('draft_items must not be empty.');
         }
 
+        $expectedResourceIds = [];
+        foreach ($draftItems as $item) {
+            if (is_string($item['resource_id'] ?? null) && $item['resource_id'] !== '') {
+                $expectedResourceIds[] = $item['resource_id'];
+            }
+        }
+        $expectedResourceIds = array_values(array_unique($expectedResourceIds));
+        $completionContract = in_array($channel, ['office-pilot', 'mcp-office'], true)
+            ? RunCompletionContract::REQUIRE_VERIFIED_V1
+            : RunCompletionContract::LEGACY;
+
         $run = $this->runs->createOrFind(
             context: $initiator,
             channel: $channel,
@@ -293,6 +305,8 @@ final readonly class OfficeWorkspaceService
                 'prompt' => $prompt,
                 'draft_items' => $draftItems,
             ],
+            completionContract: $completionContract,
+            expectedResourceIds: $expectedResourceIds,
         );
 
         if ($executeImmediately) {
@@ -352,7 +366,11 @@ final readonly class OfficeWorkspaceService
 
             $item = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
             $resources[] = $item;
-            if (in_array($item['status'], ['completed', 'committed'], true)) {
+            $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
+            $isConfirmed = $isStrict
+                ? (($item['verification']['at_commit']['outcome'] ?? null) === 'passed' && $item['status'] === 'completed')
+                : in_array($item['status'], ['completed', 'committed'], true);
+            if ($isConfirmed) {
                 $confirmedSteps[] = $item;
             } else {
                 $remainingSteps[] = $item;
@@ -510,7 +528,7 @@ final readonly class OfficeWorkspaceService
             foreach ($draftItems as $item) {
                 $expectedResources[] = $item['resource_id'];
             }
-            $nextState = $this->stateReducer->reduce($finalSteps, expectedResources: $expectedResources);
+            $nextState = $this->stateReducer->reduce($finalSteps, expectedResources: $expectedResources, completion: $run->completion);
             $this->runs->finishRun($initiator, $runId, $lease, $nextState);
 
             return $this->showRun($caller, $runId);
@@ -722,7 +740,16 @@ final readonly class OfficeWorkspaceService
     private function hasVerifiedReceipt(array $steps, string $receiptId): bool
     {
         foreach ($steps as $step) {
-            if ($step->operation === OfficeOperation::Verify && $step->receiptId === $receiptId && $step->state === 'verified') {
+            if ($step->operation !== OfficeOperation::Verify || $step->state !== 'verified') {
+                continue;
+            }
+            if (($step->compactResult['ok'] ?? null) !== true) {
+                continue;
+            }
+            $vr = is_array($step->compactResult['result'] ?? null) ? $step->compactResult['result'] : [];
+            if (($vr['mode'] ?? null) === 'at_commit'
+                && ($vr['outcome'] ?? null) === 'passed'
+                && ($vr['receipt_id'] ?? $step->receiptId) === $receiptId) {
                 return true;
             }
         }
@@ -1224,6 +1251,56 @@ final readonly class OfficeWorkspaceService
      */
     private function deriveRunState(OfficeRun $run, array $resources): string
     {
+        $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
+        if ($isStrict) {
+            if ($run->completion->corrupted) {
+                return 'reconcile';
+            }
+            $hasAwaitingApproval = false;
+            $hasRunning = false;
+            $hasConflictOrFailed = false;
+            $hasUnverifiedWrite = false;
+            $hasPending = false;
+            /** @var list<string> $verifiedIds */
+            $verifiedIds = [];
+            foreach ($resources as $res) {
+                $status = $res['status'] ?? 'pending';
+                if ($status === 'awaiting_approval') {
+                    $hasAwaitingApproval = true;
+                } elseif (in_array($status, ['pending_dispatch', 'running'], true)) {
+                    $hasRunning = true;
+                } elseif (in_array($status, ['conflict', 'failed', 'unavailable'], true)) {
+                    $hasConflictOrFailed = true;
+                } elseif (in_array($status, ['completed', 'committed'], true)) {
+                    $atCommitPassed = ($res['verification']['at_commit']['outcome'] ?? null) === 'passed';
+                    if ($atCommitPassed && is_string($res['resource_id'] ?? null)) {
+                        $verifiedIds[] = $res['resource_id'];
+                    } else {
+                        $hasUnverifiedWrite = true;
+                    }
+                } else {
+                    $hasPending = true;
+                }
+            }
+            if ($hasAwaitingApproval) {
+                return 'awaiting_approval';
+            }
+            if (($verifiedIds !== [] || $hasUnverifiedWrite) && $hasConflictOrFailed) {
+                return 'partially_applied';
+            }
+            if ($hasRunning || $hasUnverifiedWrite || $hasPending) {
+                return 'reconcile';
+            }
+            if ($run->completion->matchesTargets($verifiedIds)) {
+                return 'completed';
+            }
+            if ($verifiedIds === [] && ! $hasUnverifiedWrite && $hasConflictOrFailed) {
+                return 'rejected';
+            }
+
+            return 'reconcile';
+        }
+
         if ($resources === []) {
             return $run->state;
         }

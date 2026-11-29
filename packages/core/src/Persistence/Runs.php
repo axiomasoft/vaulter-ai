@@ -11,6 +11,7 @@ use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
+use Vaulter\Ai\Core\Data\RunCompletionContract;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -29,6 +30,7 @@ final readonly class Runs
 
     /**
      * @param  array<string, mixed>  $inputPayload
+     * @param  list<string>  $expectedResourceIds
      */
     public function createOrFind(
         CallContext $context,
@@ -37,10 +39,18 @@ final readonly class Runs
         string $profileRevision,
         array $inputPayload,
         int $inputTtlSeconds = 86400,
+        string $completionContract = RunCompletionContract::LEGACY,
+        array $expectedResourceIds = [],
     ): OfficeRun {
         if ($channel === '' || $sourceEventId === '' || $profileRevision === '') {
             throw OfficeException::invalidInput('Run channel, source_event_id, and profile_revision are required.');
         }
+
+        $contract = $completionContract === RunCompletionContract::LEGACY
+            ? RunCompletionContract::legacy()
+            : ($completionContract === RunCompletionContract::REQUIRE_VERIFIED_V1
+                ? RunCompletionContract::requireVerified($expectedResourceIds)
+                : throw OfficeException::invalidInput("Unknown completion contract [{$completionContract}]."));
 
         return $this->db->transaction(function () use (
             $context,
@@ -49,13 +59,23 @@ final readonly class Runs
             $profileRevision,
             $inputPayload,
             $inputTtlSeconds,
+            $contract,
         ): OfficeRun {
             $existing = $this->scopedRunQuery($context)
                 ->where('channel', $channel)
                 ->where('source_event_id', $sourceEventId)
                 ->first();
             if ($existing !== null) {
-                return $this->hydrateRun($context, $existing);
+                $hydrated = $this->hydrateRun($context, $existing);
+                $existingContract = $hydrated->completion ?? RunCompletionContract::legacy();
+                if ($existingContract->corrupted
+                    || $existingContract->name !== $contract->name
+                    || $existingContract->targetCount !== $contract->targetCount
+                    || $existingContract->targetHash !== $contract->targetHash) {
+                    throw new OfficeException(ErrorCode::IdempotencyConflict, 'Run completion contract mismatch.');
+                }
+
+                return $hydrated;
             }
 
             $runId = $this->db->newUuid();
@@ -72,6 +92,9 @@ final readonly class Runs
                 'source_event_id' => $sourceEventId,
                 'profile_revision' => $profileRevision,
                 'state' => 'queued',
+                'completion_contract' => $contract->name,
+                'completion_target_count' => $contract->targetCount,
+                'completion_target_hash' => $contract->targetHash,
                 'created_at' => $stamp,
                 'updated_at' => $stamp,
                 'next_attempt_at' => $stamp,
@@ -297,7 +320,7 @@ final readonly class Runs
             foreach ($stepRows as $stepRow) {
                 $hydratedSteps[] = $this->hydrateStep($stepRow);
             }
-            $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources);
+            $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources, completion: $hydratedRun->completion);
             if ($nextState === 'completed' && $hydratedRun->channel === 'agentools') {
                 $nextState = 'reconcile';
             }
@@ -381,12 +404,44 @@ final readonly class Runs
                 if (! is_string($rawRunId) || ! $this->isLowerUuid($rawRunId)) {
                     continue;
                 }
-                $alreadyVerified = $this->db->query('ai_run_steps')
-                    ->where('run_id', $rawRunId)
-                    ->where('operation', OfficeOperation::Verify->value)
-                    ->where('receipt_id', $receiptId)
-                    ->where('state', 'verified')
-                    ->exists();
+                $runRow = $this->db->query('ai_runs')->where('run_id', $rawRunId)->first();
+                if ($runRow === null) {
+                    continue;
+                }
+                $hydratedRun = $this->hydrateRunRow($runRow);
+                $expectedResources = $this->extractExpectedResources($hydratedRun->input);
+                $stepRows = $this->db->query('ai_run_steps')->where('run_id', $rawRunId)->orderBy('step_id')->get();
+                $hydratedSteps = [];
+                foreach ($stepRows as $stepRow) {
+                    $hydratedSteps[] = $this->hydrateStep($stepRow);
+                }
+                $targetMode = is_array($compactResult['result'] ?? null) ? ($compactResult['result']['mode'] ?? 'at_commit') : 'at_commit';
+                $targetMarker = is_array($compactResult['result'] ?? null) && is_array($compactResult['result']['marker'] ?? null)
+                    ? $compactResult['result']['marker']
+                    : null;
+                $alreadyVerified = false;
+                foreach ($hydratedSteps as $existingStep) {
+                    if ($existingStep->operation !== OfficeOperation::Verify || $existingStep->state !== 'verified') {
+                        continue;
+                    }
+                    if (($existingStep->compactResult['ok'] ?? null) !== true) {
+                        continue;
+                    }
+                    $vr = is_array($existingStep->compactResult['result'] ?? null) ? $existingStep->compactResult['result'] : [];
+                    if (($vr['receipt_id'] ?? $existingStep->receiptId) !== $receiptId
+                        || ($vr['mode'] ?? null) !== $targetMode
+                        || ($vr['outcome'] ?? null) !== 'passed') {
+                        continue;
+                    }
+                    if ($targetMarker !== null && (
+                        ($vr['marker']['generation'] ?? null) !== ($targetMarker['generation'] ?? null)
+                        || ($vr['marker']['position'] ?? null) !== ($targetMarker['position'] ?? null)
+                    )) {
+                        continue;
+                    }
+                    $alreadyVerified = true;
+                    break;
+                }
                 if (! $alreadyVerified) {
                     $stepId = $this->nextStepIdInTransaction($rawRunId);
                     $enc = $this->cipher->encrypt($compactResult, $this->stepAad($rawRunId, $stepId));
@@ -411,20 +466,12 @@ final readonly class Runs
                         'encrypted_resume_input' => null,
                         'encrypted_compact_result' => $this->db->binaryLiteral($enc['ciphertext']),
                     ]);
+                    $newStepRow = $this->db->query('ai_run_steps')->where('run_id', $rawRunId)->where('step_id', $stepId)->first();
+                    if ($newStepRow !== null) {
+                        $hydratedSteps[] = $this->hydrateStep($newStepRow);
+                    }
                 }
-
-                $runRow = $this->db->query('ai_runs')->where('run_id', $rawRunId)->first();
-                if ($runRow === null) {
-                    continue;
-                }
-                $hydratedRun = $this->hydrateRunRow($runRow);
-                $expectedResources = $this->extractExpectedResources($hydratedRun->input);
-                $stepRows = $this->db->query('ai_run_steps')->where('run_id', $rawRunId)->orderBy('step_id')->get();
-                $hydratedSteps = [];
-                foreach ($stepRows as $stepRow) {
-                    $hydratedSteps[] = $this->hydrateStep($stepRow);
-                }
-                $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources);
+                $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources, completion: $hydratedRun->completion);
                 $this->db->query('ai_runs')
                     ->where('run_id', $rawRunId)
                     ->whereNull('lease_token')
@@ -1122,6 +1169,15 @@ final readonly class Runs
         $createdAt = $this->db->parseUtcTimestamp(QueryRecord::raw($row, 'created_at')) ?? $this->clock->now();
         $updatedAt = $this->db->parseUtcTimestamp(QueryRecord::raw($row, 'updated_at')) ?? $createdAt;
 
+        $rawContract = QueryRecord::raw($row, 'completion_contract');
+        $rawCount = QueryRecord::raw($row, 'completion_target_count');
+        $rawHash = QueryRecord::raw($row, 'completion_target_hash');
+        $completion = RunCompletionContract::fromPersisted(
+            is_string($rawContract) ? $rawContract : null,
+            is_int($rawCount) ? $rawCount : (is_numeric($rawCount) ? (int) $rawCount : null),
+            is_string($rawHash) ? $rawHash : null,
+        );
+
         return new OfficeRun(
             runId: $runId,
             tenantId: $tenantId,
@@ -1138,6 +1194,7 @@ final readonly class Runs
             leaseUntil: $leaseUntil,
             createdAt: $createdAt,
             updatedAt: $updatedAt,
+            completion: $completion,
         );
     }
 
