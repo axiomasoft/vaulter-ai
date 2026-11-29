@@ -627,7 +627,7 @@ final class StandServiceProvider extends ServiceProvider
                         'input' => $isSheet
                             ? [
                                 'resource_id' => $resourceId,
-                                'command' => 'sheet.fill_formula@2',
+                                'command' => 'sheet.fill_formula@1',
                                 'read_token' => (string) ($latest(OfficeOperation::Read)['result']['read_token'] ?? ''),
                                 'arguments' => [
                                     'sheet_id' => 'expenses',
