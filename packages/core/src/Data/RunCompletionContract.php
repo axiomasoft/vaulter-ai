@@ -79,7 +79,7 @@ final readonly class RunCompletionContract
     {
         $unique = array_values(array_unique(array_filter(
             $resourceIds,
-            static fn (mixed $id): bool => is_string($id) && $id !== '',
+            static fn (string $id): bool => $id !== '',
         )));
         sort($unique, SORT_STRING);
 

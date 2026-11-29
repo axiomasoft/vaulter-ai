@@ -5,7 +5,10 @@ declare(strict_types=1);
 use Illuminate\Http\Request;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\StoredProposal;
+use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Tests\Support\LaravelAiTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -44,9 +47,9 @@ function approvedDispatchReviewer(TextCommandFixture $fixture, string $email): v
             return $this->initiator->tenantId === $tenantId ? $this->initiator : null;
         }
     });
-    app()->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility
+    app()->instance(ProposalTargetCompatibility::class, new class implements ProposalTargetCompatibility
     {
-        public function incompatibility(CallContext $initiator, \Vaulter\Ai\Core\Data\StoredProposal $proposal): ?\Vaulter\Ai\Core\Enums\ErrorCode
+        public function incompatibility(CallContext $initiator, StoredProposal $proposal): ?ErrorCode
         {
             return null;
         }

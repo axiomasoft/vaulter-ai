@@ -20,9 +20,12 @@ use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
+use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -98,17 +101,27 @@ final readonly class OfficeTool implements Tool
                 if (in_array('sheet.fill_formula@2', $this->profile->commands, true)) {
                     $features[] = 'sheet.fill_formula@2';
                 }
-                $decodedJson = \Vaulter\Ai\Core\Protocol\ModelToolArguments::decode(
+                $decodedJson = ModelToolArguments::decode(
                     $this->operation,
                     $this->profile->modelToolSchema,
                     $encoded,
-                    new \Vaulter\Ai\Core\Protocol\WireValidator,
+                    new WireValidator,
                     $features,
                 );
-                $rawArgs = json_decode($decodedJson, true, 512, JSON_THROW_ON_ERROR);
-            } catch (\Vaulter\Ai\Core\Exceptions\OfficeException $e) {
+                $decoded = json_decode($decodedJson, true, 512, JSON_THROW_ON_ERROR);
+                if (! is_array($decoded)) {
+                    return $this->errorMapper->toResponse($this->operation, ErrorCode::InvalidInput)->toJson();
+                }
+                $rawArgs = [];
+                foreach ($decoded as $k => $v) {
+                    if (! is_string($k)) {
+                        return $this->errorMapper->toResponse($this->operation, ErrorCode::InvalidInput)->toJson();
+                    }
+                    $rawArgs[$k] = $v;
+                }
+            } catch (OfficeException $e) {
                 return $this->errorMapper->toResponse($this->operation, $e->errorCode)->toJson();
-            } catch (\JsonException) {
+            } catch (JsonException) {
                 return $this->errorMapper->toResponse($this->operation, ErrorCode::InvalidInput)->toJson();
             }
         }

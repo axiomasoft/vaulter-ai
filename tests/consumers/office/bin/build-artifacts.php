@@ -1,6 +1,8 @@
 #!/usr/bin/env php
 <?php
 
+use App\Support\PilotReviewRelease;
+
 declare(strict_types=1);
 
 /**
@@ -267,7 +269,7 @@ if ($reviewDir !== null) {
 
     $build = json_decode((string) file_get_contents($reviewDir.'/pilot-review-build.json'), true, flags: JSON_THROW_ON_ERROR);
     $module = is_file($reviewDir.'/pilot-review.js') ? file_get_contents($reviewDir.'/pilot-review.js') : false;
-    if (preg_match(App\Support\PilotReviewRelease::BUILD_PATTERN, (string) ($build['build_id'] ?? '')) !== 1
+    if (preg_match(PilotReviewRelease::BUILD_PATTERN, (string) ($build['build_id'] ?? '')) !== 1
         || ! is_string($module) || ! str_contains($module, $build['build_id'])
         || file_put_contents($out.'/pilot-review.js', $module) !== strlen($module)) {
         throw new RuntimeException('Expected a compatible Editor Pro pilot build from --review-dir.');
@@ -276,7 +278,7 @@ if ($reviewDir !== null) {
     $manifest['pilot_review_bundle'] = [
         'build_id' => $build['build_id'],
         'bundle_sha256' => $digest,
-        'immutable_url' => App\Support\PilotReviewRelease::bundleUrl($digest),
+        'immutable_url' => PilotReviewRelease::bundleUrl($digest),
         'tiptap_version' => $build['tiptap_version'],
         'review_version' => $build['review_version'],
     ];

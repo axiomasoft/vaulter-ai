@@ -13,6 +13,7 @@ use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
@@ -225,7 +226,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
         $profile = ($this->context !== null && $this->policy !== null)
             ? $this->policy->profile($this->context)
             : null;
-        $modelToolSchema = $profile?->modelToolSchema ?? 'native';
+        $modelToolSchema = $profile->modelToolSchema ?? 'native';
         $features = $this->enabledFeatures($profile);
         $schemaFor = fn (OfficeOperation $operation): array => $this->inputSchemaFor($operation, $validator, $features, $modelToolSchema);
 
@@ -399,7 +400,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
     /**
      * @return list<string>
      */
-    private function enabledFeatures(?\Vaulter\Ai\Core\Data\HostProfile $profile): array
+    private function enabledFeatures(?HostProfile $profile): array
     {
         if ($profile === null || $this->context === null) {
             return [];

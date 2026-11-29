@@ -130,7 +130,7 @@ final readonly class ReviewReconciler
                 }
                 $exhausted = ($dispatch->state ?? null) === 'exhausted';
                 $expired = new DateTimeImmutable($proposal->plan->expiresAt) <= $now;
-                $leased = ($dispatch->state ?? null) === 'leased'
+                $leased = $dispatch !== null && $dispatch->state === 'leased'
                     && $this->db->parseUtcTimestamp($dispatch->lease_until) > $now;
                 if ($lookup !== null && $lookup['receiptId'] === null && $settlement === null && ($exhausted || $expired) && ! $leased) {
                     $dispatchQuery->whereIn('state', ['ready', 'leased'])->update([

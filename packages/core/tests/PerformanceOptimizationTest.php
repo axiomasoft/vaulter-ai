@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Vaulter\Ai\Core\Contracts\LlmPort;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ProposalTargetVisibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\HostProfile;
@@ -18,6 +19,7 @@ use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
+use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
@@ -67,9 +69,9 @@ test('OfficeWorkspaceService::listProposals executes <= 15 SQL queries for 25 pr
     $deniedEntry = new ResourceEntry('res-batch-denied', ResourceType::Text, 'Denied Doc', 'documents');
     $directory->put('61', 'default', 'user/other', $deniedEntry, ['view', 'edit']);
     $this->app->instance(ResourceDirectory::class, $directory);
-    $this->app->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetVisibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetVisibility
+    $this->app->instance(ProposalTargetVisibility::class, new class implements ProposalTargetVisibility
     {
-        public function canView(CallContext $viewer, ResourceEntry $resource, \Vaulter\Ai\Core\Data\StoredProposal $proposal): bool
+        public function canView(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal): bool
         {
             return true;
         }
@@ -136,9 +138,9 @@ test('SearchPages does not persist v_ai_search_pages or v_ai_search_items when n
     $directory = new InMemoryResourceDirectory;
     $directory->put('61', 'default', 'user/1', new ResourceEntry('res-single-1', ResourceType::Text, 'Single Match', 'documents'), ['view']);
     $this->app->instance(ResourceDirectory::class, $directory);
-    $this->app->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetVisibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetVisibility
+    $this->app->instance(ProposalTargetVisibility::class, new class implements ProposalTargetVisibility
     {
-        public function canView(CallContext $viewer, ResourceEntry $resource, \Vaulter\Ai\Core\Data\StoredProposal $proposal): bool
+        public function canView(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal): bool
         {
             return true;
         }
@@ -180,9 +182,9 @@ test('ChatTurn batches textDelta tokens and ChatWorkspace::appendOnceForRun avoi
     $directory = new InMemoryResourceDirectory;
     $directory->put('61', 'default', 'user/1', new ResourceEntry('res-chat-opt', ResourceType::Text, 'Chat Doc', 'documents'), ['view', 'edit']);
     $this->app->instance(ResourceDirectory::class, $directory);
-    $this->app->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetVisibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetVisibility
+    $this->app->instance(ProposalTargetVisibility::class, new class implements ProposalTargetVisibility
     {
-        public function canView(CallContext $viewer, ResourceEntry $resource, \Vaulter\Ai\Core\Data\StoredProposal $proposal): bool
+        public function canView(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal): bool
         {
             return true;
         }

@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use Vaulter\Ai\AgenTools\OfficeToolPort;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -20,7 +21,10 @@ use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
+use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
+use Vaulter\Ai\Documents\Writing\DriveDocumentMutation;
+use Vaulter\Documents\Contracts\LockedDocumentMutation;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Access\ValueObjects\Subject;
@@ -172,41 +176,41 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
                     'id' => 'stand-budget-native',
                     'name' => 'Бюджет',
                     'appVersion' => '1.5.2',
-                'locale' => 'ruRU',
-                'styles' => [],
-                'resources' => [['name' => 'SHEET_DEFINED_NAME_PLUGIN', 'data' => '']],
-                'sheetOrder' => ['expenses'],
-                'sheets' => [
-                    'expenses' => [
-                        'id' => 'expenses',
-                        'name' => 'Расходы',
-                        'rowCount' => 100,
-                        'columnCount' => 20,
-                        'cellData' => [
-                            '0' => ['1' => ['t' => 1, 'v' => 'План'], '2' => ['t' => 1, 'v' => 'Факт'], '3' => ['t' => 1, 'v' => 'Отклонение']],
-                            '1' => ['0' => ['t' => 1, 'v' => 'r-telecom'], '1' => ['t' => 2, 'v' => 100], '2' => ['t' => 2, 'v' => 120]],
-                            '2' => ['0' => ['t' => 1, 'v' => 'r-travel'], '1' => ['t' => 2, 'v' => 200], '2' => ['t' => 2, 'v' => 180]],
-                            '3' => ['0' => ['t' => 1, 'v' => 'r-fees'], '1' => ['t' => 2, 'v' => 10], '2' => ['t' => 2, 'v' => 20], '3' => ['t' => 2, 'v' => 77]],
+                    'locale' => 'ruRU',
+                    'styles' => [],
+                    'resources' => [['name' => 'SHEET_DEFINED_NAME_PLUGIN', 'data' => '']],
+                    'sheetOrder' => ['expenses'],
+                    'sheets' => [
+                        'expenses' => [
+                            'id' => 'expenses',
+                            'name' => 'Расходы',
+                            'rowCount' => 100,
+                            'columnCount' => 20,
+                            'cellData' => [
+                                '0' => ['1' => ['t' => 1, 'v' => 'План'], '2' => ['t' => 1, 'v' => 'Факт'], '3' => ['t' => 1, 'v' => 'Отклонение']],
+                                '1' => ['0' => ['t' => 1, 'v' => 'r-telecom'], '1' => ['t' => 2, 'v' => 100], '2' => ['t' => 2, 'v' => 120]],
+                                '2' => ['0' => ['t' => 1, 'v' => 'r-travel'], '1' => ['t' => 2, 'v' => 200], '2' => ['t' => 2, 'v' => 180]],
+                                '3' => ['0' => ['t' => 1, 'v' => 'r-fees'], '1' => ['t' => 2, 'v' => 10], '2' => ['t' => 2, 'v' => 20], '3' => ['t' => 2, 'v' => 77]],
+                            ],
                         ],
                     ],
                 ],
-            ],
-            'tables' => [[
-                'table_id' => 'costs',
-                'sheet_id' => 'expenses',
-                'header_row' => 1,
-                'columns' => [
-                    ['column_id' => 'plan', 'column' => 2],
-                    ['column_id' => 'actual', 'column' => 3],
-                    ['column_id' => 'delta', 'column' => 4],
-                ],
-                'rows' => [
-                    ['row_id' => 'r-telecom', 'row' => 2],
-                    ['row_id' => 'r-travel', 'row' => 3],
-                    ['row_id' => 'r-fees', 'row' => 4],
-                ],
-            ]],
-        ]);
+                'tables' => [[
+                    'table_id' => 'costs',
+                    'sheet_id' => 'expenses',
+                    'header_row' => 1,
+                    'columns' => [
+                        ['column_id' => 'plan', 'column' => 2],
+                        ['column_id' => 'actual', 'column' => 3],
+                        ['column_id' => 'delta', 'column' => 4],
+                    ],
+                    'rows' => [
+                        ['row_id' => 'r-telecom', 'row' => 2],
+                        ['row_id' => 'r-travel', 'row' => 3],
+                        ['row_id' => 'r-fees', 'row' => 4],
+                    ],
+                ]],
+            ]);
         }
     }
 
@@ -330,8 +334,8 @@ Route::post('/_fixture/chat-sessions/{sessionId}/prune-events', static function 
             ->update(['last_seq' => $lastSeq + 1]);
         $lastSeq++;
     }
-    if (interface_exists(\Vaulter\Ai\Core\Workspace\ChatEventWakeup::class) && app()->bound(\Vaulter\Ai\Core\Workspace\ChatEventWakeup::class)) {
-        app(\Vaulter\Ai\Core\Workspace\ChatEventWakeup::class)->notify($sessionId);
+    if (interface_exists(ChatEventWakeup::class) && app()->bound(ChatEventWakeup::class)) {
+        app(ChatEventWakeup::class)->notify($sessionId);
     }
 
     return response()->json([
@@ -366,8 +370,8 @@ Route::post('/_fixture/sheet-edit', static function (Request $request): JsonResp
     $data = json_decode(json_encode($codec->snapshot($snapshot->content), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
     $data['native']['sheets'][$sheetId]['cellData'][$rowIndex][$colIndex] = ['t' => 2, 'v' => $value];
     $decoded = $codec->decode($data, 2);
-    $mutation = $drive->extension(\Vaulter\Ai\Documents\Writing\DriveDocumentMutation::class);
-    $mutation->run($resourceId, function (\Vaulter\Documents\Contracts\LockedDocumentMutation $locked) use ($decoded): void {
+    $mutation = $drive->extension(DriveDocumentMutation::class);
+    $mutation->run($resourceId, function (LockedDocumentMutation $locked) use ($decoded): void {
         $snap = $locked->snapshot();
         $locked->replace($decoded, $snap->position);
     });
@@ -705,7 +709,7 @@ if (! function_exists('assertAgentoolsFixtureAccess')) {
         }
 
         if ((string) config('stand.executor', (string) config('stand.profile') === 'ai-agentools' ? 'agentools' : 'laravel-ai') !== 'agentools'
-            || ! class_exists(\Vaulter\Ai\AgenTools\OfficeToolPort::class)) {
+            || ! class_exists(OfficeToolPort::class)) {
             return response()->json(['error' => 'not_found'], 404);
         }
 
@@ -861,8 +865,8 @@ Route::post('/_fixture/agentools/call', static function (
     $rawRunId = $request->input('run_id');
     $runId = is_string($rawRunId) && $rawRunId !== '' ? $rawRunId : null;
 
-    /** @var \Vaulter\Ai\AgenTools\OfficeToolPort $basePort */
-    $basePort = app(\Vaulter\Ai\AgenTools\OfficeToolPort::class);
+    /** @var OfficeToolPort $basePort */
+    $basePort = app(OfficeToolPort::class);
     $result = $basePort->forContext($context, $runId)->call($tool, $arguments, $actionKey);
 
     if ($result->isError()) {
@@ -877,7 +881,7 @@ Route::post('/_fixture/agentools/call', static function (
 
     $encoded = json_encode($result->value ?? [], OfficeResponse::WIRE_JSON_OPTIONS);
     $decoded = json_decode($encoded, false, 512, JSON_THROW_ON_ERROR);
-    $payload = $decoded instanceof \stdClass ? $decoded : new \stdClass;
+    $payload = $decoded instanceof stdClass ? $decoded : new stdClass;
 
     return standAgentoolsJsonResponse(OfficeResponse::success($operation, $payload));
 });

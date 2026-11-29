@@ -2,17 +2,17 @@
 
 declare(strict_types=1);
 
-use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
+use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
-use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
@@ -114,12 +114,12 @@ test('policy revision change before decision returns scope_changed and expiry/de
         'require_host_revision' => true,
     ]);
     $h41Ctx = new CallContext('61', 'default', $fixture->context->effectiveSubject, 'strict_rev', 'H41', $fixture->context->driveId, $fixture->context->actor);
-    $office = $this->app->make(\Vaulter\Ai\Core\Contracts\Office::class);
-    $read = $office->handle($h41Ctx, new \Vaulter\Ai\Core\Data\OfficeRequest(1, OfficeOperation::Read, (object) [
+    $office = $this->app->make(Office::class);
+    $read = $office->handle($h41Ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
         'resource_id' => $fixture->node->id,
         'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
     ]));
-    $prep = $office->handle($h41Ctx, new \Vaulter\Ai\Core\Data\OfficeRequest(1, OfficeOperation::Prepare, (object) [
+    $prep = $office->handle($h41Ctx, new OfficeRequest(1, OfficeOperation::Prepare, (object) [
         'resource_id' => $fixture->node->id,
         'command' => 'text.replace_exact@1',
         'read_token' => $read->result->read_token,

@@ -25,6 +25,7 @@ use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
+use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -130,10 +131,10 @@ final readonly class OfficeToolPort implements ToolPort
         if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
             $features[] = 'sheet.fill_formula@2';
         }
-        $wireValidator = new \Vaulter\Ai\Core\Protocol\WireValidator;
+        $wireValidator = new WireValidator;
         $canonicalSchema = $wireValidator->operationInputSchema($operation, $features, toolAssignsCommandId: true);
         /** @var array<string, mixed> $allowedProps */
-        $allowedProps = $canonicalSchema->properties instanceof \stdClass
+        $allowedProps = $canonicalSchema->properties instanceof stdClass
             ? get_object_vars($canonicalSchema->properties)
             : [];
         foreach (array_keys($arguments) as $argKey) {
@@ -146,8 +147,8 @@ final readonly class OfficeToolPort implements ToolPort
                 ));
             }
         }
-        $argsObj = json_decode(json_encode($arguments === [] ? new \stdClass : $arguments, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
-        if (! $argsObj instanceof \stdClass || ! $wireValidator->isValidToolArguments($argsObj, $canonicalSchema)) {
+        $argsObj = json_decode(json_encode($arguments === [] ? new stdClass : $arguments, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        if (! $argsObj instanceof stdClass || ! $wireValidator->isValidToolArguments($argsObj, $canonicalSchema)) {
             return ToolExecutionResult::failure(new ToolError(
                 'vaulter.validation.invalid_input',
                 ErrorCategory::VALIDATION,

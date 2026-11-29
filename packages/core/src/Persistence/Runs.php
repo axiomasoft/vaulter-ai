@@ -438,9 +438,10 @@ final readonly class Runs
                         || ($vr['outcome'] ?? null) !== 'passed') {
                         continue;
                     }
+                    $vrMarker = is_array($vr['marker'] ?? null) ? $vr['marker'] : [];
                     if ($targetMarker !== null && (
-                        ($vr['marker']['generation'] ?? null) !== ($targetMarker['generation'] ?? null)
-                        || ($vr['marker']['position'] ?? null) !== ($targetMarker['position'] ?? null)
+                        ($vrMarker['generation'] ?? null) !== ($targetMarker['generation'] ?? null)
+                        || ($vrMarker['position'] ?? null) !== ($targetMarker['position'] ?? null)
                     )) {
                         continue;
                     }

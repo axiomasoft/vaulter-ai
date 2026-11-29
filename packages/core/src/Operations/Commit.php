@@ -211,7 +211,7 @@ final readonly class Commit
                 if (($dispatch->state ?? null) === 'exhausted' || $this->commitGuard?->blocksCommit($proposal) === true) {
                     throw OfficeException::preconditionFailed();
                 }
-                if ($dispatchLease !== null && (($dispatch->state ?? null) !== 'leased' || $dispatch->lease_token !== $dispatchLease
+                if ($dispatchLease !== null && ($dispatch === null || $dispatch->state !== 'leased' || $dispatch->lease_token !== $dispatchLease
                     || $this->db->parseUtcTimestamp($dispatch->lease_until) <= $this->clock->now())) {
                     throw OfficeException::temporarilyUnavailable();
                 }

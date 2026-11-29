@@ -9,12 +9,14 @@ use Laravel\Ai\ObjectSchema;
 use Laravel\Ai\Tools\Request;
 use Laravel\Ai\Tools\ToolNameResolver;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\LaravelAi\LaravelOfficeExecutor;
 use Vaulter\Ai\LaravelAi\OfficeAgent;
 use Vaulter\Ai\LaravelAi\OfficeTool;
 use Vaulter\Ai\LaravelAi\OfficeToolSchema;
+use Vaulter\Ai\LaravelAi\SchemaCatalogTool;
 use Vaulter\Ai\Tests\Support\LaravelAiTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -233,7 +235,7 @@ test('OfficeTool and OfficeToolSchema support json-string mode for read and prep
         'commands' => ['text.replace_exact@1'],
         'model_tool_schema' => 'json-string',
     ]);
-    $ctx = new \Vaulter\Ai\Core\Data\CallContext('61', 'default', $fixture->context->effectiveSubject, 'json_laravel', '1', $fixture->context->driveId, $fixture->context->actor);
+    $ctx = new CallContext('61', 'default', $fixture->context->effectiveSubject, 'json_laravel', '1', $fixture->context->driveId, $fixture->context->actor);
 
     $factory = new JsonSchemaTypeFactory;
     $readFields = OfficeToolSchema::forOperation(OfficeOperation::Read, $factory, modelToolSchema: 'json-string');
@@ -241,7 +243,7 @@ test('OfficeTool and OfficeToolSchema support json-string mode for read and prep
     expect(array_keys($readJson['properties']))->toBe(['input_json'])
         ->and($readJson['required'])->toBe(['input_json']);
 
-    $catalogTool = new \Vaulter\Ai\LaravelAi\SchemaCatalogTool(OfficeOperation::Prepare, [$fixture->node->id], ['text.replace_exact@1'], 'json-string');
+    $catalogTool = new SchemaCatalogTool(OfficeOperation::Prepare, [$fixture->node->id], ['text.replace_exact@1'], 'json-string');
     $catalogJson = (new ObjectSchema($catalogTool->schema($factory)))->toSchema();
     expect(array_keys($catalogJson['properties']))->toBe(['input_json']);
 

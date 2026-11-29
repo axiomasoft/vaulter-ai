@@ -80,7 +80,7 @@ final readonly class OfficeCapabilitiesController
             if (! in_array($schemaFor, $data['operations'], true)) {
                 return $this->error(404, ErrorCode::ResourceUnavailable);
             }
-            $features = array_values(array_merge($data['selectors'], $data['commands']));
+            $features = array_merge($data['selectors'], $data['commands']);
             $data['input_schema'] = $validator->operationInputSchema(
                 OfficeOperation::from($schemaFor),
                 $features,

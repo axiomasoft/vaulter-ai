@@ -367,11 +367,12 @@ final readonly class OfficeWorkspaceService
             $item = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
             $resources[] = $item;
             $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
+            $verification = is_array($item['verification'] ?? null) ? $item['verification'] : [];
             $isConfirmed = $isStrict
                 ? ($item['status'] === 'completed'
-                    && ($item['verification']['status'] ?? null) === 'passed'
-                    && ($item['verification']['mode'] ?? null) === 'at_commit'
-                    && ($item['verification']['outcome'] ?? null) === 'passed')
+                    && ($verification['status'] ?? null) === 'passed'
+                    && ($verification['mode'] ?? null) === 'at_commit'
+                    && ($verification['outcome'] ?? null) === 'passed')
                 : in_array($item['status'], ['completed', 'committed'], true);
             if ($isConfirmed) {
                 $confirmedSteps[] = $item;
@@ -1299,9 +1300,10 @@ final readonly class OfficeWorkspaceService
                 } elseif (in_array($status, ['conflict', 'failed', 'unavailable'], true)) {
                     $hasConflictOrFailed = true;
                 } elseif (in_array($status, ['completed', 'committed'], true)) {
-                    $atCommitPassed = ($res['verification']['status'] ?? null) === 'passed'
-                        && ($res['verification']['mode'] ?? null) === 'at_commit'
-                        && ($res['verification']['outcome'] ?? null) === 'passed';
+                    $verification = is_array($res['verification'] ?? null) ? $res['verification'] : [];
+                    $atCommitPassed = ($verification['status'] ?? null) === 'passed'
+                        && ($verification['mode'] ?? null) === 'at_commit'
+                        && ($verification['outcome'] ?? null) === 'passed';
                     if ($atCommitPassed && is_string($res['resource_id'] ?? null)) {
                         $verifiedIds[] = $res['resource_id'];
                     } else {
@@ -1323,7 +1325,7 @@ final readonly class OfficeWorkspaceService
             if ($run->completion->matchesTargets($verifiedIds)) {
                 return 'completed';
             }
-            if ($verifiedIds === [] && ! $hasUnverifiedWrite && $hasConflictOrFailed) {
+            if ($verifiedIds === [] && $hasConflictOrFailed) {
                 return 'rejected';
             }
 
