@@ -541,10 +541,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $expectedValues = [];
         $valuesPassed = $rowIdsPassed;
         $previousRow = 0;
-        $actualSum = 0.0;
-        $expectedSum = 0.0;
-        $allActualInts = true;
-        $allExpectedInts = true;
+        $actualSum = 0;
+        $expectedSum = 0;
 
         foreach ($rowIds as $index => $rowId) {
             $cell = $cells[$index] ?? null;
@@ -583,11 +581,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $computedDiff = null;
             if ($leftNum !== null && $rightNum !== null) {
                 $computedDiff = $op->expected($leftNum, $rightNum);
-                if (! is_int($computedDiff)) {
-                    $allExpectedInts = false;
-                }
                 $expectedValues[] = $computedDiff;
-                $expectedSum += (float) $computedDiff;
+                $expectedSum += $computedDiff;
             }
 
             if ($op === BinaryFormula::Add && $computedDiff === null) {
@@ -599,10 +594,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                 $values[] = is_scalar($rawValue) ? WorkbookProblemMapper::normalizeScalarCell($rawValue) : null;
             } else {
                 $values[] = $numeric;
-                if (! is_int($numeric)) {
-                    $allActualInts = false;
-                }
-                $actualSum += (float) $numeric;
+                $actualSum += $numeric;
 
                 if ($computedDiff !== null) {
                     if (abs((float) $numeric - (float) $computedDiff) > 1e-9) {
@@ -610,10 +602,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                     }
                 } else {
                     $expectedValues[] = $numeric;
-                    if (! is_int($numeric)) {
-                        $allExpectedInts = false;
-                    }
-                    $expectedSum += (float) $numeric;
+                    $expectedSum += $numeric;
                 }
             }
         }
@@ -622,9 +611,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
         }
 
-        $normalizedActualSum = $allActualInts ? (int) round($actualSum) : $actualSum;
-        $normalizedExpectedSum = $allExpectedInts ? (int) round($expectedSum) : $expectedSum;
-        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $normalizedActualSum - (float) $normalizedExpectedSum) <= 1e-9;
+        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $actualSum - (float) $expectedSum) <= 1e-9;
         $passed = $rowIdsPassed && $formulasPassed && $valuesPassed && $sumPassed;
 
         return [
@@ -636,8 +623,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             'values' => $values,
             'expected_values' => $expectedValues,
             'values_passed' => $valuesPassed,
-            'sum' => $normalizedActualSum,
-            'expected_sum' => $normalizedExpectedSum,
+            'sum' => $actualSum,
+            'expected_sum' => $expectedSum,
             'sum_passed' => $sumPassed,
         ];
     }
@@ -748,10 +735,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $expectedValues = [];
         $valuesPassed = $columnsExist;
         $previousRow = 0;
-        $actualSum = 0.0;
-        $expectedSum = 0.0;
-        $allActualInts = true;
-        $allExpectedInts = true;
+        $actualSum = 0;
+        $expectedSum = 0;
 
         foreach ($targetRowIds as $rowId) {
             $rowNum = $rowMap[$rowId] ?? null;
@@ -793,11 +778,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
             if ($leftNum !== null && $rightNum !== null) {
                 $computedDiff = $op->expected($leftNum, $rightNum);
-                if (! is_int($computedDiff)) {
-                    $allExpectedInts = false;
-                }
                 $expectedValues[] = $computedDiff;
-                $expectedSum += (float) $computedDiff;
+                $expectedSum += $computedDiff;
 
                 if ($destNum === null || abs((float) $destNum - (float) $computedDiff) > 1e-9) {
                     $valuesPassed = false;
@@ -808,10 +790,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
             if ($destNum !== null) {
                 $actualValues[] = $destNum;
-                if (! is_int($destNum)) {
-                    $allActualInts = false;
-                }
-                $actualSum += (float) $destNum;
+                $actualSum += $destNum;
             } else {
                 $valuesPassed = false;
                 $actualValues[] = is_scalar($destRawVal) ? WorkbookProblemMapper::normalizeScalarCell($destRawVal) : null;
@@ -826,9 +805,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
         }
 
-        $normalizedActualSum = $allActualInts ? (int) round($actualSum) : $actualSum;
-        $normalizedExpectedSum = $allExpectedInts ? (int) round($expectedSum) : $expectedSum;
-        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $normalizedActualSum - (float) $normalizedExpectedSum) <= 1e-9;
+        $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $actualSum - (float) $expectedSum) <= 1e-9;
 
         return [
             'passed' => $rowIdsPassed && $formulasPassed && $valuesPassed && $sumPassed,
@@ -841,8 +818,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             'values' => $actualValues,
             'expected_values' => $expectedValues,
             'values_passed' => $valuesPassed,
-            'sum' => $normalizedActualSum,
-            'expected_sum' => $normalizedExpectedSum,
+            'sum' => $actualSum,
+            'expected_sum' => $expectedSum,
             'sum_passed' => $sumPassed,
         ];
     }

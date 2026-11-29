@@ -26,6 +26,8 @@ use Vaulter\Documents\Facades\Documents;
 use Vaulter\Schema\SchemaHelpers;
 use Vaulter\Sheets\Contracts\WorkbookOperations;
 use Vaulter\Sheets\Data\WorkbookCommand;
+use Vaulter\Sheets\Projections\PublishCellProjection;
+use Vaulter\Sheets\Projections\ReadCellProjection;
 
 class AdditionOfficeTestCase extends OfficeTestCase
 {
@@ -394,7 +396,7 @@ test('addition preserves positional expectations for reserved IDs and doubles a 
         ->and($verify->result->checks[2]->actual)->toBe([$reserved ? 450 : 800]);
 })->with(['reserved IDs' => [true], 'ordinary repeated ID' => [false]]);
 
-test('addition distinguishes a spill operand from a literal or formula with the same value', function (?array $source, ?int $literal, ?string $formula): void {
+test('addition distinguishes a spill operand from a literal or formula with the same value', function (?array $source, ?int $literal, ?string $formula, bool $projected): void {
     $budget = additionBudget();
     if ($source === null) {
         $budget['native']['sheets']['budget']['cellData'][1][2] = ['f' => '=SEQUENCE(3)'];
@@ -404,9 +406,16 @@ test('addition distinguishes a spill operand from a literal or formula with the 
     }
     $fixture = new SheetCommandFixture($this->app, workbook: $budget);
     $fixture->authorizeHttp();
+    $state = $fixture->snapshot();
+    $projection = $this->app->make(ReadCellProjection::class);
+    expect($projection->ready($state->documentId))->toBeNull();
+    if ($projected) {
+        expect($this->app->make(PublishCellProjection::class)->publish($fixture->node->id, $state->epoch, $state->stateVersion))->toBeTrue()
+            ->and($projection->ready($state->documentId))->not->toBeNull();
+    }
+
     $ops = $fixture->drive->actingAs($fixture->actor)->extension(DriveWorkbookOperations::class);
     $cell = $ops->readMarkedRange($fixture->node->id, 'budget', 'C4', 1)['ranges'][0]->cells[0];
-    expect([$cell->formula, $cell->literal, $cell->value])->toBe([$formula, $literal, 3]);
 
     $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(['mar'])]);
     expect($read->ok)->toBeTrue();
@@ -416,11 +425,13 @@ test('addition distinguishes a spill operand from a literal or formula with the 
     ], ['Authorization' => 'Bearer scenario-test-token']);
     if ($source === null) {
         $response->assertUnprocessable()->assertJsonPath('error.code', 'unsupported_content');
+        expect([$cell->formula, $cell->literal, $cell->value])->toBe([$formula, $literal, 3]);
 
         return;
     }
 
     $response->assertOk();
+    expect([$cell->formula, $cell->literal, $cell->value])->toBe([$formula, $literal, 3]);
     $commit = $fixture->call(OfficeOperation::Commit, [
         'command_id' => 'add-owned-operand', 'proposal_id' => $response->json('result.proposal_id'), 'digest' => $response->json('result.digest'),
     ]);
@@ -432,7 +443,35 @@ test('addition distinguishes a spill operand from a literal or formula with the 
     'spill from SEQUENCE' => [null, null, null],
     'numeric literal' => [['t' => 2, 'v' => 3], 3, null],
     'formula' => [['f' => '=1+2'], null, '=1+2'],
-]);
+])->with(['runtime read' => [false], 'ready projection' => [true]]);
+
+test('both verification modes preserve a finite sum above the PHP integer limit', function (): void {
+    $budget = additionBudget();
+    foreach ([1, 2] as $row) {
+        $budget['native']['sheets']['budget']['cellData'][$row][2] = ['t' => 2, 'v' => 5e18];
+        $budget['native']['sheets']['budget']['cellData'][$row][3] = ['t' => 2, 'v' => 0];
+    }
+    $fixture = new SheetCommandFixture($this->app, workbook: $budget);
+    $fixture->authorizeHttp();
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    expect($read->ok)->toBeTrue();
+    $prepare = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token));
+    expect($prepare->ok)->toBeTrue();
+    $commit = $fixture->call(OfficeOperation::Commit, [
+        'command_id' => 'add-large-finite-sum', 'proposal_id' => $prepare->result->proposal_id, 'digest' => $prepare->result->digest,
+    ]);
+    expect($commit->ok)->toBeTrue();
+
+    foreach (['at_commit', 'current'] as $mode) {
+        $this->postJson('/api/vaulter-ai/v1/operations', [
+            'version' => 1, 'operation' => OfficeOperation::Verify->value,
+            'input' => ['resource_id' => $fixture->node->id, 'receipt_id' => $commit->result->receipt_id, 'mode' => $mode],
+        ], ['Authorization' => 'Bearer scenario-test-token'])->assertOk()
+            ->assertJsonPath('result.outcome', 'passed')
+            ->assertJsonPath('result.checks.4.passed', true)
+            ->assertJsonPath('result.checks.4.actual', 1e19);
+    }
+});
 
 test('addition rejects a non-finite verification sum at prepare even when each result is finite', function (): void {
     $budget = additionBudget();
