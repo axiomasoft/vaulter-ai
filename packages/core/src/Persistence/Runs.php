@@ -951,7 +951,7 @@ final readonly class Runs
                         $this->db->decodeBinary($existingCompactEnc),
                         $this->stepAad($runId, $stepId),
                     );
-                    if (is_array($existingCompact) && array_key_exists('mcp_binding_v1', $existingCompact)) {
+                    if (array_key_exists('mcp_binding_v1', $existingCompact)) {
                         $compactResult['mcp_binding_v1'] = $existingCompact['mcp_binding_v1'];
                     }
                 }
@@ -1455,6 +1455,21 @@ final readonly class Runs
         return $out;
     }
 
+    public function findLocked(CallContext $context, string $runId): ?OfficeRun
+    {
+        if (! $this->isLowerUuid($runId)) {
+            return null;
+        }
+
+        $query = $this->scopedRunQuery($context)->where('run_id', $runId);
+        if ($this->db->driver() === 'pgsql') {
+            $query->lockForUpdate();
+        }
+        $row = $query->first();
+
+        return $row !== null ? $this->hydrateRun($context, $row) : null;
+    }
+
     /**
      * Lock a bound MCP prepare step inside an active transaction on the Office DB connection.
      *
@@ -1593,7 +1608,7 @@ final readonly class Runs
             resourceId: $resourceId,
             proposalId: $proposalId,
             digest: $digest,
-            initialCommandId: 'cmd-'.(string) \Illuminate\Support\Str::uuid7(),
+            initialCommandId: 'cmd-'.(string) Str::uuid7(),
             ownerKey: $ownerKey,
         );
 

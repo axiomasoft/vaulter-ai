@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Operations;
 use DateTimeImmutable;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
@@ -20,8 +21,8 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
-use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
+use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -39,6 +40,7 @@ final readonly class BoundOfficePrepare
         private OfficeRegistry $registry,
         private OfficeDatabase $db,
         private Clock $clock,
+        private WireErrorMapper $errorMapper,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request, string $runId, int $stepId): OfficeResponse
@@ -63,7 +65,11 @@ final readonly class BoundOfficePrepare
         }
 
         // 2. Stage outside the DB lock (owner verifies read token and builds plan without writing content).
-        $stage = $this->prepare->stage($context, $request);
+        try {
+            $stage = $this->prepare->stage($context, $request);
+        } catch (OfficeException $e) {
+            return $this->errorMapper->toResponse(OfficeOperation::Prepare, $e->errorCode);
+        }
 
         // 3. Re-lock run -> step inside OfficeDB transaction, re-verify, and persist once.
         try {
@@ -78,8 +84,8 @@ final readonly class BoundOfficePrepare
                     throw new OfficeException(ErrorCode::UnsupportedContent, 'Bound MCP prepare requires human approval.');
                 }
 
-                $proposalId = (string) ($response->result->proposal_id ?? '');
-                $digest = (string) ($response->result->digest ?? '');
+                $proposalId = is_string($response->result->proposal_id ?? null) ? $response->result->proposal_id : '';
+                $digest = is_string($response->result->digest ?? null) ? $response->result->digest : '';
                 $proposal = $this->proposals->find($context, $resourceId, $proposalId);
                 $ownerKey = $proposal?->plan->ownerKey ?? '';
 
@@ -103,7 +109,7 @@ final readonly class BoundOfficePrepare
                 return $this->fail(ErrorCode::UnsupportedContent, NextAction::Stop);
             }
 
-            throw $e;
+            return $this->errorMapper->toResponse(OfficeOperation::Prepare, $e->errorCode);
         }
     }
 
@@ -153,8 +159,9 @@ final readonly class BoundOfficePrepare
                 return $this->fail(ErrorCode::IdempotencyConflict, NextAction::Stop);
             }
 
-            $proposal = $this->proposals->find($context, $resourceId, (string) $step->proposalId);
-            $route = $this->routes->forProposal($context, (string) $step->proposalId);
+            $proposalId = $step->proposalId;
+            $proposal = $this->proposals->find($context, $resourceId, $proposalId);
+            $route = $this->routes->forProposal($context, $proposalId);
             $receiptPresent = $route?->receiptId !== null;
             if ($proposal === null) {
                 return $this->fail(ErrorCode::EvidenceUnavailable, NextAction::InspectHistory);
@@ -218,7 +225,7 @@ final readonly class BoundOfficePrepare
     {
         try {
             $decoded = json_decode($responseJson, false, 512, JSON_THROW_ON_ERROR);
-            if (is_object($decoded) && isset($decoded->result) && is_object($decoded->result)) {
+            if ($decoded instanceof \stdClass && isset($decoded->result) && $decoded->result instanceof \stdClass) {
                 return OfficeResponse::success(OfficeOperation::Prepare, $decoded->result);
             }
         } catch (Throwable) {

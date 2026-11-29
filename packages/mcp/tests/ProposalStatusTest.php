@@ -4,15 +4,14 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Mcp\Tests;
 
-use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Config;
-use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Illuminate\Testing\TestResponse;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
+use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
 
-function mcpCallTool(OfficeTestCase $test, string $name, array $arguments, string $token = 'tok-a', ?array $extraMeta = null): \Illuminate\Testing\TestResponse
+function mcpCallTool(OfficeTestCase $test, string $name, array $arguments, string $token = 'tok-a', ?array $extraMeta = null): TestResponse
 {
     $meta = [
         'io.modelcontextprotocol/protocolVersion' => '2026-07-28',

@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Mcp\Tests;
 
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
-use Vaulter\Ai\Core\Data\CallContext;
-use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
+use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
 

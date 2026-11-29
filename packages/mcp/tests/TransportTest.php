@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Mcp\Tests;
 
-use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Config;
-use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Illuminate\Testing\TestResponse;
 use Vaulter\Ai\Mcp\Http\McpHeaders;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
+use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
 
@@ -17,7 +16,7 @@ function mcpPost(
     string $rawBody,
     array $headers = [],
     string $token = 'tok-a',
-): \Illuminate\Testing\TestResponse {
+): TestResponse {
     $defaultHeaders = [
         'Authorization' => 'Bearer '.$token,
         'Accept' => 'application/json, text/event-stream',
@@ -50,10 +49,13 @@ test('GET /mcp/office returns 405 with Allow: POST and disabled config returns 4
     new McpTestFixture($this->app, enableRoutes: true);
 
     $this->get('/mcp/office')->assertStatus(405)->assertHeader('Allow', 'POST');
+});
 
-    Config::set('vaulter-ai-mcp.enabled', false);
-    // Routes are registered at boot; a fresh boot with enabled=false registers no routes.
-    expect(Config::get('vaulter-ai-mcp.enabled'))->toBeFalse();
+test('disabled config registers no MCP routes and returns 404 on both endpoints', function (): void {
+    new McpTestFixture($this->app, enableRoutes: false);
+
+    $this->post('/mcp/office')->assertStatus(404);
+    $this->get('/.well-known/oauth-protected-resource/mcp/office')->assertStatus(404);
 });
 
 test('server/discover, tools/list, and tools/call enforce headers, cache headers, base64 Mcp-Name, and RPC types', function (): void {

@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Mcp;
 
 use stdClass;
-use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
-use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Mcp\Auth\McpPrincipal;
 

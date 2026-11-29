@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Mcp\Tests;
 
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
-use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Vaulter\Ai\Core\Data\OfficeRequest;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Operations\ManualPrepare;
 use Vaulter\Ai\Core\Workspace\ExternalDraftRun;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
+use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
 
@@ -87,9 +90,9 @@ test('ExternalDraftRun reserve, bound prepare replay, different hash conflict, a
 
     // Unbound prepare with automatic approval profile rolls back and returns unsupported_content/stop
     Config::set('vaulter-ai.profiles.documents.approval', 'automatic');
-    $autoRes = $this->app->make(\Vaulter\Ai\Core\Operations\ManualPrepare::class)->persist(
+    $autoRes = $this->app->make(ManualPrepare::class)->persist(
         $fix->office->context,
-        new \Vaulter\Ai\Core\Data\OfficeRequest(1, \Vaulter\Ai\Core\Enums\OfficeOperation::Prepare, (object) [
+        new OfficeRequest(1, OfficeOperation::Prepare, (object) [
             'resource_id' => $id,
             'command' => 'text.replace_exact@1',
             'read_token' => $readToken,
@@ -99,4 +102,47 @@ test('ExternalDraftRun reserve, bound prepare replay, different hash conflict, a
     expect($autoRes->ok)->toBeFalse()
         ->and($autoRes->errorCode?->value)->toBe('unsupported_content')
         ->and(DB::table('v_ai_proposals')->where('resource_id', $id)->count())->toBe(1);
+
+    // Owner OfficeException during stage() (e.g. invalid read_token) returns HTTP 200 isError=true owner envelope, not 400 -32602
+    Config::set('vaulter-ai.profiles.documents.approval', 'human');
+    $badToken = mcpCallTool($this, 'office_prepare', [
+        'resource_id' => $id,
+        'command' => 'text.replace_exact@1',
+        'read_token' => 'rt_invalid_token_value',
+        'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+    ])->assertOk();
+    expect($badToken->json('result.isError'))->toBeTrue()
+        ->and($badToken->json('result.structuredContent.ok'))->toBeFalse()
+        ->and($badToken->json('result.structuredContent.error.code'))->toBe('read_token_expired');
+
+    // Reserve with different manifest for same source_event_id throws OfficeException::idempotencyConflict
+    expect(fn () => $externalRuns->reserve($fix->office->context, 'mcp-evt-1', [
+        ['resource_id' => $id, 'command' => 'text.insert_block@1'],
+    ]))->toThrow(OfficeException::class);
+
+    // Expired pending proposal -> bound prepare returns proposal_expired and retryTarget allocates attempt 3
+    $step2Id = $retried['steps'][0]['step_id'];
+    $p2 = mcpCallTool($this, 'office_prepare', [
+        'resource_id' => $id,
+        'command' => 'text.replace_exact@1',
+        'read_token' => $readToken,
+        'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '31'],
+    ], extraMeta: ['com.axiomasoft/officeRun' => ['run_id' => $runId, 'step_id' => $step2Id]])->assertOk();
+    $p2Id = (string) $p2->json('result.structuredContent.result.proposal_id');
+    DB::table('v_ai_proposals')->where('proposal_id', $p2Id)->update([
+        'created_at' => '1999-12-31 00:00:00+00',
+        'expires_at' => '2000-01-01 00:00:00+00',
+    ]);
+
+    $p2Expired = mcpCallTool($this, 'office_prepare', [
+        'resource_id' => $id,
+        'command' => 'text.replace_exact@1',
+        'read_token' => $readToken,
+        'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '31'],
+    ], extraMeta: ['com.axiomasoft/officeRun' => ['run_id' => $runId, 'step_id' => $step2Id]])->assertOk();
+    expect($p2Expired->json('result.isError'))->toBeTrue()
+        ->and($p2Expired->json('result.structuredContent.error.code'))->toBe('proposal_expired');
+
+    $retriedExpired = $externalRuns->retryTarget($fix->office->context, $runId, $step2Id);
+    expect($retriedExpired['steps'][0]['attempt'])->toBe(3);
 });

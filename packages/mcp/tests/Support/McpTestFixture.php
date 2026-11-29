@@ -5,19 +5,19 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Mcp\Tests\Support;
 
 use Illuminate\Foundation\Application;
-use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
-use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
+use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Data\CallContext;
-use Vaulter\Ai\Tests\Support\TestActor;
-use Vaulter\Ai\Tests\Support\TextCommandFixture;
 use Vaulter\Ai\Mcp\Auth\McpAuthException;
 use Vaulter\Ai\Mcp\Auth\McpPrincipal;
 use Vaulter\Ai\Mcp\Auth\OfficeMcpPrincipalResolver;
 use Vaulter\Ai\Mcp\McpServiceProvider;
+use Vaulter\Ai\Tests\Support\TestActor;
+use Vaulter\Ai\Tests\Support\TextCommandFixture;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Access\ValueObjects\Subject;
 use Vaulter\Drive\Data\Access\GrantInput;
@@ -123,7 +123,7 @@ final class McpTestFixture
             grantId: $grantId,
         );
 
-        $now = $this->app->make(\Vaulter\Ai\Core\Contracts\Clock::class)->now()->getTimestamp();
+        $now = $this->app->make(Clock::class)->now()->getTimestamp();
 
         $this->tokens[$token] = $overrideClaims ?? [
             'active' => true,
@@ -172,7 +172,7 @@ final class McpTestFixture
     {
         $tokens = &$this->tokens;
         Http::fake([
-            'https://id.example.test/oauth/introspect' => static function (\Illuminate\Http\Client\Request $req) use (&$tokens) {
+            'https://id.example.test/oauth/introspect' => static function (Request $req) use (&$tokens) {
                 $tok = (string) ($req->data()['token'] ?? '');
                 if (! isset($tokens[$tok])) {
                     return Http::response(['active' => false], 200);

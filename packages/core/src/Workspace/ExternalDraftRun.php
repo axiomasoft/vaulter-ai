@@ -4,18 +4,20 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Workspace;
 
+use DateTimeImmutable;
+use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
+use Vaulter\Ai\Core\Data\RunCompletionContract;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
-use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
-use Vaulter\Ai\Core\Data\RunCompletionContract;
 
 /**
  * Reserves bound prepare steps for external MCP multi-resource draft runs (P5.4).
@@ -31,6 +33,7 @@ final readonly class ExternalDraftRun
         private ResourceDirectory $directory,
         private HostPolicy $policy,
         private OfficeDatabase $db,
+        private Clock $clock,
     ) {}
 
     /**
@@ -48,9 +51,9 @@ final readonly class ExternalDraftRun
         $manifestTargets = [];
         $resourceIds = [];
         foreach ($targets as $target) {
-            $rid = $target['resource_id'] ?? '';
-            $cmd = $target['command'] ?? '';
-            if (! is_string($rid) || $rid === '' || ! is_string($cmd) || $cmd === '') {
+            $rid = $target['resource_id'];
+            $cmd = $target['command'];
+            if ($rid === '' || $cmd === '') {
                 throw OfficeException::invalidInput('Each target requires resource_id and command.');
             }
             $pairKey = $rid."\0".$cmd;
@@ -82,7 +85,7 @@ final readonly class ExternalDraftRun
         );
 
         return $this->db->transaction(function () use ($context, $run, $normalized, $manifestHash): array {
-            $lockedRun = $this->runs->find($context, $run->runId);
+            $lockedRun = $this->runs->findLocked($context, $run->runId);
             if ($lockedRun === null || $lockedRun->channel !== self::CHANNEL) {
                 throw OfficeException::resourceUnavailable();
             }
@@ -162,16 +165,19 @@ final readonly class ExternalDraftRun
 
             // If an immediate successor for previous_step_id already exists, return it idempotently.
             foreach ($steps as $candidate) {
+                $candidatePrevId = $candidate->resumeInput['previous_step_id'] ?? null;
+                $candidateAttempt = $candidate->resumeInput['attempt'] ?? null;
                 if ($candidate->operation === OfficeOperation::Prepare
                     && $candidate->resourceId === $resourceId
-                    && (int) ($candidate->resumeInput['previous_step_id'] ?? 0) === $previousStepId) {
+                    && is_int($candidatePrevId)
+                    && $candidatePrevId === $previousStepId) {
                     return [
                         'run_id' => $run->runId,
                         'steps' => [[
                             'step_id' => $candidate->stepId,
                             'resource_id' => $resourceId,
                             'command' => $command,
-                            'attempt' => (int) ($candidate->resumeInput['attempt'] ?? 2),
+                            'attempt' => is_int($candidateAttempt) ? $candidateAttempt : 2,
                         ]],
                     ];
                 }
@@ -196,7 +202,10 @@ final readonly class ExternalDraftRun
                 }
                 $proposal = $this->proposals->find($context, $resourceId, $prev->proposalId);
                 $commitStep = $this->runs->findCommitStepByProposal($context, $run->runId, $prev->proposalId);
-                if ($proposal !== null && ($proposal->decision === 'rejected' || $commitStep?->state === 'failed')) {
+                $expiredPending = $proposal !== null
+                    && $proposal->decision === 'pending'
+                    && new DateTimeImmutable($proposal->plan->expiresAt) <= $this->clock->now();
+                if ($proposal !== null && ($proposal->decision === 'rejected' || $commitStep?->state === 'failed' || $expiredPending)) {
                     $canRetry = true;
                 }
             }
@@ -204,7 +213,8 @@ final readonly class ExternalDraftRun
                 throw OfficeException::preconditionFailed('Previous step is still active or not retryable.');
             }
 
-            $prevAttempt = (int) ($prev->resumeInput['attempt'] ?? 1);
+            $rawPrevAttempt = $prev->resumeInput['attempt'] ?? null;
+            $prevAttempt = is_int($rawPrevAttempt) ? $rawPrevAttempt : 1;
             $nextAttempt = $prevAttempt + 1;
             $actionKey = $this->actionKey($resourceId, $command, $nextAttempt);
             $newStep = $this->runs->recordStep(
