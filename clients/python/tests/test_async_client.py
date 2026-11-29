@@ -58,6 +58,24 @@ class AsyncCredentialIsolationTest(unittest.IsolatedAsyncioTestCase):
             ["Bearer sync", "Bearer async"],
         )
 
+    async def test_parallel_async_commits_use_distinct_command_ids(self) -> None:
+        def handler(request: Recorded) -> Reply:
+            cid = request.body["input"]["command_id"]
+            return Reply.json({"ok": True, "result": {"command_id": cid, "state": "committed", "receipt_id": f"r-{cid}"}})
+
+        with LoopbackServer(handler) as server:
+            client = AsyncOfficeClient(server.operations_url, lambda: {"Authorization": "Bearer t"}, retry_backoff=0.0)
+            r1, r2 = await asyncio.gather(
+                client.commit("doc-1", "p-1", "a" * 64),
+                client.commit("doc-1", "p-2", "b" * 64),
+            )
+
+        c1 = OfficeClient.command_id_for(r1)
+        c2 = OfficeClient.command_id_for(r2)
+        self.assertNotEqual(c1, c2)
+        self.assertEqual(r1.office_resource_id, "doc-1")
+        self.assertEqual(r2.office_resource_id, "doc-1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,6 +62,29 @@ class OfficeDiscoveryError(OfficeProtocolError):
         super().__init__(status, body)
 
 
+class OfficeCommitReply(dict[str, Any]):
+    """Dictionary response from commit() carrying the resolved command_id and resource_id."""
+
+    def __init__(self, data: dict[str, Any], *, command_id: str, resource_id: str) -> None:
+        super().__init__(data)
+        self.office_command_id = command_id
+        self.office_resource_id = resource_id
+
+
+def _classify_status_outcome(status_reply: dict[str, Any]) -> str:
+    if status_reply.get("ok") is True:
+        return "return"
+    error = status_reply.get("error")
+    if isinstance(error, dict):
+        code = error.get("code")
+        next_action = error.get("next_action")
+        if code == "operation_unknown" and next_action in ("retry_same", None):
+            return "retry_commit"
+        if code == "temporarily_unavailable" or next_action == "retry_read":
+            return "retry_status"
+    return "return"
+
+
 @contextmanager
 def _transport_errors(kind: str) -> Iterator[None]:
     """Map socket/HTTP-library failures to TimeoutError or ConnectionError; HTTP status errors pass through."""
@@ -406,6 +429,18 @@ class OfficeClient:
             },
         )
 
+    @staticmethod
+    def command_id_for(reply: dict[str, Any]) -> str:
+        cmd = getattr(reply, "office_command_id", None)
+        if isinstance(cmd, str) and cmd != "":
+            return cmd
+        result = reply.get("result") if isinstance(reply, dict) else None
+        if isinstance(result, dict):
+            cmd_id = result.get("command_id")
+            if isinstance(cmd_id, str) and cmd_id != "":
+                return cmd_id
+        raise ValueError("Reply does not carry an Office command_id")
+
     def commit(
         self,
         resource_id: str,
@@ -426,27 +461,52 @@ class OfficeClient:
             "command_id": resolved_command_id,
         }
 
-        for attempt in range(retries + 1):
-            try:
-                res = self.call("office.commit", payload)
-            except (TimeoutError, ConnectionError):
-                if attempt >= retries:
-                    raise
+        sends_left = 1 + retries
+        next_op = "commit"
+        last_res: dict[str, Any] | None = None
+        last_exc: TimeoutError | ConnectionError | None = None
+        attempt = 0
+
+        while sends_left > 0:
+            sends_left -= 1
+            if next_op == "commit":
+                try:
+                    res = self.call("office.commit", payload)
+                except (TimeoutError, ConnectionError) as exc:
+                    last_exc = exc
+                    last_res = None
+                    next_op = "status"
+                else:
+                    if not _is_error(res, "temporarily_unavailable"):
+                        return OfficeCommitReply(res, command_id=resolved_command_id, resource_id=resource_id)
+                    last_res = res
+                    last_exc = None
+                    next_op = "status"
+            else:
+                try:
+                    status_res = self.status(resource_id, resolved_command_id)
+                except (TimeoutError, ConnectionError) as exc:
+                    last_exc = exc
+                    last_res = None
+                    next_op = "status"
+                else:
+                    outcome = _classify_status_outcome(status_res)
+                    if outcome == "return":
+                        return OfficeCommitReply(status_res, command_id=resolved_command_id, resource_id=resource_id)
+                    last_res = status_res
+                    last_exc = None
+                    next_op = "commit" if outcome == "retry_commit" else "status"
+
+            if sends_left > 0:
                 time.sleep(_retry_delay(backoff, attempt))
-                continue
+                attempt += 1
 
-            if attempt < retries and _is_error(res, "temporarily_unavailable"):
-                # The commit may have landed before the failure: ask for its status under the same
-                # command_id and only re-send it when the server has no record of the command.
-                time.sleep(_retry_delay(backoff, attempt))
-                status_res = self.status(resource_id, resolved_command_id)
-                if _is_error(status_res, "operation_unknown"):
-                    continue
-                return status_res
-
-            return res
-
-        raise AssertionError("the last commit attempt always returns or raises")
+        if last_res is not None:
+            return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
+        assert last_exc is not None
+        last_exc.office_command_id = resolved_command_id  # type: ignore[attr-defined]
+        last_exc.office_resource_id = resource_id  # type: ignore[attr-defined]
+        raise last_exc
 
     def status(self, resource_id: str, command_id: str) -> dict[str, Any]:
         return self.call(
@@ -719,27 +779,52 @@ class AsyncOfficeClient:
             "command_id": resolved_command_id,
         }
 
-        for attempt in range(retries + 1):
-            try:
-                res = await self.call("office.commit", payload)
-            except (TimeoutError, ConnectionError):
-                if attempt >= retries:
-                    raise
+        sends_left = 1 + retries
+        next_op = "commit"
+        last_res: dict[str, Any] | None = None
+        last_exc: TimeoutError | ConnectionError | None = None
+        attempt = 0
+
+        while sends_left > 0:
+            sends_left -= 1
+            if next_op == "commit":
+                try:
+                    res = await self.call("office.commit", payload)
+                except (TimeoutError, ConnectionError) as exc:
+                    last_exc = exc
+                    last_res = None
+                    next_op = "status"
+                else:
+                    if not _is_error(res, "temporarily_unavailable"):
+                        return OfficeCommitReply(res, command_id=resolved_command_id, resource_id=resource_id)
+                    last_res = res
+                    last_exc = None
+                    next_op = "status"
+            else:
+                try:
+                    status_res = await self.status(resource_id, resolved_command_id)
+                except (TimeoutError, ConnectionError) as exc:
+                    last_exc = exc
+                    last_res = None
+                    next_op = "status"
+                else:
+                    outcome = _classify_status_outcome(status_res)
+                    if outcome == "return":
+                        return OfficeCommitReply(status_res, command_id=resolved_command_id, resource_id=resource_id)
+                    last_res = status_res
+                    last_exc = None
+                    next_op = "commit" if outcome == "retry_commit" else "status"
+
+            if sends_left > 0:
                 await asyncio.sleep(_retry_delay(backoff, attempt))
-                continue
+                attempt += 1
 
-            if attempt < retries and _is_error(res, "temporarily_unavailable"):
-                # The commit may have landed before the failure: ask for its status under the same
-                # command_id and only re-send it when the server has no record of the command.
-                await asyncio.sleep(_retry_delay(backoff, attempt))
-                status_res = await self.status(resource_id, resolved_command_id)
-                if _is_error(status_res, "operation_unknown"):
-                    continue
-                return status_res
-
-            return res
-
-        raise AssertionError("the last commit attempt always returns or raises")
+        if last_res is not None:
+            return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
+        assert last_exc is not None
+        last_exc.office_command_id = resolved_command_id  # type: ignore[attr-defined]
+        last_exc.office_resource_id = resource_id  # type: ignore[attr-defined]
+        raise last_exc
 
     async def status(self, resource_id: str, command_id: str) -> dict[str, Any]:
         return await self._call(OfficeClient.status, resource_id, command_id)

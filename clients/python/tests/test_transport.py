@@ -93,6 +93,39 @@ class TransportFailureTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 404)
         self.assertEqual(ctx.exception.body, envelope)
 
+    def test_commit_status_first_budget_and_command_id_recovery(self) -> None:
+        replies = iter(
+            [
+                Reply.json({"ok": False, "error": {"code": "temporarily_unavailable", "retryable": True, "next_action": "retry_read"}}),
+                Reply.json({"ok": False, "error": {"code": "temporarily_unavailable", "retryable": True, "next_action": "retry_read"}}),
+                Reply.json({"ok": True, "result": {"command_id": "unused", "state": "committed", "receipt_id": "rcpt-9"}}),
+            ]
+        )
+        with LoopbackServer(lambda _r: next(replies)) as server:
+            client = OfficeClient(server.operations_url, dict, max_retries=1, retry_backoff=0.0)
+            reply = client.commit("doc-1", "p-1", "d" * 64)
+            self.assertEqual([r.body["operation"] for r in server.requests], ["office.commit", "office.status"])
+            cmd_id = OfficeClient.command_id_for(reply)
+            self.assertEqual(server.requests[0].body["input"]["command_id"], cmd_id)
+            self.assertEqual(server.requests[1].body["input"]["command_id"], cmd_id)
+            recovered = client.resume("doc-1", cmd_id)
+            self.assertEqual(recovered["result"]["receipt_id"], "rcpt-9")
+
+        with self.assertRaises(ValueError):
+            OfficeClient.command_id_for({"ok": False, "error": {"code": "temporarily_unavailable"}})
+
+    def test_commit_max_retries_zero_sends_once_and_attaches_command_id_on_timeout(self) -> None:
+        def slow(_request: Recorded) -> Reply:
+            time.sleep(0.3)
+            return Reply.json({"ok": True})
+
+        with LoopbackServer(slow) as server, self.assertRaises(TimeoutError) as ctx:
+            OfficeClient(server.operations_url, dict, timeout=0.05, max_retries=0).commit("doc-1", "p-1", "d" * 64)
+
+        self.assertEqual(len(server.requests), 1)
+        self.assertEqual(getattr(ctx.exception, "office_resource_id", None), "doc-1")
+        self.assertEqual(getattr(ctx.exception, "office_command_id", None), server.requests[0].body["input"]["command_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

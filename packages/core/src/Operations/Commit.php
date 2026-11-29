@@ -68,6 +68,10 @@ final readonly class Commit
         $outcome = null;
         if ($route === null) {
             $this->authorize($scope, $proposal);
+            $existingRoute = $this->routes->forProposal($context, $plan->proposalId);
+            if ($existingRoute !== null && $existingRoute->commandId !== $commandId) {
+                throw new OfficeException(ErrorCode::IdempotencyConflict);
+            }
             if (! hash_equals($plan->digest, $digest)) {
                 throw OfficeException::preconditionFailed();
             }

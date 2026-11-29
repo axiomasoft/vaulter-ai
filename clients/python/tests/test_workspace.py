@@ -82,7 +82,7 @@ class CommitRetryTest(unittest.TestCase):
             ],
         )
         with LoopbackServer(lambda _r: next(replies)) as server:
-            client = OfficeClient(server.operations_url, dict, max_retries=2, retry_backoff=0.0)
+            client = OfficeClient(server.operations_url, dict, max_retries=3, retry_backoff=0.0)
             result = client.commit("doc-1", "p-1", "d" * 64, "cmd-7")
 
         self.assertEqual(result, {"ok": True, "result": {"state": "committed"}})
