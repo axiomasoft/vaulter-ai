@@ -94,12 +94,16 @@ class TransportFailureTest(unittest.TestCase):
         self.assertEqual(ctx.exception.body, envelope)
 
     def test_commit_status_first_budget_and_command_id_recovery(self) -> None:
-        unavailable = {"ok": False, "error": {"code": "temporarily_unavailable", "retryable": True, "next_action": "retry_read"}}
+        unavailable = {
+            "ok": False,
+            "error": {"code": "temporarily_unavailable", "retryable": True, "next_action": "retry_read"},
+        }
+        committed = {"ok": True, "result": {"command_id": "unused", "state": "committed", "receipt_id": "rcpt-9"}}
         replies = iter(
             [
                 Reply.json(unavailable),
                 Reply.json(unavailable),
-                Reply.json({"ok": True, "result": {"command_id": "unused", "state": "committed", "receipt_id": "rcpt-9"}}),
+                Reply.json(committed),
             ]
         )
         with LoopbackServer(lambda _r: next(replies)) as server:
