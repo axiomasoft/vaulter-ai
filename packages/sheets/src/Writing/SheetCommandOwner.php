@@ -541,8 +541,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $expectedValues = [];
         $valuesPassed = $rowIdsPassed;
         $previousRow = 0;
-        $actualSum = 0;
-        $expectedSum = 0;
 
         foreach ($rowIds as $index => $rowId) {
             $cell = $cells[$index] ?? null;
@@ -582,7 +580,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             if ($leftNum !== null && $rightNum !== null) {
                 $computedDiff = $op->expected($leftNum, $rightNum);
                 $expectedValues[] = $computedDiff;
-                $expectedSum += $computedDiff;
             }
 
             if ($op === BinaryFormula::Add && $computedDiff === null) {
@@ -594,7 +591,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                 $values[] = is_scalar($rawValue) ? WorkbookProblemMapper::normalizeScalarCell($rawValue) : null;
             } else {
                 $values[] = $numeric;
-                $actualSum += $numeric;
 
                 if ($computedDiff !== null) {
                     if (abs((float) $numeric - (float) $computedDiff) > 1e-9) {
@@ -602,15 +598,12 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                     }
                 } else {
                     $expectedValues[] = $numeric;
-                    $expectedSum += $numeric;
                 }
             }
         }
 
-        if (! is_finite($actualSum) || ! is_finite($expectedSum)) {
-            throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
-        }
-
+        $actualSum = $this->verificationSum($values);
+        $expectedSum = $this->verificationSum($expectedValues);
         $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $actualSum - (float) $expectedSum) <= 1e-9;
         $passed = $rowIdsPassed && $formulasPassed && $valuesPassed && $sumPassed;
 
@@ -735,8 +728,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $expectedValues = [];
         $valuesPassed = $columnsExist;
         $previousRow = 0;
-        $actualSum = 0;
-        $expectedSum = 0;
 
         foreach ($targetRowIds as $rowId) {
             $rowNum = $rowMap[$rowId] ?? null;
@@ -779,7 +770,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             if ($leftNum !== null && $rightNum !== null) {
                 $computedDiff = $op->expected($leftNum, $rightNum);
                 $expectedValues[] = $computedDiff;
-                $expectedSum += $computedDiff;
 
                 if ($destNum === null || abs((float) $destNum - (float) $computedDiff) > 1e-9) {
                     $valuesPassed = false;
@@ -790,7 +780,6 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
             if ($destNum !== null) {
                 $actualValues[] = $destNum;
-                $actualSum += $destNum;
             } else {
                 $valuesPassed = false;
                 $actualValues[] = is_scalar($destRawVal) ? WorkbookProblemMapper::normalizeScalarCell($destRawVal) : null;
@@ -801,10 +790,8 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $rowIdsPassed = false;
         }
 
-        if (! is_finite($actualSum) || ! is_finite($expectedSum)) {
-            throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
-        }
-
+        $actualSum = $this->verificationSum($actualValues);
+        $expectedSum = $this->verificationSum($expectedValues);
         $sumPassed = $valuesPassed && $expectedValues !== [] && abs((float) $actualSum - (float) $expectedSum) <= 1e-9;
 
         return [
@@ -822,6 +809,31 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             'expected_sum' => $expectedSum,
             'sum_passed' => $sumPassed,
         ];
+    }
+
+    /** @param list<string|int|float|bool|null> $values */
+    private function verificationSum(array $values): int|float
+    {
+        $nativeSum = 0;
+        $sum = 0.0;
+        $correction = 0.0;
+        foreach ($values as $value) {
+            if (! is_int($value) && ! is_float($value)) {
+                continue;
+            }
+
+            // Preserve exact integer totals while the running sum fits in an int.
+            $nativeSum += $value;
+            $next = $sum + $value;
+            // Neumaier summation keeps the rounding error of each floating-point addition.
+            $correction += abs($sum) >= abs($value)
+                ? ($sum - $next) + $value
+                : ($value - $next) + $sum;
+            $sum = $next;
+        }
+
+        return WorkbookProblemMapper::normalizeNumericValue(is_int($nativeSum) ? $nativeSum : $sum + $correction)
+            ?? throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
     }
 
     /**

@@ -445,15 +445,16 @@ test('addition distinguishes a spill operand from a literal or formula with the 
     'formula' => [['f' => '=1+2'], null, '=1+2'],
 ])->with(['runtime read' => [false], 'ready projection' => [true]]);
 
-test('both verification modes preserve a finite sum above the PHP integer limit', function (): void {
+test('both verification modes preserve finite sums with large operands', function (array $rents, array $rowIds, int|float $expectedSum): void {
     $budget = additionBudget();
-    foreach ([1, 2] as $row) {
-        $budget['native']['sheets']['budget']['cellData'][$row][2] = ['t' => 2, 'v' => 5e18];
+    foreach ($rents as $index => $rent) {
+        $row = $index + 1;
+        $budget['native']['sheets']['budget']['cellData'][$row][2] = ['t' => 2, 'v' => $rent];
         $budget['native']['sheets']['budget']['cellData'][$row][3] = ['t' => 2, 'v' => 0];
     }
     $fixture = new SheetCommandFixture($this->app, workbook: $budget);
     $fixture->authorizeHttp();
-    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector($rowIds)]);
     expect($read->ok)->toBeTrue();
     $prepare = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token));
     expect($prepare->ok)->toBeTrue();
@@ -468,10 +469,14 @@ test('both verification modes preserve a finite sum above the PHP integer limit'
             'input' => ['resource_id' => $fixture->node->id, 'receipt_id' => $commit->result->receipt_id, 'mode' => $mode],
         ], ['Authorization' => 'Bearer scenario-test-token'])->assertOk()
             ->assertJsonPath('result.outcome', 'passed')
+            ->assertJsonPath('result.checks.4.name', 'sum')
             ->assertJsonPath('result.checks.4.passed', true)
-            ->assertJsonPath('result.checks.4.actual', 1e19);
+            ->assertJsonPath('result.checks.4.actual', $expectedSum);
     }
-});
+})->with([
+    'sum above the PHP integer limit' => [[5e18, 5e18], ['jan', 'feb'], 1e19],
+    'small term between cancelling large terms' => [[5e18, 1, -5e18], ['jan', 'feb', 'mar'], 1],
+]);
 
 test('addition rejects a non-finite verification sum at prepare even when each result is finite', function (): void {
     $budget = additionBudget();
