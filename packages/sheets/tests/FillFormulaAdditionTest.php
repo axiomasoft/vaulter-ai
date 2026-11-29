@@ -474,6 +474,7 @@ test('both verification modes preserve finite sums with large operands', functio
             ->assertJsonPath('result.checks.4.actual', $expectedSum);
     }
 })->with([
+    'exact sum within the PHP integer limit' => [[5e18, 1], ['jan', 'feb'], 5000000000000000001],
     'sum above the PHP integer limit' => [[5e18, 5e18], ['jan', 'feb'], 1e19],
     'small term between cancelling large terms' => [[5e18, 1, -5e18], ['jan', 'feb', 'mar'], 1],
 ]);

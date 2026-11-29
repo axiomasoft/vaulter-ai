@@ -822,6 +822,11 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                 continue;
             }
 
+            // The positive bound is exclusive because (float) PHP_INT_MAX rounds up on 64-bit PHP.
+            if (is_float($value) && $value >= (float) PHP_INT_MIN && $value < -(float) PHP_INT_MIN && floor($value) === $value) {
+                $value = (int) $value;
+            }
+
             // Preserve exact integer totals while the running sum fits in an int.
             $nativeSum += $value;
             $next = $sum + $value;
