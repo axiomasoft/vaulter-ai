@@ -71,7 +71,7 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
             try {
                 $workbooks = $this->access->workbooks($context, $resource);
 
-                return $workbooks instanceof WorkbookRangeReader ? ['sheet_range'] : [];
+                return $workbooks->supportsRangeRead() ? ['sheet_range'] : [];
             } catch (OfficeException) {
                 return interface_exists(WorkbookRangeReader::class) ? ['sheet_range'] : [];
             }

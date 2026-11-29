@@ -224,3 +224,51 @@ test('office prepare schema lists text.insert_block arguments', function (): voi
     expect($arguments['additionalProperties'])->toBeFalse()
         ->and($arguments['properties'])->toHaveKeys(['anchor_block_id', 'position', 'block_type', 'text', 'level', 'marks', 'block_id']);
 });
+
+test('OfficeTool and OfficeToolSchema support json-string mode for read and prepare', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    Config::set('vaulter-ai.profiles.json_laravel', [
+        'executor' => 'laravel-ai',
+        'approval' => 'human',
+        'commands' => ['text.replace_exact@1'],
+        'model_tool_schema' => 'json-string',
+    ]);
+    $ctx = new \Vaulter\Ai\Core\Data\CallContext('61', 'default', $fixture->context->effectiveSubject, 'json_laravel', '1', $fixture->context->driveId, $fixture->context->actor);
+
+    $factory = new JsonSchemaTypeFactory;
+    $readFields = OfficeToolSchema::forOperation(OfficeOperation::Read, $factory, modelToolSchema: 'json-string');
+    $readJson = (new ObjectSchema($readFields))->toSchema();
+    expect(array_keys($readJson['properties']))->toBe(['input_json'])
+        ->and($readJson['required'])->toBe(['input_json']);
+
+    $catalogTool = new \Vaulter\Ai\LaravelAi\SchemaCatalogTool(OfficeOperation::Prepare, [$fixture->node->id], ['text.replace_exact@1'], 'json-string');
+    $catalogJson = (new ObjectSchema($catalogTool->schema($factory)))->toSchema();
+    expect(array_keys($catalogJson['properties']))->toBe(['input_json']);
+
+    $executor = $this->app->make(LaravelOfficeExecutor::class);
+    $agent = $executor->buildAgent($ctx);
+    $tools = [];
+    foreach ($agent->tools() as $tool) {
+        /** @var OfficeTool $tool */
+        $tools[$tool->name()] = $tool;
+    }
+
+    $read = json_decode($tools['office_read']->handle(new Request([
+        'input_json' => json_encode([
+            'resource_id' => $fixture->node->id,
+            'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+        ], JSON_THROW_ON_ERROR),
+    ])), true, 512, JSON_THROW_ON_ERROR);
+    expect($read['ok'])->toBeTrue();
+
+    $prepare = json_decode($tools['office_prepare']->handle(new Request([
+        'input_json' => json_encode([
+            'resource_id' => $fixture->node->id,
+            'command' => 'text.replace_exact@1',
+            'read_token' => $read['result']['read_token'],
+            'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+        ], JSON_THROW_ON_ERROR),
+    ])), true, 512, JSON_THROW_ON_ERROR);
+    expect($prepare['ok'])->toBeTrue()
+        ->and($prepare['result']['proposal_id'])->toBeString();
+});

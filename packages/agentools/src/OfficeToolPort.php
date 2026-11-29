@@ -116,7 +116,8 @@ final readonly class OfficeToolPort implements ToolPort
         if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
             $features[] = 'sheet.fill_formula@2';
         }
-        $canonicalSchema = (new \Vaulter\Ai\Core\Protocol\WireValidator)->operationInputSchema($operation, $features, toolAssignsCommandId: true);
+        $wireValidator = new \Vaulter\Ai\Core\Protocol\WireValidator;
+        $canonicalSchema = $wireValidator->operationInputSchema($operation, $features, toolAssignsCommandId: true);
         /** @var array<string, mixed> $allowedProps */
         $allowedProps = $canonicalSchema->properties instanceof \stdClass
             ? get_object_vars($canonicalSchema->properties)
@@ -130,6 +131,15 @@ final readonly class OfficeToolPort implements ToolPort
                     'Unexpected argument for Office tool.',
                 ));
             }
+        }
+        $argsObj = json_decode(json_encode($arguments === [] ? new \stdClass : $arguments, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        if (! $argsObj instanceof \stdClass || ! $wireValidator->isValidToolArguments($argsObj, $canonicalSchema)) {
+            return ToolExecutionResult::failure(new ToolError(
+                'vaulter.validation.invalid_input',
+                ErrorCategory::VALIDATION,
+                false,
+                'Office tool arguments failed schema validation.',
+            ));
         }
 
         // A port scoped to resources must not reach any other resource the caller can access,

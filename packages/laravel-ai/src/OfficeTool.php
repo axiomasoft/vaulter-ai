@@ -102,7 +102,7 @@ final readonly class OfficeTool implements Tool
                     $this->operation,
                     $this->profile->modelToolSchema,
                     $encoded,
-                    $this->validator,
+                    new \Vaulter\Ai\Core\Protocol\WireValidator,
                     $features,
                 );
                 $rawArgs = json_decode($decodedJson, true, 512, JSON_THROW_ON_ERROR);

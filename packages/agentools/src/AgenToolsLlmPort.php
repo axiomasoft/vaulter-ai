@@ -553,11 +553,16 @@ final readonly class AgenToolsLlmPort implements LlmPort
             if ($descriptor === null) {
                 continue;
             }
+            $op = OfficeOperation::fromToolName($toolName);
+            $parameters = $profile->modelToolSchema === 'json-string'
+                && in_array($op, [OfficeOperation::Read, OfficeOperation::Prepare], true)
+                ? $jsonStringSchema
+                : $descriptor->inputSchema;
             $toolSpecs[] = [
                 'type' => 'function',
                 'name' => $toolName,
                 'description' => $descriptor->description,
-                'parameters' => $descriptor->inputSchema,
+                'parameters' => $parameters,
             ];
         }
 
