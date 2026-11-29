@@ -86,7 +86,7 @@ cmd_prepare() {
     fix_tok="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 
     live_webhook='' live_jwt=''
-    if [[ "$profile" == "ai-collaboration" || "$profile" == "ai-collaboration-live" || "$profile" == "ai-pilot-review-live" ]]; then
+    if [[ "$profile" == "ai-collaboration" || "$profile" == "ai-agentools-collaboration" || "$profile" == "ai-collaboration-live" || "$profile" == "ai-pilot-review-live" ]]; then
         live_webhook="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
         live_jwt="k1:$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
     fi
@@ -232,7 +232,7 @@ else:
 sheets_dst = host_dir / 'sheets-runtime'
 sheets_dst.mkdir(parents=True, exist_ok=True)
 (sheets_dst / '.keep').write_text('keep\n', encoding='utf-8')
-if profile_name == 'ai-sheets':
+if 'axiomasoft/vaulter-ai-sheets' in required_packages:
     sheets_repo = repo_root.parent / 'vaulter-sheets'
     runtime_src = sheets_repo / 'packages' / 'runtime'
     shutil.copytree(runtime_src / 'dist', sheets_dst / 'dist', dirs_exist_ok=True, symlinks=False)
@@ -397,6 +397,10 @@ build_manifest = {
     'schema_version': 1,
     'run_id': run_dir.name,
     'profile': profile_name,
+    'executor': profile.get('executor', 'laravel-ai'),
+    'has_sheets': 'axiomasoft/vaulter-ai-sheets' in required_packages,
+    'has_collaboration': 'axiomasoft/vaulter-ai-collaboration' in required_packages,
+    'has_documents': 'axiomasoft/vaulter-ai-documents' in required_packages,
     'packages': [
         {'name': by_name[req]['name'], 'version': by_name[req]['version'], 'sha256': by_name[req]['sha256']}
         for req in required_packages
@@ -410,8 +414,16 @@ build_manifest = {
 (run_dir / 'build.json').write_text(json.dumps(build_manifest, indent=2) + '\n', encoding='utf-8')
 PY
 
-    local pg_image
+    local pg_image stand_executor stand_has_sheets stand_has_collab stand_has_docs stand_approval
     pg_image="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"]["postgres"])' "$run_dir/build.json")"
+    stand_executor="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["executor"])' "$run_dir/build.json")"
+    stand_has_sheets="$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["has_sheets"] else "0")' "$run_dir/build.json")"
+    stand_has_collab="$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["has_collaboration"] else "0")' "$run_dir/build.json")"
+    stand_has_docs="$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["has_documents"] else "0")' "$run_dir/build.json")"
+    stand_approval='automatic'
+    if [[ "$stand_executor" == 'agentools' && ( "$stand_has_sheets" == '1' || "$stand_has_collab" == '1' ) ]]; then
+        stand_approval='human'
+    fi
     [[ -n "$pg_image" && "$pg_image" =~ ^[A-Za-z0-9./:@_-]+$ ]] || die "Invalid resolved postgres image reference [$pg_image]"
     cat > "$run_dir/.env" <<ENV
 STAND_DIR=$STAND_DIR
@@ -423,6 +435,11 @@ LIVE_JWT_KEYS=$live_jwt
 OFFICE_REVIEW_MANIFEST_PUBLIC_KEY=$review_manifest_key
 STAND_RUN_ID=$run_id
 STAND_PROFILE=$profile
+STAND_EXECUTOR=$stand_executor
+STAND_HAS_SHEETS=$stand_has_sheets
+STAND_HAS_COLLABORATION=$stand_has_collab
+STAND_HAS_DOCUMENTS=$stand_has_docs
+STAND_APPROVAL=$stand_approval
 COMPOSE_PROJECT_NAME=vaulter_ai_${run_id//[-.]/_}
 OWNER_HTTP_PORT=$owner_port
 PG_USER=vaulter
@@ -717,7 +734,7 @@ PY
     fi
 
     local seed_json
-    seed_json="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{}' "http://127.0.0.1:${port}/_fixture/seed")"
+    seed_json="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{"approval":"automatic"}' "http://127.0.0.1:${port}/_fixture/seed")"
 
     local resource_id writer_user_id drive_id sheet_resource_id writer_token
     resource_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["resource_id"])' "$seed_json")"
@@ -775,7 +792,13 @@ assert data.get('verify_outcome') == 'passed', f'Expected verify_outcome=passed:
 assert data.get('verify_receipt_id') == data['receipt_id'], f'Verify receipt mismatch: {data}'
 PY
 
-    if [[ "$profile" == "ai-sheets" ]]; then
+    local stand_executor stand_has_sheets stand_has_collab stand_has_docs
+    stand_executor="$(grep -E '^STAND_EXECUTOR=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo laravel-ai)"
+    stand_has_sheets="$(grep -E '^STAND_HAS_SHEETS=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo 0)"
+    stand_has_collab="$(grep -E '^STAND_HAS_COLLABORATION=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo 0)"
+    stand_has_docs="$(grep -E '^STAND_HAS_DOCUMENTS=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo 1)"
+
+    if [[ "$stand_has_sheets" == "1" ]]; then
         log "Verifying sheet.fill_formula@1 over HTTP with Node runtime inside container [$run_id]..."
         python3 - "$port" "$sheet_resource_id" "$writer_token" >&2 <<'PY'
 import json
@@ -807,10 +830,10 @@ assert v['outcome'] == 'passed', v
 PY
     fi
 
-    if [[ "$profile" == "ai-collaboration" ]]; then
+    if [[ "$stand_has_collab" == "1" && "$profile" != "ai-collaboration-live" && "$profile" != "ai-pilot-review-live" ]]; then
         log "Verifying Hub A42 live-journal routing, settle, and outbox wakeup over HTTP inside container [$run_id]..."
         local journal_seed live_webhook
-        journal_seed="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{"journal":true}' "http://127.0.0.1:${port}/_fixture/seed")"
+        journal_seed="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{"journal":true,"approval":"automatic"}' "http://127.0.0.1:${port}/_fixture/seed")"
         live_webhook="$(sed -n 's/^LIVE_WEBHOOK_SECRET=//p' "$run_dir/.env")"
         LIVE_WEBHOOK_SECRET="$live_webhook" python3 - "$port" "$journal_seed" >&2 <<'PY'
 import base64, hashlib, hmac, json, os, sys, time, urllib.request, uuid
@@ -896,7 +919,7 @@ assert vr['outcome'] == 'passed', vr
 PY
     fi
 
-    if [[ "$profile" == "ai-agentools" ]]; then
+    if [[ "$stand_executor" == "agentools" ]]; then
         log "Running AgenTools real-HTTP recovery, loopback drop proxy, manual decision, and ACL checks [$run_id]..."
         OWNER_HTTP_URL="http://127.0.0.1:${port}" FIXTURE_TOKEN="$fix_tok" python3 "$STAND_DIR/tests/agentools_http_recovery.py" >&2
     fi
@@ -915,11 +938,52 @@ PY
     fi
 
     log "Running Playwright Chromium browser_chat_e2e against PG 18.7 + queue:work for [$profile]..."
+    python3 - "$PROFILES_FILE" "$run_dir/host/composer.lock" "$REPO_ROOT" "$run_dir/settle-ipc/stand-meta.json" >&2 <<'PY'
+import hashlib, json, pathlib, subprocess, sys
+
+profiles_path, lock_path, repo_root, out_path = [pathlib.Path(p) for p in sys.argv[1:5]]
+manifest_sha256 = hashlib.sha256(profiles_path.read_bytes()).hexdigest()
+lock = json.loads(lock_path.read_text(encoding='utf-8'))
+pkg_versions = {}
+for pkg in lock.get('packages', []):
+    name = pkg.get('name', '')
+    if name.startswith('axiomasoft/') or name.startswith('agentools/'):
+        pkg_versions[name] = str(pkg.get('version', 'dev'))
+
+def git_rev(path):
+    try:
+        return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
+    except Exception:
+        return '0' * 40
+
+revs = {
+    'vaulter': git_rev(repo_root.parent / 'vaulter'),
+    'vaulter-ai': git_rev(repo_root),
+}
+agentools_dir = repo_root.parent / 'agentools'
+if agentools_dir.exists():
+    revs['agentools'] = git_rev(agentools_dir)
+
+out_path.parent.mkdir(parents=True, exist_ok=True)
+out_path.write_text(json.dumps({
+    'manifest_sha256': manifest_sha256,
+    'source_revisions': revs,
+    'package_versions': pkg_versions,
+}, indent=2), encoding='utf-8')
+PY
     compose_for_run "$run_dir" build browser-test >&2
-    if ! compose_for_run "$run_dir" --profile browser run --rm browser-test >&2; then
+    local -a browser_cmd=()
+    if [[ "$stand_executor" == "agentools" && "$stand_has_sheets" == "1" && "$stand_has_docs" == "1" ]]; then
+        browser_cmd=(node /work/tests/office_mixed_e2e.mjs)
+    fi
+    if ! compose_for_run "$run_dir" --profile browser run --rm browser-test "${browser_cmd[@]}" >&2; then
         compose_for_run "$run_dir" logs --tail=80 owner-http agent-worker projection-worker >&2 || true
         compose_for_run "$run_dir" exec -T postgres psql -U vaulter -d vaulter_ai_office -c "SELECT id, queue, attempts, reserved_at FROM jobs ORDER BY id DESC LIMIT 10; SELECT run_id, state, channel FROM v_ai_runs ORDER BY updated_at DESC LIMIT 10; SELECT seq, event_type FROM v_ai_chat_events ORDER BY seq DESC LIMIT 15;" >&2 || true
         exit 1
+    fi
+    if [[ "$stand_executor" == "agentools" && "$stand_has_sheets" == "1" && "$stand_has_docs" == "1" && -n "${OFFICE_REPORTS:-}" ]]; then
+        mkdir -p "${OFFICE_REPORTS}/${run_id}"
+        cp "$run_dir/settle-ipc/mixed-office-report.json" "${OFFICE_REPORTS}/${run_id}/mixed-office-report.json"
     fi
 
     log "Running isolated python-client remote HTTP test..."
@@ -956,7 +1020,7 @@ cmd_test() {
     local entry profile mode run_id step_rc clean_rc
     local matrix_failed=0
     local -a outcomes=()
-    for entry in "ai-text:sigkill-recovery" "ai-sheets:standard" "ai-collaboration:standard" "ai-agentools:standard"; do
+    for entry in "ai-text:sigkill-recovery" "ai-sheets:standard" "ai-collaboration:standard" "ai-agentools:standard" "ai-agentools-sheets:standard" "ai-agentools-collaboration:standard"; do
         profile="${entry%%:*}"
         mode="${entry#*:}"
         log "=== Consumer stand matrix: profile=[$profile] mode=[$mode] ==="

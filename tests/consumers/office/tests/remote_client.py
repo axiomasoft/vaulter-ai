@@ -54,7 +54,7 @@ class RemoteOfficeClientTest(unittest.TestCase):
         fixture_url = os.environ['STAND_FIXTURE_URL']
         fixture_token = os.environ['FIXTURE_TOKEN']
 
-        seed = _http_post(f'{fixture_url}/seed', {}, {'X-Fixture-Token': fixture_token})
+        seed = _http_post(f'{fixture_url}/seed', {'approval': 'automatic'}, {'X-Fixture-Token': fixture_token})
         resource_id = str(seed['resource_id'])
         writer_token = str(seed['writer_token'])
         reader_token = str(seed['reader_token'])
@@ -210,6 +210,72 @@ class RemoteOfficeClientTest(unittest.TestCase):
         confirmed = data['confirmed_steps']
         self.assertIsInstance(confirmed, list)
         self.assertEqual(len(confirmed), 1)
+
+    def test_human_approval_recovers_server_assigned_key(self) -> None:
+        endpoint = os.environ['OFFICE_BASE_URL']
+        fixture_url = os.environ['STAND_FIXTURE_URL']
+        fixture_token = os.environ['FIXTURE_TOKEN']
+
+        seed = _http_post(f'{fixture_url}/seed', {'approval': 'human'}, {'X-Fixture-Token': fixture_token})
+        resource_id = str(seed['resource_id'])
+        writer_token = str(seed['writer_token'])
+        reviewer_token = str(seed['reviewer_token'])
+
+        writer_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {writer_token}'}, timeout=15.0)
+        reviewer_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {reviewer_token}'}, timeout=15.0)
+
+        read_res = writer_client.read(resource_id, {'kind': 'text_block', 'block_id': 'p42'})
+        self.assertTrue(read_res['ok'], f'Read failed: {read_res}')
+        read_token = str(read_res['result']['read_token'])
+
+        prep_res = writer_client.prepare(
+            resource_id,
+            'text.replace_exact@1',
+            read_token,
+            {'block_id': 'p42', 'expected': '15', 'replacement': '30'},
+        )
+        self.assertTrue(prep_res['ok'], f'Prepare failed: {prep_res}')
+        proposal_id = str(prep_res['result']['proposal_id'])
+        digest = str(prep_res['result']['digest'])
+
+        client_key = f'py-human-client-{proposal_id[:8]}'
+        pre_commit = writer_client.commit(resource_id, proposal_id, digest, command_id=client_key)
+        self.assertFalse(pre_commit['ok'], f'Expected approval_required before decision: {pre_commit}')
+        self.assertEqual(pre_commit['error']['code'], 'approval_required')
+
+        decision = reviewer_client.decide_proposal(proposal_id, digest, approved=True)
+        decision_data = decision.get('data', decision)
+        self.assertIsInstance(decision_data, dict)
+        assert isinstance(decision_data, dict)
+        proposal_obj = decision_data.get('proposal', decision_data)
+        self.assertIsInstance(proposal_obj, dict)
+        assert isinstance(proposal_obj, dict)
+        self.assertEqual(proposal_obj.get('approval', {}).get('decision'), 'approved', decision)
+
+        server_command_id = ''
+        receipt_id = ''
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            prop = writer_client.get_proposal(proposal_id)
+            pdata = prop.get('data', prop)
+            if isinstance(pdata, dict):
+                execution = pdata.get('execution', {})
+                cmd_id = execution.get('command_id') if isinstance(execution, dict) else pdata.get('command_id')
+                if isinstance(cmd_id, str) and cmd_id != '':
+                    server_command_id = cmd_id
+                    resumed = writer_client.resume(resource_id, server_command_id)
+                    if resumed.get('ok') is True and resumed['result'].get('state') == 'committed':
+                        receipt_id = str(resumed['result']['receipt_id'])
+                        break
+            time.sleep(0.25)
+
+        self.assertTrue(server_command_id, 'Expected server-assigned command_id after human approval')
+        self.assertNotEqual(server_command_id, client_key, 'Server must assign its own command_id when none is passed to decision')
+        self.assertTrue(receipt_id, 'Expected committed receipt_id when resuming with server-assigned command_id')
+
+        verify = writer_client.verify(resource_id, receipt_id, 'at_commit')
+        self.assertTrue(verify['ok'], f'Verify failed: {verify}')
+        self.assertEqual(verify['result']['outcome'], 'passed')
 
 
 if __name__ == '__main__':

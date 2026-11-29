@@ -30,23 +30,24 @@ Route::get('/_fixture/readyz', static function (OfficeRegistry $registry): JsonR
     }
 
     $profile = config('stand.profile');
+    $hasSheets = (bool) config('stand.has_sheets', $profile === 'ai-sheets');
+    $hasCollaboration = (bool) config('stand.has_collaboration', in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true));
+    $expectedExecutor = (string) config('stand.executor', $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai');
+    $forbiddenExecutor = $expectedExecutor === 'agentools' ? 'laravel-ai' : 'agentools';
     if (in_array($profile, ['ai-text-review', 'ai-pilot-review-live'], true)
         && (! Schema::hasTable('v_review_proposal_mirrors') || ! Schema::hasTable('v_ai_review_projections'))) {
         return response()->json(['status' => 'migrations_pending'], 503);
     }
-    if ($profile === 'ai-sheets' && ! Schema::hasTable('v_sheets_commands')) {
+    if ($hasSheets && ! Schema::hasTable('v_sheets_commands')) {
         return response()->json(['status' => 'not_ready'], 503);
     }
-    if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true) && ! Schema::hasTable('v_collaboration_commands')) {
+    if ($hasCollaboration && ! Schema::hasTable('v_collaboration_commands')) {
         return response()->json(['status' => 'not_ready'], 503);
     }
 
     if ($profile === 'ai-pilot-review-live') {
         app(PilotReviewRelease::class);
     }
-
-    $expectedExecutor = $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai';
-    $forbiddenExecutor = $profile === 'ai-agentools' ? 'laravel-ai' : 'agentools';
     if ($registry->executor($expectedExecutor) === null || $registry->executor($forbiddenExecutor) !== null) {
         return response()->json(['status' => 'not_ready'], 503);
     }

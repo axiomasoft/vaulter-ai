@@ -117,7 +117,7 @@ function bootChannelChatHost(string $sqliteFile, string $runtimeTmpDir, string $
         'axiomasoft/vaulter-ai-documents' => ['providers' => [DocumentsAiServiceProvider::class]],
         'nesbot/carbon' => ['providers' => [ServiceProvider::class]],
     ];
-    if ($profile === 'ai-agentools') {
+    if (str_starts_with($profile, 'ai-agentools')) {
         $manifest['axiomasoft/vaulter-ai-agentools'] = ['providers' => [AgenToolsServiceProvider::class]];
     } else {
         $manifest['axiomasoft/vaulter-ai-laravel-ai'] = ['providers' => [LaravelAiServiceProvider::class]];
@@ -405,7 +405,7 @@ test('external channel links partial/final/duplicate/approval cleanly to a persi
 })->with(static function (): array {
     if (getenv('STAND_PG_ASYNC') === '1' || getenv('DB_CONNECTION') === 'pgsql') {
         $profile = getenv('STAND_PROFILE') ?: 'ai-text';
-        $channel = $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai';
+        $channel = (getenv('STAND_EXECUTOR') === 'agentools' || str_starts_with($profile, 'ai-agentools')) ? 'agentools' : 'laravel-ai';
 
         return ["{$profile} profile" => [$profile, $channel]];
     }

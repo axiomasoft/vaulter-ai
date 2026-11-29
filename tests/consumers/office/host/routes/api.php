@@ -60,7 +60,7 @@ if (! function_exists('standOfficeError')) {
 if (! function_exists('standSelectedChannel')) {
     function standSelectedChannel(): string
     {
-        return (string) config('stand.profile') === 'ai-agentools' ? 'agentools' : 'laravel-ai';
+        return (string) config('stand.executor', 'laravel-ai') === 'agentools' ? 'agentools' : 'laravel-ai';
     }
 }
 
@@ -152,20 +152,26 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
     $approval = in_array($requestedApproval, ['human', 'automatic'], true)
         ? $requestedApproval
         : (string) config('stand.approval', 'automatic');
-    $tokenProfile = $standProfile === 'ai-sheets'
+    $hasSheets = (bool) config('stand.has_sheets', $standProfile === 'ai-sheets');
+    $hasCollaboration = (bool) config('stand.has_collaboration', false);
+    $tokenProfile = $hasSheets
         ? ($approval === 'human' ? 'sheets_human' : 'sheets')
         : ($approval === 'human' ? 'documents_human' : 'documents');
 
     $sheetNode = null;
-    if ($standProfile === 'ai-sheets') {
-        $workbookProfile = json_decode(json_encode(WorkbookCodec::profile(), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
-        $sheetNode = Documents::in($drive->actingAs($writer))->create('Бюджет', 'vaulter/spreadsheet', [
-            'format_version' => 2,
-            'profile' => $workbookProfile,
-            'native' => [
-                'id' => 'stand-budget-native',
-                'name' => 'Бюджет',
-                'appVersion' => '1.5.2',
+    if ($hasSheets) {
+        if ($request->input('sheet_fixture') === 'budget_v2') {
+            $budgetPayload = json_decode((string) file_get_contents(resource_path('budget-v2.json')), true, 512, JSON_THROW_ON_ERROR);
+            $sheetNode = Documents::in($drive->actingAs($writer))->create('Домашний бюджет', 'vaulter/spreadsheet', $budgetPayload);
+        } else {
+            $workbookProfile = json_decode(json_encode(WorkbookCodec::profile(), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+            $sheetNode = Documents::in($drive->actingAs($writer))->create('Бюджет', 'vaulter/spreadsheet', [
+                'format_version' => 2,
+                'profile' => $workbookProfile,
+                'native' => [
+                    'id' => 'stand-budget-native',
+                    'name' => 'Бюджет',
+                    'appVersion' => '1.5.2',
                 'locale' => 'ruRU',
                 'styles' => [],
                 'resources' => [['name' => 'SHEET_DEFINED_NAME_PLUGIN', 'data' => '']],
@@ -201,9 +207,10 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
                 ],
             ]],
         ]);
+        }
     }
 
-    if ($standProfile === 'ai-collaboration' && $request->boolean('journal')) {
+    if ($hasCollaboration && $request->boolean('journal')) {
         Documents::in($drive->actingAs($writer))->collaborationSession($node);
     }
 
@@ -301,6 +308,41 @@ Route::post('/_fixture/revoke', static function (Request $request): JsonResponse
     return response()->json(['ok' => true, 'revoked' => $revokedCount]);
 });
 
+Route::post('/_fixture/chat-sessions/{sessionId}/prune-events', static function (Request $request, string $sessionId): JsonResponse {
+    if (($deny = assertStandFixtureToken($request)) !== null) {
+        return $deny;
+    }
+
+    $session = DB::table('v_ai_chat_sessions')->where('session_id', $sessionId)->first(['last_seq']);
+    if ($session === null) {
+        return response()->json(['error' => 'not_found'], 404);
+    }
+
+    $lastSeq = (int) $session->last_seq;
+    $beforeSeq = (int) $request->input('before_seq', $lastSeq);
+    $deleted = DB::table('v_ai_chat_events')
+        ->where('session_id', $sessionId)
+        ->where('seq', '<=', $beforeSeq)
+        ->delete();
+    if ($request->boolean('advance_last_seq', true)) {
+        DB::table('v_ai_chat_sessions')
+            ->where('session_id', $sessionId)
+            ->update(['last_seq' => $lastSeq + 1]);
+        $lastSeq++;
+    }
+    if (interface_exists(\Vaulter\Ai\Core\Workspace\ChatEventWakeup::class) && app()->bound(\Vaulter\Ai\Core\Workspace\ChatEventWakeup::class)) {
+        app(\Vaulter\Ai\Core\Workspace\ChatEventWakeup::class)->notify($sessionId);
+    }
+
+    return response()->json([
+        'ok' => true,
+        'session_id' => $sessionId,
+        'last_seq' => $lastSeq,
+        'pruned_up_to' => $beforeSeq,
+        'deleted' => $deleted,
+    ]);
+});
+
 Route::post('/_fixture/runs', static function (Request $request, OfficeRegistry $registry, Runs $runs): JsonResponse {
     if (($deny = assertStandFixtureToken($request)) !== null) {
         return $deny;
@@ -325,11 +367,11 @@ Route::post('/_fixture/runs', static function (Request $request, OfficeRegistry 
         ->value('profile');
     $runProfile = is_string($tokenProfile) && $tokenProfile !== ''
         ? $tokenProfile
-        : ($standProfile === 'ai-sheets' ? 'sheets' : 'documents');
+        : ((bool) config('stand.has_sheets', $standProfile === 'ai-sheets') ? 'sheets' : 'documents');
     $context = new CallContext('61', 'default', 'user/'.$actor->getKey(), $runProfile, 'stand-rev-1', $driveId, $actor);
     $sourceEventId = 'stand-evt-'.(string) Str::uuid7();
 
-    if ($standProfile === 'ai-agentools') {
+    if ((string) config('stand.executor', $standProfile === 'ai-agentools' ? 'agentools' : 'laravel-ai') === 'agentools') {
         $executor = $registry->executor('agentools');
         if ($executor === null) {
             return response()->json(['error' => 'agentools_unavailable'], 500);
@@ -630,7 +672,7 @@ if (! function_exists('assertAgentoolsFixtureAccess')) {
             return $deny;
         }
 
-        if ((string) config('stand.profile') !== 'ai-agentools'
+        if ((string) config('stand.executor', (string) config('stand.profile') === 'ai-agentools' ? 'agentools' : 'laravel-ai') !== 'agentools'
             || ! class_exists(\Vaulter\Ai\AgenTools\OfficeToolPort::class)) {
             return response()->json(['error' => 'not_found'], 404);
         }

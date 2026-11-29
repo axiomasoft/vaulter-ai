@@ -48,16 +48,17 @@ final class StandServiceProvider extends ServiceProvider
             config()->set('vaulter.tenancy.resolver', StandReviewTenant::class);
             $this->app->bind(ProposalVisibilityPolicy::class, StandProposalVisibility::class);
         }
+        $hasCollaboration = (bool) config('stand.has_collaboration', in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true));
         if (in_array($profile, ['ai-collaboration-live', 'ai-pilot-review-live'], true)) {
             config()->set('vaulter.routes.middleware.authenticated', ['api', ResolveStandDocumentActor::class]);
         }
-        if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true)) {
+        if ($hasCollaboration) {
             config()->set('auth.providers.users.model', StandActor::class);
             config()->set('vaulter.modules.collaboration', true);
             config()->set('vaulter-collaboration.strict_profile', true);
             $jwtKeys = config('stand.collaboration_jwt_keys');
             $webhookSecret = config('stand.collaboration_webhook_secret');
-            if ($profile === 'ai-collaboration') {
+            if (! in_array($profile, ['ai-collaboration-live', 'ai-pilot-review-live'], true)) {
                 $jwtKeys = $jwtKeys ?: ['k1' => 'stand-collab-jwt-secret-key-at-least-32-bytes'];
                 $webhookSecret = $webhookSecret ?: 'stand-collab-webhook-secret-different';
             } else {
@@ -270,12 +271,21 @@ final class StandServiceProvider extends ServiceProvider
         if (! in_array($approval, ['automatic', 'human'], true)) {
             $approval = 'automatic';
         }
-        $executor = $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai';
+        $executor = (string) config('stand.executor', $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai');
+        $hasSheets = (bool) config('stand.has_sheets', $profile === 'ai-sheets');
+        if ($hasSheets && $executor === 'agentools') {
+            config()->set('vaulter-ai-sheets.range_read.enabled', true);
+            config()->set('vaulter-ai-sheets.range_read.max_cells', 100);
+        }
+        $sheetCommands = $hasSheets && $executor === 'agentools'
+            ? ['sheet.fill_formula@1', 'sheet.fill_formula@2', 'text.replace_exact@1']
+            : ['sheet.fill_formula@1', 'text.replace_exact@1'];
+        $additionalSelectors = $hasSheets && $executor === 'agentools' ? ['sheet_range'] : [];
         config()->set('vaulter-ai.profiles.documents', [
             'executor' => $executor,
             'provider_connection' => 'office_model',
             'commands' => ['text.replace_exact@1'],
-            'approval' => $approval,
+            'approval' => 'automatic',
             'revision' => 'stand-rev-1',
         ]);
         config()->set('vaulter-ai.profiles.documents_human', [
@@ -288,14 +298,16 @@ final class StandServiceProvider extends ServiceProvider
         config()->set('vaulter-ai.profiles.sheets', [
             'executor' => $executor,
             'provider_connection' => 'office_model',
-            'commands' => ['sheet.fill_formula@1', 'text.replace_exact@1'],
-            'approval' => $approval,
+            'commands' => $sheetCommands,
+            'additional_read_selectors' => $additionalSelectors,
+            'approval' => 'automatic',
             'revision' => 'stand-rev-1',
         ]);
         config()->set('vaulter-ai.profiles.sheets_human', [
             'executor' => $executor,
             'provider_connection' => 'office_model',
-            'commands' => ['sheet.fill_formula@1', 'text.replace_exact@1'],
+            'commands' => $sheetCommands,
+            'additional_read_selectors' => $additionalSelectors,
             'approval' => 'human',
             'revision' => 'stand-rev-1',
         ]);
@@ -306,14 +318,17 @@ final class StandServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(base_path('database/migrations'));
 
         Artisan::command('stand:verify-schema', function (): int {
-            $profile = config('stand.profile');
+            $profile = (string) config('stand.profile');
+            $executor = (string) config('stand.executor', $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai');
+            $hasSheets = (bool) config('stand.has_sheets', $profile === 'ai-sheets');
+            $hasCollaboration = (bool) config('stand.has_collaboration', in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true));
             $requiredTables = ['v_ai_runs', 'v_ai_run_steps', 'v_ai_proposals', 'v_ai_owner_routes', 'v_ai_text_commands', 'v_outbox', 'jobs', 'cache', 'cache_locks'];
             if (in_array($profile, ['ai-text-review', 'ai-pilot-review-live'], true)) {
                 array_push($requiredTables, 'v_ai_review_projections', 'v_review_proposal_mirrors', 'v_document_suggestions');
             }
-            if ($profile === 'ai-sheets') {
+            if ($hasSheets) {
                 $requiredTables[] = 'v_sheets_commands';
-            } elseif (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true)) {
+            } elseif ($hasCollaboration) {
                 $requiredTables[] = 'v_collaboration_commands';
                 $requiredTables[] = 'v_collaboration_heads';
             }
@@ -326,26 +341,26 @@ final class StandServiceProvider extends ServiceProvider
             }
 
             $registry = app(OfficeRegistry::class);
-            if (in_array($profile, ['ai-text', 'ai-text-review', 'ai-sheets', 'ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true)) {
+            if ($executor === 'laravel-ai') {
                 if ($registry->executor('laravel-ai') === null || $registry->executor('agentools') !== null) {
                     $this->error("Invalid executor composition for {$profile}.");
 
                     return 1;
                 }
-            } elseif ($profile === 'ai-agentools') {
+            } elseif ($executor === 'agentools') {
                 if ($registry->executor('agentools') === null || $registry->executor('laravel-ai') !== null) {
-                    $this->error('Invalid executor composition for ai-agentools.');
+                    $this->error("Invalid executor composition for {$profile}.");
 
                     return 1;
                 }
             }
-            if ($profile === 'ai-sheets' && $registry->command('sheet.fill_formula@1') === null) {
-                $this->error('Missing sheet.fill_formula@1 command registration for ai-sheets.');
+            if ($hasSheets && $registry->command('sheet.fill_formula@1') === null) {
+                $this->error("Missing sheet.fill_formula@1 command registration for {$profile}.");
 
                 return 1;
             }
-            if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true) && $registry->ownerFor('text.replace_exact@1', 'journal') === null) {
-                $this->error('Missing live-journal command owner for ai-collaboration.');
+            if ($hasCollaboration && $registry->ownerFor('text.replace_exact@1', 'journal') === null) {
+                $this->error("Missing live-journal command owner for {$profile}.");
 
                 return 1;
             }
@@ -404,15 +419,17 @@ final class StandServiceProvider extends ServiceProvider
                 }
 
                 $resourceId = $preferredResourceId ?? '';
-                if ($resourceId === '') {
-                    $msgRow = DB::table('v_ai_chat_messages')
-                        ->where('run_id', $runId)
-                        ->where('role', 'user')
-                        ->first();
-                    $scope = is_object($msgRow) ? json_decode((string) $msgRow->resource_scope_json, true) : null;
-                    if (is_array($scope) && is_string($scope[0] ?? null)) {
-                        $resourceId = $scope[0];
-                    }
+                $scopeResources = [];
+                $msgRow = DB::table('v_ai_chat_messages')
+                    ->where('run_id', $runId)
+                    ->where('role', 'user')
+                    ->first();
+                $rawScope = is_object($msgRow) ? json_decode((string) $msgRow->resource_scope_json, true) : null;
+                if (is_array($rawScope)) {
+                    $scopeResources = array_values(array_filter($rawScope, static fn ($v): bool => is_string($v) && $v !== ''));
+                }
+                if ($resourceId === '' && $scopeResources !== []) {
+                    $resourceId = $scopeResources[0];
                 }
                 if ($resourceId === '') {
                     return ['type' => 'text', 'text' => 'No document in chat scope.'];
@@ -449,6 +466,135 @@ final class StandServiceProvider extends ServiceProvider
                     return $match;
                 };
 
+                if (count($scopeResources) >= 2) {
+                    $textRes = $scopeResources[0];
+                    $sheetRes = $scopeResources[1];
+                    $stepFor = static function (OfficeOperation $op, string $resId) use ($steps): ?array {
+                        $match = null;
+                        foreach ($steps as $s) {
+                            if ($s->operation === $op && $s->resourceId === $resId) {
+                                $match = $s->compactResult;
+                            }
+                        }
+
+                        return $match;
+                    };
+
+                    $textRead = $stepFor(OfficeOperation::Read, $textRes);
+                    if ($textRead === null) {
+                        return [
+                            'type' => 'tool',
+                            'id' => 'chat_tc_read_text',
+                            'tool' => 'office_read',
+                            'input' => [
+                                'resource_id' => $textRes,
+                                'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+                            ],
+                        ];
+                    }
+                    $textPrep = $stepFor(OfficeOperation::Prepare, $textRes);
+                    if ($textPrep === null) {
+                        return [
+                            'type' => 'tool',
+                            'id' => 'chat_tc_prepare_text',
+                            'tool' => 'office_prepare',
+                            'input' => [
+                                'resource_id' => $textRes,
+                                'command' => 'text.replace_exact@1',
+                                'read_token' => (string) ($textRead['result']['read_token'] ?? ''),
+                                'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+                            ],
+                        ];
+                    }
+                    $sheetRead = $stepFor(OfficeOperation::Read, $sheetRes);
+                    if ($sheetRead === null) {
+                        return [
+                            'type' => 'tool',
+                            'id' => 'chat_tc_read_sheet',
+                            'tool' => 'office_read',
+                            'input' => [
+                                'resource_id' => $sheetRes,
+                                'selector' => ['kind' => 'sheet_table', 'sheet_id' => 'budget', 'table_id' => 'monthly', 'columns' => ['rent', 'utilities', 'expenses'], 'row_ids' => ['jan', 'feb']],
+                            ],
+                        ];
+                    }
+                    $sheetPrep = $stepFor(OfficeOperation::Prepare, $sheetRes);
+                    if ($sheetPrep === null) {
+                        return [
+                            'type' => 'tool',
+                            'id' => 'chat_tc_prepare_sheet',
+                            'tool' => 'office_prepare',
+                            'input' => [
+                                'resource_id' => $sheetRes,
+                                'command' => 'sheet.fill_formula@2',
+                                'read_token' => (string) ($sheetRead['result']['read_token'] ?? ''),
+                                'arguments' => [
+                                    'sheet_id' => 'budget',
+                                    'table_id' => 'monthly',
+                                    'scope' => 'fixed_members',
+                                    'destination_column_id' => 'expenses',
+                                    'expression' => ['op' => 'add', 'left_column_id' => 'rent', 'right_column_id' => 'utilities'],
+                                ],
+                            ],
+                        ];
+                    }
+
+                    $textPropId = (string) ($textPrep['result']['proposal_id'] ?? '');
+                    $textDigest = (string) ($textPrep['result']['digest'] ?? '');
+                    $sheetPropId = (string) ($sheetPrep['result']['proposal_id'] ?? '');
+                    $sheetDigest = (string) ($sheetPrep['result']['digest'] ?? '');
+
+                    $isProposalCommitted = static function (string $propId) use ($context, $runId, $runs, $routes): bool {
+                        if ($routes->forProposal($context, $propId)?->receiptId !== null) {
+                            return true;
+                        }
+                        $step = $runs->findCommitStepByProposal($context, $runId, $propId);
+                        if ($step === null) {
+                            return false;
+                        }
+                        $call = DB::table('v_ai_tool_calls')
+                            ->where('run_id', $runId)
+                            ->where('step_id', $step->stepId)
+                            ->first();
+
+                        return $call !== null && in_array((string) $call->state, ['verified', 'committed', 'rejected'], true);
+                    };
+
+                    if (! $isProposalCommitted($textPropId)) {
+                        return [
+                            'type' => 'tool',
+                            'id' => 'chat_tc_commit_text',
+                            'tool' => 'office_commit',
+                            'input' => [
+                                'resource_id' => $textRes,
+                                'proposal_id' => $textPropId,
+                                'digest' => $textDigest,
+                            ],
+                        ];
+                    }
+
+                    if (! $isProposalCommitted($sheetPropId)) {
+                        return [
+                            'type' => 'tool',
+                            'id' => 'chat_tc_commit_sheet',
+                            'tool' => 'office_commit',
+                            'input' => [
+                                'resource_id' => $sheetRes,
+                                'proposal_id' => $sheetPropId,
+                                'digest' => $sheetDigest,
+                            ],
+                        ];
+                    }
+
+                    $r1 = (string) ($routes->forProposal($context, $textPropId)?->receiptId ?? '');
+                    $r2 = (string) ($routes->forProposal($context, $sheetPropId)?->receiptId ?? '');
+
+                    return [
+                        'type' => 'text',
+                        'text' => "Изменения подтверждены и проверены. Квитанция: {$r1}; Квитанция: {$r2}.",
+                    ];
+                }
+
                 if (! in_array(OfficeOperation::Read->value, $ops, true)) {
                     return [
                         'type' => 'tool',
@@ -471,7 +617,7 @@ final class StandServiceProvider extends ServiceProvider
                         'input' => $isSheet
                             ? [
                                 'resource_id' => $resourceId,
-                                'command' => 'sheet.fill_formula@1',
+                                'command' => 'sheet.fill_formula@2',
                                 'read_token' => (string) ($latest(OfficeOperation::Read)['result']['read_token'] ?? ''),
                                 'arguments' => [
                                     'sheet_id' => 'expenses',
@@ -579,7 +725,7 @@ final class StandServiceProvider extends ServiceProvider
                         return new ToolCall('stand_tc_prepare', 'office_prepare', $isSheet
                             ? [
                                 'resource_id' => (string) $runCtx->resource_id,
-                                'command' => 'sheet.fill_formula@1',
+                                'command' => 'sheet.fill_formula@2',
                                 'read_token' => (string) ($latest(OfficeOperation::Read)['result']['read_token'] ?? ''),
                                 'arguments' => [
                                     'sheet_id' => 'expenses',

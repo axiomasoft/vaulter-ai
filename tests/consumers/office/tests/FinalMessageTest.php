@@ -233,7 +233,7 @@ test('channel emulator keeps a partial unpublished, dedupes the final message, a
         $eventHijack = 'event-4-'.$suffix;
         $eventReaderFinal = 'event-9-'.$suffix;
 
-        $expectedChannel = getenv('STAND_PROFILE') === 'ai-agentools' ? 'agentools' : 'laravel-ai';
+        $expectedChannel = (getenv('STAND_EXECUTOR') === 'agentools' || str_starts_with((string) getenv('STAND_PROFILE'), 'ai-agentools')) ? 'agentools' : 'laravel-ai';
 
         $partial = postChannelEvent($app, $writerToken, [
             'session_id' => $channelSession,
