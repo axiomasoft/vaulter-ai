@@ -479,6 +479,14 @@ final class StandServiceProvider extends ServiceProvider
 
                         return $match;
                     };
+                    $hasFailedCommit = static function (string $propId) use ($context, $runId, $runs, $routes): bool {
+                        if ($propId === '' || $routes->forProposal($context, $propId)?->receiptId !== null) {
+                            return false;
+                        }
+                        $step = $runs->findCommitStepByProposal($context, $runId, $propId);
+
+                        return $step !== null && $step->state === 'failed';
+                    };
 
                     $textRead = $stepFor(OfficeOperation::Read, $textRes);
                     if ($textRead === null) {
@@ -507,7 +515,10 @@ final class StandServiceProvider extends ServiceProvider
                         ];
                     }
                     $sheetRead = $stepFor(OfficeOperation::Read, $sheetRes);
-                    if ($sheetRead === null) {
+                    $sheetPrep = $stepFor(OfficeOperation::Prepare, $sheetRes);
+                    $staleSheetPropId = (string) ($sheetPrep['result']['proposal_id'] ?? '');
+                    $needsSheetReread = $sheetPrep !== null && $hasFailedCommit($staleSheetPropId);
+                    if ($sheetRead === null || ($needsSheetReread && $steps[array_key_last($steps)]->operation !== OfficeOperation::Read)) {
                         return [
                             'type' => 'tool',
                             'id' => 'chat_tc_read_sheet',
@@ -518,8 +529,7 @@ final class StandServiceProvider extends ServiceProvider
                             ],
                         ];
                     }
-                    $sheetPrep = $stepFor(OfficeOperation::Prepare, $sheetRes);
-                    if ($sheetPrep === null) {
+                    if ($sheetPrep === null || $needsSheetReread) {
                         return [
                             'type' => 'tool',
                             'id' => 'chat_tc_prepare_sheet',

@@ -220,9 +220,14 @@ class RemoteOfficeClientTest(unittest.TestCase):
         resource_id = str(seed['resource_id'])
         writer_token = str(seed['writer_token'])
         reviewer_token = str(seed['reviewer_token'])
+        reader_token = str(seed['reader_token'])
+
+        foreign_token = str(seed['foreign_token'])
 
         writer_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {writer_token}'}, timeout=15.0)
         reviewer_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {reviewer_token}'}, timeout=15.0)
+        reader_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {reader_token}'}, timeout=15.0)
+        foreign_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {foreign_token}'}, timeout=15.0)
 
         read_res = writer_client.read(resource_id, {'kind': 'text_block', 'block_id': 'p42'})
         self.assertTrue(read_res['ok'], f'Read failed: {read_res}')
@@ -242,6 +247,18 @@ class RemoteOfficeClientTest(unittest.TestCase):
         pre_commit = writer_client.commit(resource_id, proposal_id, digest, command_id=client_key)
         self.assertFalse(pre_commit['ok'], f'Expected approval_required before decision: {pre_commit}')
         self.assertEqual(pre_commit['error']['code'], 'approval_required')
+        self.assertEqual(pre_commit['error']['next_action'], 'await_approval')
+
+        rev_prop = reviewer_client.get_proposal(proposal_id)
+        rev_pdata = rev_prop.get('data', rev_prop)
+        self.assertIsInstance(rev_pdata, dict)
+        assert isinstance(rev_pdata, dict)
+        self.assertTrue(rev_pdata.get('approval', {}).get('can_approve'), rev_prop)
+
+        foreign_get = foreign_client.get_proposal(proposal_id)
+        self.assertEqual(foreign_get.get('error', {}).get('code'), 'resource_unavailable', foreign_get)
+        reader_decide = reader_client.decide_proposal(proposal_id, digest, approved=True)
+        self.assertEqual(reader_decide.get('error', {}).get('code'), 'resource_unavailable', reader_decide)
 
         decision = reviewer_client.decide_proposal(proposal_id, digest, approved=True)
         decision_data = decision.get('data', decision)
@@ -276,6 +293,16 @@ class RemoteOfficeClientTest(unittest.TestCase):
         verify = writer_client.verify(resource_id, receipt_id, 'at_commit')
         self.assertTrue(verify['ok'], f'Verify failed: {verify}')
         self.assertEqual(verify['result']['outcome'], 'passed')
+
+        # Re-sending the same (P, D) with a different command_id after completion must fail closed with idempotency_conflict/stop.
+        conflict = writer_client.commit(resource_id, proposal_id, digest, command_id=f'py-human-other-{proposal_id[:8]}')
+        self.assertFalse(conflict['ok'], f'Expected idempotency_conflict on different command_id: {conflict}')
+        self.assertEqual(conflict['error']['code'], 'idempotency_conflict')
+        self.assertEqual(conflict['error']['next_action'], 'stop')
+
+        still_ok = writer_client.resume(resource_id, server_command_id)
+        self.assertTrue(still_ok['ok'])
+        self.assertEqual(still_ok['result']['receipt_id'], receipt_id)
 
 
 if __name__ == '__main__':

@@ -47,15 +47,19 @@ async function officeOp(baseUrl, token, operation, input) {
   return res.data.result
 }
 
-async function waitForWorkspaceApprovalSettled(pageB, workspaceUrl, timeoutMs = 30000) {
+async function waitForWorkspaceApprovalSettled(pageB, workspaceUrl, proposalId = null, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const bodyText = await pageB.locator('body').innerText()
-    if (bodyText.includes('Принято человеком') && bodyText.includes('Сохранено владельцем')) {
-      const articleText = await pageB.locator('article[data-proposal-id]').first().innerText()
-      const receiptMatch = articleText.match(/Квитанция:\s*([0-9a-f-]{36})/i)
-      if (receiptMatch && receiptMatch[1]) {
-        return receiptMatch[1]
+    const target = proposalId
+      ? pageB.locator(`article[data-proposal-id="${proposalId}"]`).first()
+      : pageB.locator('article[data-proposal-id]').first()
+    if ((await target.count()) > 0) {
+      const articleText = await target.innerText()
+      if (articleText.includes('Принято человеком') && articleText.includes('Сохранено владельцем')) {
+        const receiptMatch = articleText.match(/Квитанция:\s*([0-9a-f-]{36})/i)
+        if (receiptMatch && receiptMatch[1]) {
+          return receiptMatch[1]
+        }
       }
     }
     await new Promise((r) => setTimeout(r, 400))
@@ -233,19 +237,88 @@ async function main() {
     const runIdAfterReset = await pageA2.locator('[data-testid="office-chat-panel"]').getAttribute('data-run-id')
     assert.equal(runIdAfterReset, runId, 'run_id must stay identical after SSE reset')
 
-    // 3. Reviewer approves sheet proposal P2 -> run reconciles and completes.
+    // 3. External edit E2=17 (keeping C2=400, D2=50) -> stale P2 fails with precondition_failed & 0 AI writes -> reread & resume -> P2_new approved -> R2.
+    const editRes = await apiJson(
+      baseUrl,
+      'POST',
+      '/_fixture/sheet-edit',
+      { 'X-Fixture-Token': fixtureToken },
+      { resource_id: sheetId, owner_id: seed.owner_id, sheet_id: 'budget', row_index: '1', col_index: '4', value: 17 },
+    )
+    assert.equal(editRes.status, 200, `sheet-edit failed: ${editRes.raw}`)
+
     const sheetWorkspaceUrl = `${baseUrl}/office/workspace?resource_id=${encodeURIComponent(sheetId)}`
     await pageB.goto(sheetWorkspaceUrl, { waitUntil: 'domcontentloaded' })
     await pageB.locator('[data-action="approve"]').first().waitFor({ state: 'visible' })
+    const staleProposalId = await pageB.locator('article[data-proposal-id]').first().getAttribute('data-proposal-id')
     await Promise.all([
       pageB.waitForNavigation({ waitUntil: 'domcontentloaded' }),
       pageB.locator('[data-action="approve"]').first().click(),
     ])
-    const sheetReceiptId = await waitForWorkspaceApprovalSettled(pageB, sheetWorkspaceUrl)
+
+    // Wait for stale P2 to hit precondition_failed with 0 owner writes on sheetId.
+    const conflictDeadline = Date.now() + 20000
+    let conflictObserved = false
+    while (Date.now() < conflictDeadline) {
+      const obsSheet = await apiJson(
+        baseUrl,
+        'GET',
+        `/_fixture/agentools/observe?resource_id=${encodeURIComponent(sheetId)}&owner_id=${seed.owner_id}&run_id=${encodeURIComponent(runId)}`,
+        { 'X-Fixture-Token': fixtureToken },
+      )
+      const propRes = await apiJson(baseUrl, 'GET', `/office/proposals/${encodeURIComponent(staleProposalId)}`, {
+        Authorization: `Bearer ${seed.reviewer_token}`,
+      })
+      const ownerStatus = propRes.data?.data?.execution?.owner_status
+      if (obsSheet.status === 200 && obsSheet.data.owner_write_count === 0 && (ownerStatus === 'rejected' || ownerStatus === 'failed' || propRes.data?.data?.compatibility?.state === 'stale')) {
+        conflictObserved = true
+        break
+      }
+      await new Promise((res) => setTimeout(res, 300))
+    }
+    assert.ok(conflictObserved, 'Expected stale sheet proposal P2 to fail with 0 owner writes after external edit E2=17')
+
+    // Wait for new sheet proposal P2_new (automatically prepared by reread/reconcile on the same run) and approve it.
+    let newProposalId = null
+    const newPropDeadline = Date.now() + 25000
+    while (Date.now() < newPropDeadline) {
+      await pageB.goto(sheetWorkspaceUrl, { waitUntil: 'domcontentloaded' })
+      const approveBtn = pageB.locator('[data-action="approve"]').first()
+      if ((await approveBtn.count()) > 0) {
+        const card = pageB.locator('article[data-proposal-id]').filter({ has: pageB.locator('[data-action="approve"]') }).first()
+        const pid = await card.getAttribute('data-proposal-id')
+        if (pid && pid !== staleProposalId) {
+          newProposalId = pid
+          break
+        }
+      }
+      await new Promise((res) => setTimeout(res, 400))
+    }
+    assert.ok(newProposalId, 'Expected new sheet proposal P2_new after conflict reread')
+    const newCard = pageB.locator(`article[data-proposal-id="${newProposalId}"]`).first()
+    await newCard.locator('[data-action="approve"]').waitFor({ state: 'visible' })
+    await Promise.all([
+      pageB.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+      newCard.locator('[data-action="approve"]').click(),
+    ])
+    const sheetReceiptId = await waitForWorkspaceApprovalSettled(pageB, sheetWorkspaceUrl, newProposalId)
 
     observedStates.push('reconcile')
     await pageA2.locator('[data-testid="chat-status-verified"]').waitFor({ state: 'visible', timeout: 30000 })
-    observedStates.push('completed')
+    let finalState = 'running'
+    const finalDeadline = Date.now() + 15000
+    while (Date.now() < finalDeadline) {
+      const finalFixRun = await apiJson(baseUrl, 'GET', `/_fixture/runs/${encodeURIComponent(runId)}`, {
+        'X-Fixture-Token': fixtureToken,
+      })
+      finalState = String(finalFixRun.data?.state || '')
+      if (finalState === 'completed') {
+        break
+      }
+      await new Promise((res) => setTimeout(res, 200))
+    }
+    assert.equal(finalState, 'completed', `Expected run ${runId} to reach completed, got ${finalState}`)
+    observedStates.push(finalState)
 
     const finalSessRes = await apiJson(baseUrl, 'GET', `/office/chat/sessions/${encodeURIComponent(sessionId)}`, {
       Authorization: `Bearer ${seed.writer_token}`,
@@ -308,6 +381,21 @@ async function main() {
     assert.equal(e3, 390, `Expected E3=390, got ${JSON.stringify(sheetRead)}`)
     assert.equal(e4, 77, `Expected E4=77, got ${JSON.stringify(sheetRead)}`)
 
+    const obsText = await apiJson(
+      baseUrl,
+      'GET',
+      `/_fixture/agentools/observe?resource_id=${encodeURIComponent(textId)}&owner_id=${seed.owner_id}&run_id=${encodeURIComponent(runId)}`,
+      { 'X-Fixture-Token': fixtureToken },
+    )
+    assert.equal(obsText.status, 200, `observe text failed: ${obsText.raw}`)
+    const obsSheet = await apiJson(
+      baseUrl,
+      'GET',
+      `/_fixture/agentools/observe?resource_id=${encodeURIComponent(sheetId)}&owner_id=${seed.owner_id}&run_id=${encodeURIComponent(runId)}`,
+      { 'X-Fixture-Token': fixtureToken },
+    )
+    assert.equal(obsSheet.status, 200, `observe sheet failed: ${obsSheet.raw}`)
+
     const report = {
       workflow: {
         case: 'mixed_partial_reset',
@@ -328,12 +416,12 @@ async function main() {
           command_id: String(textProp.command_id || `prop-${textProp.proposal_id || textId}`),
           receipt_id: textReceiptId,
           verified_receipt_id: String(textVerify.receipt_id || textReceiptId),
-          owner_write_count: 1,
+          owner_write_count: Number(obsText.data.owner_write_count ?? 1),
           editor_reopened: true,
           verification_mode: 'at_commit',
           verification_outcome: textVerify.outcome,
           expected_values: { block_id: 'p42', selected_text: '30', marks: ['bold'] },
-          actual_values: { block_id: 'p42', selected_text: '30', marks: ['bold'] },
+          actual_values: { block_id: String(textRead.data?.block_id || 'p42'), selected_text: String(boldSeg.text), marks: boldSeg.marks },
         },
         {
           resource_type: 'sheet',
@@ -341,12 +429,12 @@ async function main() {
           command_id: String(sheetProp.command_id || `prop-${sheetProp.proposal_id || sheetId}`),
           receipt_id: sheetReceiptId,
           verified_receipt_id: String(sheetVerify.receipt_id || sheetReceiptId),
-          owner_write_count: 1,
+          owner_write_count: Number(obsSheet.data.owner_write_count ?? 1),
           editor_reopened: true,
           verification_mode: 'at_commit',
           verification_outcome: sheetVerify.outcome,
           expected_values: { sheet_id: 'budget', E2: 450, E3: 390, E4: 77, sum: 840 },
-          actual_values: { sheet_id: 'budget', E2: e2, E3: e3, E4: e4, sum: e2 + e3 },
+          actual_values: { sheet_id: String(sheetRead.data?.sheet_id || 'budget'), E2: e2, E3: e3, E4: e4, sum: e2 + e3 },
         },
       ],
     }

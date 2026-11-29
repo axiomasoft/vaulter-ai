@@ -343,6 +343,38 @@ Route::post('/_fixture/chat-sessions/{sessionId}/prune-events', static function 
     ]);
 });
 
+Route::post('/_fixture/sheet-edit', static function (Request $request): JsonResponse {
+    if (($deny = assertStandFixtureToken($request)) !== null) {
+        return $deny;
+    }
+
+    $resourceId = (string) $request->input('resource_id', '');
+    $ownerId = (int) $request->input('owner_id', 0);
+    $sheetId = (string) $request->input('sheet_id', 'budget');
+    $rowIndex = (string) $request->input('row_index', '1');
+    $colIndex = (string) $request->input('col_index', '4');
+    $value = $request->input('value', 17);
+
+    $owner = $ownerId > 0 ? StandOwner::query()->find($ownerId) : StandOwner::query()->orderByDesc('id')->first();
+    if ($owner === null || $resourceId === '') {
+        return response()->json(['error' => 'invalid_input'], 400);
+    }
+
+    $drive = Vaulter::drive($owner)->asSystem('fixture-sheet-edit');
+    $snapshot = Documents::in($drive)->content($resourceId);
+    $codec = app(WorkbookCodec::class);
+    $data = json_decode(json_encode($codec->snapshot($snapshot->content), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+    $data['native']['sheets'][$sheetId]['cellData'][$rowIndex][$colIndex] = ['t' => 2, 'v' => $value];
+    $decoded = $codec->decode($data, 2);
+    $mutation = $drive->extension(\Vaulter\Ai\Documents\Writing\DriveDocumentMutation::class);
+    $mutation->run($resourceId, function (\Vaulter\Documents\Contracts\LockedDocumentMutation $locked) use ($decoded): void {
+        $snap = $locked->snapshot();
+        $locked->replace($decoded, $snap->position);
+    });
+
+    return response()->json(['ok' => true, 'resource_id' => $resourceId, 'sheet_id' => $sheetId, 'value' => $value]);
+});
+
 Route::post('/_fixture/runs', static function (Request $request, OfficeRegistry $registry, Runs $runs): JsonResponse {
     if (($deny = assertStandFixtureToken($request)) !== null) {
         return $deny;
@@ -954,12 +986,18 @@ Route::get('/_fixture/agentools/observe', static function (Request $request): Js
         $p42Text = standExtractBlockText($docArray, 'p42');
     }
 
+    $ownerWriteCount = DB::table('v_ai_owner_routes')
+        ->where('resource_id', $resourceId)
+        ->whereNotNull('receipt_id')
+        ->count();
+
     return response()->json([
         'resource_id' => $resourceId,
         'proposal_count' => count($proposalIds),
         'proposal_ids' => $proposalIds,
         'prepare_step_finished_count' => $prepareFinishedCount,
         'commit_step_count' => $commitStepCount,
+        'owner_write_count' => $ownerWriteCount,
         'text_command_count' => DB::table('v_ai_text_commands')->where('resource_id', $resourceId)->count(),
         'outbox_commit_count' => DB::table('v_outbox')
             ->where('aggregate_id', $resourceId)
