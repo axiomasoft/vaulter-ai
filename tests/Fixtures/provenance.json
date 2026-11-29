@@ -9,8 +9,8 @@
       "source_root": "plan",
       "source_path": "spec/schemas/office-v1.schema.json",
       "target_path": "packages/core/resources/contracts/office-v1.schema.json",
-      "sha256": "2d9ba328de5afb7b118fa767469872795a04b9c9ea39162b6f9b57c4e60bd4ef",
-      "bytes": 33877
+      "sha256": "3bb3458a32b1a7010c455822a453f175801c3dc46934df4e60c130bf66d38d9c",
+      "bytes": 34019
     },
     {
       "source_root": "plan",

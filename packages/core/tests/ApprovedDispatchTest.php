@@ -44,6 +44,13 @@ function approvedDispatchReviewer(TextCommandFixture $fixture, string $email): v
             return $this->initiator->tenantId === $tenantId ? $this->initiator : null;
         }
     });
+    app()->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility
+    {
+        public function incompatibility(CallContext $initiator, \Vaulter\Ai\Core\Data\StoredProposal $proposal): ?\Vaulter\Ai\Core\Enums\ErrorCode
+        {
+            return null;
+        }
+    });
 }
 
 test('an approved proposal whose target text changed is rejected by the owner and writes nothing', function (): void {

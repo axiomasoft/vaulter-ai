@@ -119,9 +119,7 @@ test('pilot advertises text writes for the current document mode and fences snap
             ->toBe(ErrorCode::UnsupportedContent);
     }
 
-    ($this->decide)($old)->assertOk();
-    $status = ($this->status)(($this->dispatch)($old));
-    expect($status->result->reason)->toBe('generation_changed');
+    ($this->decide)($old)->assertStatus(409)->assertJsonPath('error.code', 'generation_changed');
     $url = '/api/vaulter/v1/documents/'.$fixture->node->id.'/content';
     $head = $this->actingAs($this->reviewer)->getJson($url)->assertOk();
     $this->putJson($url, ['content' => $this->contract['seed']], ['If-Match' => $head->headers->get('ETag')])

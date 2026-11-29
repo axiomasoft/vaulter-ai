@@ -67,6 +67,13 @@ test('OfficeWorkspaceService::listProposals executes <= 15 SQL queries for 25 pr
     $deniedEntry = new ResourceEntry('res-batch-denied', ResourceType::Text, 'Denied Doc', 'documents');
     $directory->put('61', 'default', 'user/other', $deniedEntry, ['view', 'edit']);
     $this->app->instance(ResourceDirectory::class, $directory);
+    $this->app->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetVisibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetVisibility
+    {
+        public function canView(CallContext $viewer, ResourceEntry $resource, \Vaulter\Ai\Core\Data\StoredProposal $proposal): bool
+        {
+            return true;
+        }
+    });
 
     /** @var Proposals $proposals */
     $proposals = $this->app->make(Proposals::class);
@@ -129,6 +136,13 @@ test('SearchPages does not persist v_ai_search_pages or v_ai_search_items when n
     $directory = new InMemoryResourceDirectory;
     $directory->put('61', 'default', 'user/1', new ResourceEntry('res-single-1', ResourceType::Text, 'Single Match', 'documents'), ['view']);
     $this->app->instance(ResourceDirectory::class, $directory);
+    $this->app->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetVisibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetVisibility
+    {
+        public function canView(CallContext $viewer, ResourceEntry $resource, \Vaulter\Ai\Core\Data\StoredProposal $proposal): bool
+        {
+            return true;
+        }
+    });
 
     $office = $this->app->make(Office::class);
     $ctx = new CallContext('61', 'default', 'user/1', 'documents', '1');
@@ -166,6 +180,13 @@ test('ChatTurn batches textDelta tokens and ChatWorkspace::appendOnceForRun avoi
     $directory = new InMemoryResourceDirectory;
     $directory->put('61', 'default', 'user/1', new ResourceEntry('res-chat-opt', ResourceType::Text, 'Chat Doc', 'documents'), ['view', 'edit']);
     $this->app->instance(ResourceDirectory::class, $directory);
+    $this->app->instance(\Vaulter\Ai\Core\Contracts\ProposalTargetVisibility::class, new class implements \Vaulter\Ai\Core\Contracts\ProposalTargetVisibility
+    {
+        public function canView(CallContext $viewer, ResourceEntry $resource, \Vaulter\Ai\Core\Data\StoredProposal $proposal): bool
+        {
+            return true;
+        }
+    });
 
     /** @var ChatWorkspace $chat */
     $chat = $this->app->make(ChatWorkspace::class);

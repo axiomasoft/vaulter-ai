@@ -240,6 +240,12 @@ test('pilot snapshot rechecks block identity after a human PUT', function (strin
     ($this->decide)($proposal, ['digest' => str_repeat('0', 64)])
         ->assertStatus(409)->assertJsonPath('error.code', 'precondition_failed');
     Bus::assertNotDispatched(DispatchApprovedCommand::class);
+    if ($caseId === 'same_target') {
+        ($this->decide)($proposal)->assertStatus(409)->assertJsonPath('error.code', 'precondition_failed');
+        Bus::assertNotDispatched(DispatchApprovedCommand::class);
+
+        return;
+    }
     ($this->decide)($proposal)->assertOk()->assertJsonPath('data.won', true);
     ($this->runDispatch)($proposal['proposal_id']);
     $execution = ($this->card)($proposal['proposal_id'])->assertOk()->json('data.execution');

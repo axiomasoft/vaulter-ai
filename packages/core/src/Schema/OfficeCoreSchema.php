@@ -276,6 +276,9 @@ final readonly class OfficeCoreSchema
 
     public function removeRangeTokens(): void
     {
+        if (! $this->db->connection()->getSchemaBuilder()->hasTable($this->db->table(self::READ_TOKENS))) {
+            return;
+        }
         $this->migrateRangeTokens(allow: false);
     }
 
