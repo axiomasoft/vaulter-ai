@@ -277,6 +277,10 @@ final readonly class OfficeCoreSchema
 
     public function removeRangeTokens(): void
     {
+        $conn = $this->db->connection();
+        if ($conn->getDriverName() !== 'pgsql' && ! $conn->getSchemaBuilder()->hasTable($this->db->table(self::READ_TOKENS))) {
+            return;
+        }
         $this->migrateRangeTokens(allow: false);
     }
 
