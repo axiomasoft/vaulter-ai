@@ -1,9 +1,9 @@
 #!/usr/bin/env php
 <?php
 
-use App\Support\PilotReviewRelease;
-
 declare(strict_types=1);
+
+use App\Support\PilotReviewRelease;
 
 /**
  * Local artifact builder for the tests/consumers/office stand.

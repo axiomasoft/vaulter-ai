@@ -136,6 +136,7 @@ test('sheet_range refuses accessible workbooks when disabled or backed by a lega
     // Enabling config with a legacy 6-method WorkbookOperations returns 422 unsupported_content for sheet_range
     // while keeping sheet_catalog, sheet_table, and sheet.fill_formula@1 functional.
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
 
     $realOwner = $this->app->make(WorkbookOperations::class);
     $legacyOwner = new class($realOwner) implements WorkbookOperations
@@ -207,6 +208,7 @@ test('sheet_range refuses accessible workbooks when disabled or backed by a lega
 
 test('budget-v2 sheet_range matches office-cases fields, grid formatting, spill cells, owner HTTP parity, and rejects range tokens for writes', function (): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
 
     $fixture = new SheetCommandFixture($this->app, automatic: true, workbook: budgetV2Workbook());
     $fixture->authorizeHttp();
@@ -409,6 +411,7 @@ test('budget-v2 sheet_range matches office-cases fields, grid formatting, spill 
 
 test('sheet_range enforces row, cell, syntax, out-of-bounds, and byte boundaries identically across PHP and HTTP before SQL or Node', function (): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
 
     $fixture = new SheetCommandFixture($this->app, automatic: true, workbook: budgetV2Workbook());
     $fixture->authorizeHttp();
@@ -546,6 +549,7 @@ test('sheet_range enforces row, cell, syntax, out-of-bounds, and byte boundaries
 
 test('office.read verifies each calculated position even when only values were requested', function (): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
     $fixture = new SheetCommandFixture($this->app, workbook: budgetV2Workbook());
     $state = $fixture->snapshot();
     $marker = new WorkbookMarker($state->epoch, $state->stateVersion, $state->content->contentHash());
@@ -567,6 +571,7 @@ test('office.read verifies each calculated position even when only values were r
 
 test('office.read checks workbook access after collecting cells and keeps independent report access', function (bool $indexed, bool $http): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
     $fixture = new SheetCommandFixture($this->app, workbook: budgetV2Workbook());
     $fixture->authorizeHttp();
     $state = $fixture->snapshot();
@@ -630,6 +635,7 @@ test('office.read checks workbook access after collecting cells and keeps indepe
 
 test('office.read retries an unavailable or timed out workbook calculation', function (int $transportStatus, string $transportBody, int $officeStatus, ErrorCode $code): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
     $fixture = new SheetCommandFixture($this->app, workbook: budgetV2Workbook());
     $fixture->authorizeHttp();
     $input = ['selector' => ['kind' => 'sheet_range', 'sheet_id' => 'grid', 'range' => 'A1:B1']];
@@ -665,6 +671,7 @@ test('office.read retries an unavailable or timed out workbook calculation', fun
 
 test('sheet_range enforces ACL isolation, after_receipt barriers, runtime corruption checks, and restore retry', function (): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
 
     $fixture = new SheetCommandFixture($this->app, automatic: true, workbook: budgetV2Workbook());
     $fixture->authorizeHttp();

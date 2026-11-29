@@ -336,7 +336,7 @@ class OfficeClient:
         except (UnicodeDecodeError, json.JSONDecodeError):
             decoded = None
 
-        if status == 200:
+        if status == HTTPStatus.OK:
             if not isinstance(decoded, dict) or not isinstance(decoded.get("data"), dict):
                 raise OfficeProtocolError(status, raw.decode("utf-8", errors="replace"))
             data = decoded["data"]
@@ -345,7 +345,9 @@ class OfficeClient:
                 raise OfficeProtocolError(status, decoded)
             if not isinstance(data["operations"], list):
                 raise OfficeProtocolError(status, decoded)
-            if schema_for is not None and (not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"]):
+            if schema_for is not None and (
+                not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"]
+            ):
                 raise OfficeProtocolError(status, decoded)
             return data
 
@@ -361,7 +363,7 @@ class OfficeClient:
         if status in (401, 403):
             raise OfficeProtocolError(status, decoded if decoded is not None else raw.decode("utf-8", errors="replace"))
 
-        if status == 404 and not marked:
+        if status == HTTPStatus.NOT_FOUND and not marked:
             return None
 
         raise OfficeProtocolError(status, decoded if decoded is not None else raw.decode("utf-8", errors="replace"))
@@ -503,7 +505,8 @@ class OfficeClient:
 
         if last_res is not None:
             return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
-        assert last_exc is not None
+        if last_exc is None:
+            raise RuntimeError("commit failed")
         last_exc.office_command_id = resolved_command_id  # type: ignore[attr-defined]
         last_exc.office_resource_id = resource_id  # type: ignore[attr-defined]
         raise last_exc
@@ -821,7 +824,8 @@ class AsyncOfficeClient:
 
         if last_res is not None:
             return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
-        assert last_exc is not None
+        if last_exc is None:
+            raise RuntimeError("commit failed")
         last_exc.office_command_id = resolved_command_id  # type: ignore[attr-defined]
         last_exc.office_resource_id = resource_id  # type: ignore[attr-defined]
         raise last_exc

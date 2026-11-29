@@ -61,7 +61,9 @@ class AsyncCredentialIsolationTest(unittest.IsolatedAsyncioTestCase):
     async def test_parallel_async_commits_use_distinct_command_ids(self) -> None:
         def handler(request: Recorded) -> Reply:
             cid = request.body["input"]["command_id"]
-            return Reply.json({"ok": True, "result": {"command_id": cid, "state": "committed", "receipt_id": f"r-{cid}"}})
+            return Reply.json(
+                {"ok": True, "result": {"command_id": cid, "state": "committed", "receipt_id": f"r-{cid}"}}
+            )
 
         with LoopbackServer(handler) as server:
             client = AsyncOfficeClient(server.operations_url, lambda: {"Authorization": "Bearer t"}, retry_backoff=0.0)

@@ -21,7 +21,7 @@ class _DiscoveryServer:
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002
                 return
 
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 server_ref.requests.append(("GET", self.path))
                 parsed = urlparse(self.path)
                 qs = parse_qs(parsed.query)
@@ -55,23 +55,17 @@ class _DiscoveryServer:
                 elif server_ref.mode == "old_404":
                     self._send(404, {}, json.dumps({"message": "Not Found"}).encode())
                 elif server_ref.mode == "marked_404":
-                    self._send(
-                        404,
-                        {"Vaulter-Office-Discovery": "1"},
-                        json.dumps({"error": {"code": "resource_unavailable", "retryable": False, "next_action": "stop"}}).encode(),
-                    )
+                    err_body = {"error": {"code": "resource_unavailable", "retryable": False, "next_action": "stop"}}
+                    self._send(404, {"Vaulter-Office-Discovery": "1"}, json.dumps(err_body).encode())
                 elif server_ref.mode == "stripped_404":
-                    self._send(
-                        404,
-                        {},
-                        json.dumps({"error": {"code": "resource_unavailable", "retryable": False, "next_action": "stop"}}).encode(),
-                    )
+                    err_body = {"error": {"code": "resource_unavailable", "retryable": False, "next_action": "stop"}}
+                    self._send(404, {}, json.dumps(err_body).encode())
                 elif server_ref.mode == "marked_html_404":
                     self._send(404, {"Vaulter-Office-Discovery": "1"}, b"<html>404</html>")
                 elif server_ref.mode == "unauth_401":
                     self._send(401, {}, b"Unauthorized")
 
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 server_ref.requests.append(("POST", self.path))
                 self._send(500, {}, b"{}")
 

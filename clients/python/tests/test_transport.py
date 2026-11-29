@@ -94,10 +94,11 @@ class TransportFailureTest(unittest.TestCase):
         self.assertEqual(ctx.exception.body, envelope)
 
     def test_commit_status_first_budget_and_command_id_recovery(self) -> None:
+        unavailable = {"ok": False, "error": {"code": "temporarily_unavailable", "retryable": True, "next_action": "retry_read"}}
         replies = iter(
             [
-                Reply.json({"ok": False, "error": {"code": "temporarily_unavailable", "retryable": True, "next_action": "retry_read"}}),
-                Reply.json({"ok": False, "error": {"code": "temporarily_unavailable", "retryable": True, "next_action": "retry_read"}}),
+                Reply.json(unavailable),
+                Reply.json(unavailable),
                 Reply.json({"ok": True, "result": {"command_id": "unused", "state": "committed", "receipt_id": "rcpt-9"}}),
             ]
         )
@@ -124,7 +125,10 @@ class TransportFailureTest(unittest.TestCase):
 
         self.assertEqual(len(server.requests), 1)
         self.assertEqual(getattr(ctx.exception, "office_resource_id", None), "doc-1")
-        self.assertEqual(getattr(ctx.exception, "office_command_id", None), server.requests[0].body["input"]["command_id"])
+        self.assertEqual(
+            getattr(ctx.exception, "office_command_id", None),
+            server.requests[0].body["input"]["command_id"],
+        )
 
 
 if __name__ == "__main__":
