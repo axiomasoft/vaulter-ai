@@ -507,8 +507,8 @@ class OfficeClient:
             return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
         if last_exc is None:
             raise RuntimeError("commit failed")
-        setattr(last_exc, "office_command_id", resolved_command_id)
-        setattr(last_exc, "office_resource_id", resource_id)
+        last_exc.office_command_id = resolved_command_id  # type: ignore[union-attr]
+        last_exc.office_resource_id = resource_id  # type: ignore[union-attr]
         raise last_exc
 
     def status(self, resource_id: str, command_id: str) -> dict[str, Any]:
@@ -826,8 +826,8 @@ class AsyncOfficeClient:
             return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
         if last_exc is None:
             raise RuntimeError("commit failed")
-        setattr(last_exc, "office_command_id", resolved_command_id)
-        setattr(last_exc, "office_resource_id", resource_id)
+        last_exc.office_command_id = resolved_command_id  # type: ignore[union-attr]
+        last_exc.office_resource_id = resource_id  # type: ignore[union-attr]
         raise last_exc
 
     async def status(self, resource_id: str, command_id: str) -> dict[str, Any]:
