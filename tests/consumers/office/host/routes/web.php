@@ -31,7 +31,7 @@ Route::get('/_fixture/readyz', static function (OfficeRegistry $registry): JsonR
     if ($profile === 'ai-sheets' && ! Schema::hasTable('v_sheets_commands')) {
         return response()->json(['status' => 'not_ready'], 503);
     }
-    if ($profile === 'ai-collaboration' && ! Schema::hasTable('v_collaboration_commands')) {
+    if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true) && ! Schema::hasTable('v_collaboration_commands')) {
         return response()->json(['status' => 'not_ready'], 503);
     }
 

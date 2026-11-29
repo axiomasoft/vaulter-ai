@@ -27,6 +27,7 @@ use Vaulter\Drive\Access\ValueObjects\Subject;
 use Vaulter\Drive\Data\Access\GrantInput;
 use Vaulter\Drive\Facades\Vaulter;
 use Vaulter\Sheets\Content\WorkbookCodec;
+use Vaulter\Support\Identity;
 
 if (! function_exists('assertStandFixtureToken')) {
     function assertStandFixtureToken(Request $request): ?JsonResponse
@@ -99,7 +100,8 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
     $drive->access()->grant($drive->root()->id, new GrantInput(Subject::ofModel($reviewer), RoleRegistry::WRITER));
     $drive->access()->grant($drive->root()->id, new GrantInput(Subject::ofModel($reader), RoleRegistry::READER));
 
-    $node = Documents::in($drive)->create('Договор поставки', 'vaulter/rich-text', [
+    $standProfile = (string) config('stand.profile', 'ai-text');
+    $content = [
         'type' => 'doc',
         'content' => [
             ['type' => 'heading', 'attrs' => ['blockId' => 'h-calc', 'level' => 1], 'content' => [['type' => 'text', 'text' => 'Расчёты']]],
@@ -112,7 +114,12 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
             ['type' => 'heading', 'attrs' => ['blockId' => 'h-71', 'level' => 2], 'content' => [['type' => 'text', 'text' => '7.1']]],
             ['type' => 'paragraph', 'attrs' => ['blockId' => 'p71'], 'content' => [['type' => 'text', 'text' => 'Human terms.']]],
         ],
-    ]);
+    ];
+    if ($standProfile === 'ai-collaboration-live') {
+        $contract = json_decode((string) file_get_contents(base_path('pilot-contract-v1.json')), true, flags: JSON_THROW_ON_ERROR);
+        $content = $contract['seed'];
+    }
+    $node = Documents::in($drive)->create('Договор поставки', 'vaulter/rich-text', $content);
 
     $secondNode = Documents::in($drive)->create('Приложение 2', 'vaulter/rich-text', [
         'type' => 'doc',
@@ -125,7 +132,6 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
     ]);
 
     $driveId = $drive->snapshot()->id;
-    $standProfile = (string) config('stand.profile', 'ai-text');
     $requestedApproval = $request->input('approval');
     $approval = in_array($requestedApproval, ['human', 'automatic'], true)
         ? $requestedApproval
@@ -224,6 +230,33 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
         'foreign_token' => $foreignToken,
     ]);
 });
+
+if (config('stand.profile') === 'ai-collaboration-live') {
+    Route::get('/_fixture/document-live/{node}', static function (Request $request, string $node): JsonResponse {
+        if (($deny = assertStandFixtureToken($request)) !== null) {
+            return $deny;
+        }
+        $document = DB::table('v_documents')->where('node_id', Identity::key($node))->first(['id', 'collab_epoch', 'state_version']);
+        abort_if($document === null, 404);
+
+        $head = DB::table('v_collaboration_heads')->where('document_id', $document->id)
+            ->where('generation', $document->collab_epoch)->first(['profile', 'owner_id', 'owner_fence', 'head_seq', 'checkpoint_seq']);
+        $commands = DB::table('v_collaboration_commands')->where('document_id', $document->id);
+        $commandId = $request->query('command_id');
+        $command = is_string($commandId) ? (clone $commands)->where('command_id', $commandId)
+            ->first(['proposal_id', 'state', 'rejection_code', 'generation', 'read_position', 'schema_version', 'owner_fence', 'base_seq', 'to_seq', 'receipt_id']) : null;
+
+        return response()->json([
+            'generation' => (int) $document->collab_epoch,
+            'state_version' => (int) $document->state_version,
+            'journal' => $head,
+            'command' => $command,
+            'command_count' => $commands->count(),
+            'receipt_count' => $commands->whereNotNull('receipt_id')->count(),
+            'dispatch_count' => $command === null ? 0 : DB::table('v_ai_dispatches')->where('proposal_id', $command->proposal_id)->count(),
+        ]);
+    });
+}
 
 Route::post('/_fixture/hub-control', static fn (): JsonResponse => response()->json(['ok' => true]));
 

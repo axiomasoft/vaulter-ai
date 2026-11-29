@@ -107,6 +107,7 @@ final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJourn
                         'replacement' => $replacement,
                     ]],
                 ],
+                recordStaleIntent: true,
             );
         } catch (ProblemException $failure) {
             throw JournalAccess::translate($failure);
@@ -273,7 +274,7 @@ final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJourn
                 'schema_changed' => ErrorCode::SchemaChanged,
                 default => ErrorCode::ResourceUnavailable,
             }),
-            default => new CommandOutcome($command, 'unknown'),
+            default => throw OfficeException::operationUnknown(),
         };
     }
 

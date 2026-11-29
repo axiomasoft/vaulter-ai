@@ -67,6 +67,7 @@ COPY --from=builder /app/resources /app/resources
 COPY --from=builder /app/routes /app/routes
 COPY --from=builder /app/sheets-runtime /app/sheets-runtime
 COPY --from=builder /app/artisan /app/artisan
+COPY --from=builder /app/pilot-contract-v1.json /app/pilot-contract-v1.json
 COPY --from=builder /app/vendor /app/vendor
 COPY --from=builder /app/composer.json /app/composer.json
 COPY --from=builder /app/composer.lock /app/composer.lock
