@@ -62,6 +62,11 @@ final class WireValidator
         $this->validator = new Validator;
     }
 
+    public function schema(): stdClass
+    {
+        return $this->schema;
+    }
+
     public function withSheetRange(): self
     {
         if ($this->sheetRange) {

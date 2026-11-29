@@ -25,6 +25,9 @@
         <testsuite name="agentools">
             <directory>packages/agentools/tests</directory>
         </testsuite>
+        <testsuite name="mcp">
+            <directory>packages/mcp/tests</directory>
+        </testsuite>
         <testsuite name="repo">
             <directory>tests</directory>
             <exclude>tests/Support</exclude>
@@ -41,6 +44,7 @@
             <directory>packages/sheets/src</directory>
             <directory>packages/laravel-ai/src</directory>
             <directory>packages/agentools/src</directory>
+            <directory>packages/mcp/src</directory>
         </include>
     </source>
 

@@ -81,6 +81,19 @@
             "tested_ranges": {
                 "axiomasoft/vaulter-core": "^1.0"
             }
+        },
+        {
+            "name": "axiomasoft/vaulter-ai-mcp",
+            "path": "packages/mcp",
+            "split": "axiomasoft/vaulter-ai-mcp",
+            "channel": "private",
+            "release_line": "php-ai-mcp",
+            "tag_prefix": "ai-mcp-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         }
     ],
     "npm": [

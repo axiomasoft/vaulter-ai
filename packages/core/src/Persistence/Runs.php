@@ -396,6 +396,7 @@ final readonly class Runs
                 ->where($stepsTable.'.proposal_id', $proposalId)
                 ->where($stepsTable.'.operation', OfficeOperation::Commit->value)
                 ->distinct()
+                ->orderBy($runsTable.'.run_id')
                 ->pluck($runsTable.'.run_id');
 
             $now = $this->db->utcTimestamp($this->db->clockNow($this->clock));
@@ -404,7 +405,11 @@ final readonly class Runs
                 if (! is_string($rawRunId) || ! $this->isLowerUuid($rawRunId)) {
                     continue;
                 }
-                $runRow = $this->db->query('ai_runs')->where('run_id', $rawRunId)->first();
+                $runQuery = $this->db->query('ai_runs')->where('run_id', $rawRunId);
+                if ($this->db->driver() === 'pgsql') {
+                    $runQuery->lockForUpdate();
+                }
+                $runRow = $runQuery->first();
                 if ($runRow === null) {
                     continue;
                 }
@@ -939,6 +944,17 @@ final readonly class Runs
 
             if ($compactResult !== null) {
                 $existingKeyId = QueryRecord::raw($row, 'key_id');
+                $existingCompactEnc = QueryRecord::raw($row, 'encrypted_compact_result');
+                if (is_string($existingKeyId) && $existingKeyId !== '' && $existingCompactEnc !== null && ! array_key_exists('mcp_binding_v1', $compactResult)) {
+                    $existingCompact = $this->cipher->decrypt(
+                        $existingKeyId,
+                        $this->db->decodeBinary($existingCompactEnc),
+                        $this->stepAad($runId, $stepId),
+                    );
+                    if (is_array($existingCompact) && array_key_exists('mcp_binding_v1', $existingCompact)) {
+                        $compactResult['mcp_binding_v1'] = $existingCompact['mcp_binding_v1'];
+                    }
+                }
                 $enc = $this->cipher->encrypt($compactResult, $this->stepAad($runId, $stepId));
                 if (! is_string($existingKeyId) || $existingKeyId === '') {
                     $updates['key_id'] = $enc['key_id'];
@@ -1437,5 +1453,158 @@ final readonly class Runs
         }
 
         return $out;
+    }
+
+    /**
+     * Lock a bound MCP prepare step inside an active transaction on the Office DB connection.
+     *
+     * @return array{run: OfficeRun, step: OfficeRunStep, steps: list<OfficeRunStep>, expected_targets: list<array{resource_id: string, command: string}>}|null
+     */
+    public function lockPrepareStepInTransaction(CallContext $context, string $runId, int $stepId): ?array
+    {
+        if (! $this->isLowerUuid($runId) || $stepId < 1) {
+            return null;
+        }
+
+        $runQuery = $this->scopedRunQuery($context)->where('run_id', $runId);
+        if ($this->db->driver() === 'pgsql') {
+            $runQuery->lockForUpdate();
+        }
+        $runRow = $runQuery->first();
+        if ($runRow === null) {
+            return null;
+        }
+        $run = $this->hydrateRunRow($runRow);
+
+        $stepQuery = $this->db->query('ai_run_steps')
+            ->where('run_id', $runId)
+            ->where('step_id', $stepId);
+        if ($this->db->driver() === 'pgsql') {
+            $stepQuery->lockForUpdate();
+        }
+        $stepRow = $stepQuery->first();
+        if ($stepRow === null) {
+            return null;
+        }
+
+        $allStepRows = $this->db->query('ai_run_steps')
+            ->where('run_id', $runId)
+            ->orderBy('step_id')
+            ->get();
+        $steps = [];
+        foreach ($allStepRows as $row) {
+            $steps[] = $this->hydrateStep($row);
+        }
+
+        $rawTargets = $run->input['targets'] ?? [];
+        $targets = [];
+        if (is_array($rawTargets)) {
+            foreach ($rawTargets as $item) {
+                if (is_array($item) && is_string($item['resource_id'] ?? null) && is_string($item['command'] ?? null)) {
+                    $targets[] = ['resource_id' => $item['resource_id'], 'command' => $item['command']];
+                }
+            }
+        }
+
+        return [
+            'run' => $run,
+            'step' => $this->hydrateStep($stepRow),
+            'steps' => $steps,
+            'expected_targets' => $targets,
+        ];
+    }
+
+    /**
+     * Assign proposal_id, mcp_binding_v1, and linked commit step inside an active transaction.
+     *
+     * @param  array<string, mixed>  $compactResult
+     */
+    public function finishBoundPrepareInTransaction(
+        CallContext $context,
+        string $runId,
+        int $stepId,
+        string $resourceId,
+        string $proposalId,
+        string $digest,
+        string $ownerKey,
+        string $bindingHash,
+        string $responseJson,
+        array $compactResult,
+    ): OfficeRunStep {
+        $stepQuery = $this->db->query('ai_run_steps')
+            ->where('run_id', $runId)
+            ->where('step_id', $stepId);
+        if ($this->db->driver() === 'pgsql') {
+            $stepQuery->lockForUpdate();
+        }
+        $row = $stepQuery->first();
+        if ($row === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+
+        $compactResult['mcp_binding_v1'] = [
+            'hash' => $bindingHash,
+            'response_json' => $responseJson,
+        ];
+
+        $existingKeyId = QueryRecord::raw($row, 'key_id');
+        $enc = $this->cipher->encrypt($compactResult, $this->stepAad($runId, $stepId));
+        $now = $this->db->utcTimestamp($this->clock->now());
+
+        $updates = [
+            'proposal_id' => $proposalId,
+            'state' => 'waiting',
+            'key_id' => $enc['key_id'],
+            'encrypted_compact_result' => $this->db->binaryLiteral($enc['ciphertext']),
+            'response_bytes' => strlen($responseJson),
+            'updated_at' => $now,
+        ];
+
+        if (is_string($existingKeyId) && $existingKeyId !== '') {
+            $existingResume = QueryRecord::raw($row, 'encrypted_resume_input');
+            if ($existingResume !== null) {
+                $decodedResume = $this->cipher->decrypt(
+                    $existingKeyId,
+                    $this->db->decodeBinary($existingResume),
+                    $this->stepAad($runId, $stepId),
+                );
+                $reEnc = $this->cipher->encrypt($decodedResume, $this->stepAad($runId, $stepId));
+                $updates['key_id'] = $reEnc['key_id'];
+                $updates['encrypted_resume_input'] = $this->db->binaryLiteral($reEnc['ciphertext']);
+                $enc2 = $this->cipher->encrypt($compactResult, $this->stepAad($runId, $stepId));
+                if ($enc2['key_id'] === $reEnc['key_id']) {
+                    $updates['encrypted_compact_result'] = $this->db->binaryLiteral($enc2['ciphertext']);
+                }
+            }
+        }
+
+        $affected = $this->db->query('ai_run_steps')
+            ->where('run_id', $runId)
+            ->where('step_id', $stepId)
+            ->whereNull('proposal_id')
+            ->update($updates);
+        if ($affected !== 1) {
+            throw OfficeException::idempotencyConflict('Prepare step was already bound.');
+        }
+
+        $this->beginCommitStep(
+            context: $context,
+            runId: $runId,
+            resourceId: $resourceId,
+            proposalId: $proposalId,
+            digest: $digest,
+            initialCommandId: 'cmd-'.(string) \Illuminate\Support\Str::uuid7(),
+            ownerKey: $ownerKey,
+        );
+
+        $updated = $this->db->query('ai_run_steps')
+            ->where('run_id', $runId)
+            ->where('step_id', $stepId)
+            ->first();
+        if ($updated === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+
+        return $this->hydrateStep($updated);
     }
 }
