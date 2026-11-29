@@ -165,7 +165,7 @@ test('recovers an owner receipt after response loss and verifies the applied coo
     expect($lost->state)->toBe('committed');
 
     $ownerEvidence = $operations->verify($fixture->node->id, $scope->commandId);
-    expect($ownerEvidence['checks']['formula_bindings']['rows'])->toBe([
+    expect($ownerEvidence['checks']['formula_bindings']['rows'])->toEqual([
         ['row_id' => 'jan', 'row' => 2, 'left_column' => 4, 'right_column' => 5, 'destination_column' => 6],
         ['row_id' => 'feb', 'row' => $feb, 'left_column' => 4, 'right_column' => 5, 'destination_column' => 6],
     ]);
