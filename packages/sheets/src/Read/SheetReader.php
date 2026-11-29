@@ -24,11 +24,25 @@ use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
 
 /**
- * Authorized ResourceReader for Vaulter spreadsheets supporting sheet_catalog and sheet_table selectors
- * with stable ID resolution, table-order sorting, bounded pagination, and after_receipt barriers.
+ * Authorized ResourceReader for Vaulter spreadsheets supporting sheet_catalog, sheet_table, and opt-in
+ * sheet_range selectors with stable ID resolution, bounded pagination, and after_receipt barriers.
  */
 final readonly class SheetReader implements ResourceReader
 {
+    /** @var list<string> */
+    private const array RANGE_FIELDS = [
+        'value',
+        'formula',
+        'literal',
+        'display_text',
+        'number_format',
+        'calc_error',
+        'calculated_position',
+    ];
+
+    /** @var list<string> */
+    private const array DEFAULT_RANGE_FIELDS = ['value', 'formula'];
+
     public function __construct(
         private SheetDocumentAccess $access,
         private OwnerRoutes $routes,
@@ -51,11 +65,15 @@ final readonly class SheetReader implements ResourceReader
         ?string $afterReceipt,
     ): ReadPage {
         $kind = property_exists($selector, 'kind') ? $selector->kind : null;
-        if (! is_string($kind) || ! in_array($kind, ['sheet_catalog', 'sheet_table'], true)) {
-            throw OfficeException::invalidInput('SheetReader only accepts sheet_catalog or sheet_table selectors.');
+        if (! is_string($kind) || ! in_array($kind, ['sheet_catalog', 'sheet_table', 'sheet_range'], true)) {
+            throw OfficeException::invalidInput('SheetReader only accepts sheet_catalog, sheet_table, or sheet_range selectors.');
         }
 
         $workbooks = $this->access->workbooks($context, $resource);
+        if ($kind === 'sheet_range') {
+            return $this->readRangeSlice($context, $resource, $workbooks, $selector, $limit, $cursor, $afterReceipt);
+        }
+
         $requiredMarker = $this->resolveAfterReceipt($context, $resource->resourceId, $workbooks, $afterReceipt);
 
         if ($kind === 'sheet_catalog') {
@@ -337,6 +355,220 @@ final readonly class SheetReader implements ResourceReader
                 'schema_version' => $resource->schemaRevision,
             ],
         );
+    }
+
+    private function readRangeSlice(
+        CallContext $context,
+        ResourceEntry $resource,
+        DriveWorkbookOperations $workbooks,
+        stdClass $selector,
+        ?int $limit,
+        ?string $cursor,
+        ?string $afterReceipt,
+    ): ReadPage {
+        if ($cursor !== null) {
+            throw OfficeException::invalidInput('sheet_range does not support cursor pagination.');
+        }
+
+        $extraKeys = array_diff(array_keys(get_object_vars($selector)), ['kind', 'sheet_id', 'range', 'fields']);
+        if ($extraKeys !== []) {
+            throw OfficeException::invalidInput('Unsupported field in sheet_range selector.');
+        }
+
+        $sheetId = $selector->sheet_id ?? null;
+        $range = $selector->range ?? null;
+        if (! is_string($sheetId) || $sheetId === '' || strlen($sheetId) > 255
+            || ! is_string($range) || strlen($range) < 2 || strlen($range) > 32) {
+            throw OfficeException::invalidInput('sheet_range requires valid sheet_id and range.');
+        }
+
+        $bounds = self::parseRangeBounds($range);
+        if ($bounds === null) {
+            throw OfficeException::invalidInput('sheet_range.range must be a valid forward A1 range.');
+        }
+        [$firstRow, $firstColumn, $lastRow, $lastColumn] = $bounds;
+
+        $fields = self::DEFAULT_RANGE_FIELDS;
+        if (property_exists($selector, 'fields')) {
+            if (! is_array($selector->fields) || ! array_is_list($selector->fields)
+                || $selector->fields === [] || count($selector->fields) > count(self::RANGE_FIELDS)) {
+                throw OfficeException::invalidInput('sheet_range.fields must be a non-empty list of 1 to 7 unique field names.');
+            }
+            $fields = [];
+            foreach ($selector->fields as $field) {
+                if (! is_string($field) || ! in_array($field, self::RANGE_FIELDS, true) || in_array($field, $fields, true)) {
+                    throw OfficeException::invalidInput('sheet_range.fields contains invalid or duplicate field names.');
+                }
+                $fields[] = $field;
+            }
+        }
+
+        if (! $this->isRangeReadEnabled() || ! $workbooks->supportsRangeRead()) {
+            throw OfficeException::unsupportedContent('Range reading is not enabled for this workbook.');
+        }
+
+        $effectiveLimit = $limit ?? $this->defaultRowLimit();
+        $rowCount = $lastRow - $firstRow + 1;
+        $colCount = $lastColumn - $firstColumn + 1;
+        $maxCells = $this->maxRangeCells();
+        if ($rowCount > $effectiveLimit || $rowCount > intdiv($maxCells, $colCount)) {
+            throw OfficeException::limitExceeded('Requested range exceeds row or cell limit; narrow range.');
+        }
+
+        $requiredMarker = $this->resolveAfterReceipt($context, $resource->resourceId, $workbooks, $afterReceipt);
+
+        $readResult = WorkbookProblemMapper::call(
+            static fn (): array => $workbooks->readMarkedRange(
+                $resource->resourceId,
+                $sheetId,
+                $range,
+                $maxCells,
+                $fields,
+            ),
+            unknownTargetCode: 'resource_unavailable',
+        );
+
+        $marker = WorkbookProblemMapper::marker($readResult['marker']);
+        $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
+
+        $ranges = $readResult['ranges'];
+        if (count($ranges) !== 1) {
+            throw OfficeException::temporarilyUnavailable('Malformed range read response from workbook owner.');
+        }
+
+        $part = $ranges[0];
+        $rawCells = $part->cells ?? null;
+        if (($part->sheet_id ?? null) !== $sheetId || ($part->range ?? null) !== $range
+            || ! is_array($rawCells) || ! array_is_list($rawCells) || count($rawCells) !== $rowCount * $colCount) {
+            throw OfficeException::temporarilyUnavailable('Incomplete or mismatched range response from workbook owner.');
+        }
+
+        $cells = [];
+        foreach ($rawCells as $index => $rawCell) {
+            $expectedRow = $firstRow + intdiv($index, $colCount);
+            $expectedCol = $firstColumn + ($index % $colCount);
+            $expectedA1 = WorkbookProblemMapper::columnLetter($expectedCol).$expectedRow;
+
+            $vars = match (true) {
+                $rawCell instanceof stdClass => get_object_vars($rawCell),
+                is_array($rawCell) => $rawCell,
+                default => throw OfficeException::temporarilyUnavailable('Malformed range cell from workbook owner.'),
+            };
+
+            if (($vars['sheet_id'] ?? null) !== $sheetId
+                || ($vars['a1'] ?? null) !== $expectedA1
+                || ($vars['row'] ?? null) !== $expectedRow
+                || ($vars['column'] ?? null) !== $expectedCol) {
+                throw OfficeException::temporarilyUnavailable('Range cell coordinates do not match requested grid.');
+            }
+
+            $cellOut = (object) [
+                'sheet_id' => $sheetId,
+                'a1' => $expectedA1,
+                'row' => $expectedRow,
+                'column' => $expectedCol,
+            ];
+
+            foreach ($fields as $field) {
+                if (! array_key_exists($field, $vars)) {
+                    throw OfficeException::temporarilyUnavailable("Missing field [{$field}] in range cell.");
+                }
+                $rawVal = $vars[$field];
+                $cellOut->{$field} = match ($field) {
+                    'value', 'literal' => self::normalizeRangeScalar($rawVal),
+                    'formula' => $rawVal === null || (is_string($rawVal) && str_starts_with($rawVal, '='))
+                        ? $rawVal
+                        : throw OfficeException::temporarilyUnavailable('Malformed formula field in range cell.'),
+                    'display_text' => is_string($rawVal)
+                        ? $rawVal
+                        : throw OfficeException::temporarilyUnavailable('Malformed display_text field in range cell.'),
+                    'number_format', 'calc_error' => $rawVal === null || is_string($rawVal)
+                        ? $rawVal
+                        : throw OfficeException::temporarilyUnavailable("Malformed {$field} field in range cell."),
+                    'calculated_position' => is_int($rawVal) && $rawVal === $marker->position
+                        ? $rawVal
+                        : throw OfficeException::temporarilyUnavailable('Range cell calculated_position mismatch.'),
+                };
+            }
+
+            $cells[] = $cellOut;
+        }
+
+        return new ReadPage(
+            marker: $marker,
+            data: (object) [
+                'kind' => 'sheet_range',
+                'sheet_id' => $sheetId,
+                'range' => $range,
+                'cells' => $cells,
+            ],
+            truncated: false,
+            nextCursor: null,
+            selectorKind: 'sheet_range',
+            schemaRevision: $resource->schemaRevision,
+            completeScope: true,
+            selectorDependencies: [
+                'sheet_id' => $sheetId,
+                'range' => $range,
+                'fields' => $fields,
+                'schema_version' => $resource->schemaRevision,
+            ],
+        );
+    }
+
+    /** @return array{int, int, int, int}|null */
+    private static function parseRangeBounds(string $range): ?array
+    {
+        if (preg_match('/^([A-Z]{1,3})([1-9][0-9]{0,6})(?::([A-Z]{1,3})([1-9][0-9]{0,6}))?$/D', $range, $parts) !== 1) {
+            return null;
+        }
+
+        $firstRow = (int) $parts[2];
+        $firstColumn = self::columnNumber($parts[1]);
+        $lastRow = (int) ($parts[4] ?? $parts[2]);
+        $lastColumn = self::columnNumber($parts[3] ?? $parts[1]);
+
+        if ($lastRow < $firstRow || $lastColumn < $firstColumn || $lastColumn > 18_278) {
+            return null;
+        }
+
+        return [$firstRow, $firstColumn, $lastRow, $lastColumn];
+    }
+
+    private static function columnNumber(string $letters): int
+    {
+        $column = 0;
+        foreach (str_split($letters) as $letter) {
+            $column = $column * 26 + (ord($letter) - 64);
+        }
+
+        return $column;
+    }
+
+    private static function normalizeRangeScalar(mixed $value): string|int|float|bool|null
+    {
+        if ($value !== null && ! is_scalar($value)) {
+            throw OfficeException::temporarilyUnavailable('Non-scalar range cell value.');
+        }
+        if (is_float($value) && ! is_finite($value)) {
+            throw OfficeException::temporarilyUnavailable('Non-finite numeric range cell value.');
+        }
+
+        return WorkbookProblemMapper::normalizeScalarCell($value);
+    }
+
+    private function isRangeReadEnabled(): bool
+    {
+        $val = $this->config->get('vaulter-ai-sheets.range_read.enabled', false);
+
+        return $val === true || $val === 1 || $val === '1';
+    }
+
+    private function maxRangeCells(): int
+    {
+        $val = $this->config->get('vaulter-ai-sheets.range_read.max_cells', 100);
+
+        return is_int($val) && $val > 0 && $val <= 10_000 ? $val : 100;
     }
 
     /**

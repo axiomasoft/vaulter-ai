@@ -49,12 +49,14 @@ final readonly class SheetCommandFixture
     /**
      * @param  array<string, mixed>|null  $seed
      * @param  array<string, array{formula?: string, number?: int|float, text?: string}>  $initialDeltaOverrides
+     * @param  array<string, mixed>|null  $workbook
      */
     public function __construct(
         private Application $app,
         bool $automatic = true,
         ?array $seed = null,
         array $initialDeltaOverrides = [],
+        ?array $workbook = null,
     ) {
         Config::set('vaulter-ai-documents.default_tenant_id', '61');
         Config::set('vaulter-ai-sheets.default_tenant_id', '61');
@@ -66,7 +68,7 @@ final readonly class SheetCommandFixture
         $grant = $this->drive->access()->grant($this->drive->root()->id, new GrantInput(Subject::ofModel($this->actor), RoleRegistry::WRITER));
         $this->grantId = $grant->id;
 
-        $workbookPayload = self::buildWorkbookPayload($seed, $initialDeltaOverrides);
+        $workbookPayload = $workbook ?? self::buildWorkbookPayload($seed, $initialDeltaOverrides);
         $this->node = Documents::in($this->drive->actingAs($this->actor))
             ->create('Бюджет', 'vaulter/spreadsheet', $workbookPayload);
 

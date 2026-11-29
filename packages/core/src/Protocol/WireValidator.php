@@ -25,12 +25,20 @@ final class WireValidator
      */
     public const int MAX_HTTP_BODY_BYTES = 1_048_576;
 
+    private readonly ?string $schemaPath;
+
+    private readonly bool $sheetRange;
+
     private readonly stdClass $schema;
 
     private readonly Validator $validator;
 
+    private ?self $withSheetRangeCache = null;
+
     public function __construct(?string $schemaPath = null, bool $sheetRange = false)
     {
+        $this->schemaPath = $schemaPath;
+        $this->sheetRange = $sheetRange;
         $path = $schemaPath ?? dirname(__DIR__, 2).'/resources/contracts/office-v1.schema.json';
         $decoded = self::readJson($path);
         if (! $decoded instanceof stdClass) {
@@ -43,6 +51,15 @@ final class WireValidator
 
         $this->schema = $decoded;
         $this->validator = new Validator;
+    }
+
+    public function withSheetRange(): self
+    {
+        if ($this->sheetRange) {
+            return $this;
+        }
+
+        return $this->withSheetRangeCache ??= new self($this->schemaPath, sheetRange: true);
     }
 
     private static function readJson(string $path): mixed
@@ -127,6 +144,11 @@ final class WireValidator
             && $this->isValidMessage($envelope);
     }
 
+    public function isValidDispatchRequest(stdClass $envelope): bool
+    {
+        return $this->validatorForDispatchEnvelope($envelope)->isValidRequest($envelope);
+    }
+
     public function toolInputSchema(OfficeOperation $operation): stdClass
     {
         $name = substr($operation->value, strlen('office.')).'Input';
@@ -199,6 +221,22 @@ final class WireValidator
      */
     public function parseHttpPayload(string $rawBody): array
     {
+        return $this->parseHttpPayloadWith($rawBody, allowOptInSelectors: false);
+    }
+
+    /**
+     * @return array{ok: true, request: OfficeRequest}|array{ok: false, kind: 'invalid_request'}|array{ok: false, kind: 'too_large'}|array{ok: false, kind: 'envelope', operation: OfficeOperation, error_code: ErrorCode}
+     */
+    public function parseDispatchHttpPayload(string $rawBody): array
+    {
+        return $this->parseHttpPayloadWith($rawBody, allowOptInSelectors: true);
+    }
+
+    /**
+     * @return array{ok: true, request: OfficeRequest}|array{ok: false, kind: 'invalid_request'}|array{ok: false, kind: 'too_large'}|array{ok: false, kind: 'envelope', operation: OfficeOperation, error_code: ErrorCode}
+     */
+    private function parseHttpPayloadWith(string $rawBody, bool $allowOptInSelectors): array
+    {
         if (strlen($rawBody) > self::MAX_HTTP_BODY_BYTES) {
             return ['ok' => false, 'kind' => 'too_large'];
         }
@@ -234,11 +272,12 @@ final class WireValidator
             ];
         }
 
+        $validator = $allowOptInSelectors ? $this->validatorForDispatchEnvelope($decoded) : $this;
         if (
             property_exists($decoded, 'ok')
             || property_exists($decoded, 'result')
             || property_exists($decoded, 'error')
-            || ! $this->isValidMessage($decoded)
+            || ! $validator->isValidMessage($decoded)
             || ! property_exists($decoded, 'input')
             || ! $decoded->input instanceof stdClass
         ) {
@@ -258,5 +297,18 @@ final class WireValidator
                 input: $decoded->input,
             ),
         ];
+    }
+
+    private function validatorForDispatchEnvelope(stdClass $envelope): self
+    {
+        if ($this->sheetRange || ($envelope->operation ?? null) !== OfficeOperation::Read->value) {
+            return $this;
+        }
+
+        $input = $envelope->input ?? null;
+        $selector = $input instanceof stdClass ? ($input->selector ?? null) : null;
+        $kind = $selector instanceof stdClass ? ($selector->kind ?? null) : null;
+
+        return $kind === 'sheet_range' ? $this->withSheetRange() : $this;
     }
 }

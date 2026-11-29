@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Tests\Support;
 use Illuminate\Foundation\Application;
 use Laravel\Ai\AiServiceProvider;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
+use Throwable;
 use Vaulter\Ai\AgenTools\AgenToolsServiceProvider;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
@@ -20,6 +21,7 @@ use Vaulter\Ai\Core\Operations\Read;
 use Vaulter\Ai\Core\Operations\Status;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Operations\Verify;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatTools;
 use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
@@ -62,6 +64,22 @@ abstract class OfficeTestCase extends OrchestraTestCase
     {
         $this->fixedClock = new FixedClock;
         parent::setUp();
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->app !== null && $this->app->bound(OfficeDatabase::class)) {
+            try {
+                $db = $this->app->make(OfficeDatabase::class);
+                $table = $db->table('ai_read_tokens');
+                if ($db->connection()->getSchemaBuilder()->hasTable($table)) {
+                    $db->query('ai_read_tokens')->where('selector_kind', 'sheet_range')->delete();
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        parent::tearDown();
     }
 
     /**
