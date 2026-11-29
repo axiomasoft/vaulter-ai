@@ -286,8 +286,7 @@ final readonly class OfficeCoreSchema
     {
         $conn = $this->db->connection();
         $table = $this->q(self::READ_TOKENS);
-        // @phpstan-ignore disallowed.method (The DDL lock must be the first statement after BEGIN, before any tenant context SQL.)
-        $conn->transaction(function () use ($conn, $table, $allow): void {
+        $this->db->transaction(function () use ($conn, $table, $allow): void {
             if ($conn->getDriverName() === 'pgsql') {
                 $conn->statement("LOCK TABLE {$table} IN ACCESS EXCLUSIVE MODE");
             }
@@ -302,7 +301,7 @@ final readonly class OfficeCoreSchema
                 'sqlite' => $this->rebuildSqliteReadTokens($conn, $table, $kinds),
                 default => throw new RuntimeException('Read token migration requires PostgreSQL or SQLite.'),
             };
-        }, attempts: 3);
+        });
     }
 
     private function changePostgresTokenCheck(Connection $conn, string $table, string $kinds): void

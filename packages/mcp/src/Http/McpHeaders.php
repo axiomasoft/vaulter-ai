@@ -35,16 +35,12 @@ final class McpHeaders
 
     public static function normalizeOrigin(string $origin): ?string
     {
-        $parts = parse_url(trim($origin));
-        if (! is_array($parts) || ! isset($parts['scheme'], $parts['host'])) {
+        if (preg_match('/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(\[[^\]]+\]|[^:\/?#]+)(?::(\d+))?(?:\/)?$/', trim($origin), $matches) !== 1) {
             return null;
         }
-        $scheme = strtolower($parts['scheme']);
-        $host = strtolower($parts['host']);
-        $port = isset($parts['port']) ? ':'.$parts['port'] : '';
-        if (isset($parts['path']) && $parts['path'] !== '' && $parts['path'] !== '/') {
-            return null;
-        }
+        $scheme = strtolower($matches[1]);
+        $host = strtolower($matches[2]);
+        $port = ($matches[3] ?? '') !== '' ? ':'.$matches[3] : '';
 
         return $scheme.'://'.$host.$port;
     }

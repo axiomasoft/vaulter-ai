@@ -118,13 +118,12 @@ final readonly class IntrospectOfficeToken
 
     public static function protectedResourceMetadataUrl(string $resourceUri): string
     {
-        $parts = parse_url($resourceUri);
-        if (! is_array($parts) || ! isset($parts['scheme'], $parts['host'])) {
+        if (preg_match('/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(\[[^\]]+\]|[^:\/?#]+)(?::(\d+))?(\/[^?#]*)?/', $resourceUri, $matches) !== 1) {
             return '/.well-known/oauth-protected-resource/mcp/office';
         }
-        $port = isset($parts['port']) ? ':'.$parts['port'] : '';
-        $path = $parts['path'] ?? '/mcp/office';
+        $port = ($matches[3] ?? '') !== '' ? ':'.$matches[3] : '';
+        $path = ($matches[4] ?? '') !== '' ? $matches[4] : '/mcp/office';
 
-        return $parts['scheme'].'://'.$parts['host'].$port.'/.well-known/oauth-protected-resource'.$path;
+        return $matches[1].'://'.$matches[2].$port.'/.well-known/oauth-protected-resource'.$path;
     }
 }
