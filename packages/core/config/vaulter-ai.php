@@ -22,7 +22,7 @@ return [
         'sheets' => [
             'executor' => 'laravel-ai',
             'provider_connection' => 'office_model',
-            'commands' => ['sheet.fill_formula@1'],
+            'commands' => ['sheet.fill_formula@1', 'sheet.fill_formula@2'],
             'approval' => 'human',
         ],
     ],

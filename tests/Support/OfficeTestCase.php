@@ -31,6 +31,7 @@ use Vaulter\Ai\Sheets\SheetsAiServiceProvider;
 use Vaulter\Documents\VaulterDocumentsServiceProvider;
 use Vaulter\Drive\VaulterDriveServiceProvider;
 use Vaulter\Media\VaulterMediaServiceProvider;
+use Vaulter\Sheets\Content\WorkbookCodec;
 use Vaulter\Sheets\VaulterSheetsServiceProvider;
 use Vaulter\Testing\Concerns\RefreshesDatabaseForSchemaVariant;
 use Vaulter\Testing\Concerns\UsesSuiteDatabase;
@@ -135,7 +136,11 @@ abstract class OfficeTestCase extends OrchestraTestCase
         $app['config']->set('vaulter-documents.tiptap.block_ids', true);
 
         if ($this->bootVaulterDomain && $this->bootVaulterSheets) {
-            $sheetsCli = dirname(__DIR__, 3).'/vaulter-sheets/packages/runtime/dist/cli.js';
+            $ownerSource = (new \ReflectionClass(WorkbookCodec::class))->getFileName();
+            $sheetsCli = $ownerSource === false ? '' : dirname($ownerSource, 4).'/runtime/dist/cli.js';
+            if (! is_file($sheetsCli)) {
+                $sheetsCli = dirname(__DIR__, 3).'/vaulter-sheets/packages/runtime/dist/cli.js';
+            }
             if (is_file($sheetsCli)) {
                 $app['config']->set('vaulter-sheets.runtime_command', ['node', $sheetsCli]);
             }

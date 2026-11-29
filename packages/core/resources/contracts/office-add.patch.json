@@ -1,0 +1,211 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "sheet.fill_formula@2"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/formulaAddExpression",
+    "value": {
+      "type": "object",
+      "required": [
+        "op",
+        "left_column_id",
+        "right_column_id"
+      ],
+      "properties": {
+        "op": {
+          "const": "add"
+        },
+        "left_column_id": {
+          "$ref": "#/$defs/id"
+        },
+        "right_column_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/sheetAddArguments",
+    "value": {
+      "type": "object",
+      "required": [
+        "sheet_id",
+        "table_id",
+        "scope",
+        "destination_column_id",
+        "expression"
+      ],
+      "properties": {
+        "sheet_id": {
+          "$ref": "#/$defs/id"
+        },
+        "table_id": {
+          "$ref": "#/$defs/id"
+        },
+        "scope": {
+          "const": "fixed_members"
+        },
+        "destination_column_id": {
+          "$ref": "#/$defs/id"
+        },
+        "expression": {
+          "$ref": "#/$defs/formulaAddExpression"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": [
+        "resource_id",
+        "command",
+        "read_token",
+        "arguments"
+      ],
+      "properties": {
+        "resource_id": {
+          "$ref": "#/$defs/id"
+        },
+        "command": {
+          "const": "sheet.fill_formula@2"
+        },
+        "read_token": {
+          "$ref": "#/$defs/id"
+        },
+        "arguments": {
+          "$ref": "#/$defs/sheetAddArguments"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": [
+        "command",
+        "effect",
+        "input_schema",
+        "verification"
+      ],
+      "properties": {
+        "command": {
+          "const": "sheet.fill_formula@2"
+        },
+        "effect": {
+          "const": "single_resource_write"
+        },
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "type",
+            "required",
+            "properties",
+            "additionalProperties"
+          ],
+          "properties": {
+            "type": {
+              "const": "object"
+            },
+            "additionalProperties": {
+              "const": false
+            },
+            "required": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "sheet_id",
+                  "table_id",
+                  "scope",
+                  "destination_column_id",
+                  "expression"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 5,
+              "maxItems": 5
+            },
+            "properties": {
+              "type": "object",
+              "required": [
+                "sheet_id",
+                "table_id",
+                "scope",
+                "destination_column_id",
+                "expression"
+              ],
+              "properties": {
+                "sheet_id": {
+                  "const": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "table_id": {
+                  "const": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "scope": {
+                  "const": {
+                    "type": "string",
+                    "const": "fixed_members"
+                  }
+                },
+                "destination_column_id": {
+                  "const": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "expression": {
+                  "const": {
+                    "type": "object",
+                    "required": [
+                      "op",
+                      "left_column_id",
+                      "right_column_id"
+                    ],
+                    "properties": {
+                      "op": {
+                        "type": "string",
+                        "const": "add"
+                      },
+                      "left_column_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "right_column_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "verification": {
+          "const": "formula_and_values"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

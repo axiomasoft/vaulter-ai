@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Sheets\Host;
 use stdClass;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\Sheets\Contracts\WorkbookFormulaAddition;
 use Vaulter\Sheets\Contracts\WorkbookOperations;
 use Vaulter\Sheets\Contracts\WorkbookRangeReader;
 use Vaulter\Sheets\Data\WorkbookCommand;
@@ -67,6 +68,21 @@ final readonly class DriveWorkbookOperations implements DriveExtension
         string $scope,
     ): array {
         return $this->workbooks->prepareFormula($this->context, $node, $table, $destination, $left, $right, $scope);
+    }
+
+    public function supportsAddition(): bool
+    {
+        return $this->workbooks instanceof WorkbookFormulaAddition;
+    }
+
+    /** @return array<mixed> */
+    public function prepareAddition(string $node, string $table, string $destination, string $left, string $right): array
+    {
+        if (! $this->workbooks instanceof WorkbookFormulaAddition) {
+            throw new WorkbookProblem('unsupported_content', 422);
+        }
+
+        return $this->workbooks->prepareAddition($this->context, $node, $table, $destination, $left, $right);
     }
 
     /** @return array<mixed> */

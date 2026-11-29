@@ -8,7 +8,9 @@ use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Str;
+use ReflectionClass;
 use stdClass;
+use Symfony\Component\Process\Process;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -124,6 +126,41 @@ final readonly class SheetCommandFixture
         $grant = $this->drive->access()->grant($this->drive->root()->id, new GrantInput(Subject::ofModel($this->actor), RoleRegistry::READER));
 
         return $grant->id;
+    }
+
+    public function assertColdReopen(string $scenario): void
+    {
+        $codec = $this->app->make(WorkbookCodec::class);
+        $committedWorkbook = $codec->snapshot($this->snapshot()->content);
+
+        $tmp = sys_get_temp_dir().'/vaulter-ai-sheets-browser-'.bin2hex(random_bytes(4));
+        mkdir($tmp, 0775, true);
+        $source = (new ReflectionClass(WorkbookCodec::class))->getFileName();
+        $sheetsRepo = $source === false ? '' : dirname($source, 5);
+        if (! is_file($sheetsRepo.'/packages/vue/dist/vaulter-sheets-vue.js')) {
+            $sheetsRepo = dirname(__DIR__, 5).'/vaulter-sheets';
+        }
+
+        try {
+            file_put_contents($tmp.'/workbook.json', json_encode($committedWorkbook, JSON_THROW_ON_ERROR));
+
+            $ownerScript = __DIR__.'/Browser/reopen_check.mjs';
+            expect(is_file($ownerScript))->toBeTrue();
+
+            $proc = new Process(
+                ['node', $ownerScript, $tmp.'/workbook.json', $sheetsRepo, $this->node->id, $scenario],
+                $sheetsRepo,
+                ['APP_ENV' => 'testing'],
+                timeout: 60,
+            );
+            $proc->run();
+            expect($proc->getExitCode())->toBe(0, $proc->getOutput()."\n".$proc->getErrorOutput());
+        } finally {
+            foreach (glob($tmp.'/*') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($tmp);
+        }
     }
 
     public function snapshot(): DocumentSnapshot

@@ -7,10 +7,13 @@ namespace Vaulter\Ai\Sheets;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\ServiceProvider;
 use Override;
+use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Sheets\Commands\FillFormula;
+use Vaulter\Ai\Sheets\Commands\FillFormulaAddition;
+use Vaulter\Ai\Sheets\Host\SheetCommandWriteCapability;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\SheetResourceDirectory;
 use Vaulter\Ai\Sheets\Persistence\SheetsTransactionRunner;
@@ -20,7 +23,7 @@ use Vaulter\Laravel\VaulterPluginRegistrar;
 
 /**
  * Service provider for axiomasoft/vaulter-ai-sheets.
- * Registers SheetReader, FillFormula (sheet.fill_formula@1), and SheetCommandOwner.
+ * Registers the sheet reader and snapshot formula commands.
  */
 final class SheetsAiServiceProvider extends ServiceProvider
 {
@@ -34,7 +37,14 @@ final class SheetsAiServiceProvider extends ServiceProvider
         $this->app->scoped(SheetsTransactionRunner::class);
         $this->app->scoped(SheetReader::class);
         $this->app->scoped(FillFormula::class);
+        $this->app->scoped(FillFormulaAddition::class);
         $this->app->scoped(SheetCommandOwner::class);
+
+        $this->app->extend(CommandWriteCapability::class, static fn (CommandWriteCapability $fallback, Container $app): CommandWriteCapability => new SheetCommandWriteCapability(
+            $fallback,
+            $app->make(SheetDocumentAccess::class),
+            $app->make(OfficeRegistry::class),
+        ));
 
         // Keep VaulterResourceDirectory/VaulterTransactionRunner authoritative whenever vaulter-ai-documents is registered.
         $this->app->scopedIf(ResourceDirectory::class, SheetResourceDirectory::class);
@@ -57,7 +67,10 @@ final class SheetsAiServiceProvider extends ServiceProvider
         $this->callAfterResolving(OfficeRegistry::class, static function (OfficeRegistry $registry, Container $app): void {
             $registry->registerReader($app->make(SheetReader::class));
             $registry->registerCommand($app->make(FillFormula::class));
-            $registry->registerOwner(FillFormula::COMMAND, 'snapshot', $app->make(SheetCommandOwner::class));
+            $registry->registerCommand($app->make(FillFormulaAddition::class));
+            $owner = $app->make(SheetCommandOwner::class);
+            $registry->registerOwner(FillFormula::COMMAND, 'snapshot', $owner);
+            $registry->registerOwner(FillFormulaAddition::COMMAND, 'snapshot', $owner);
         });
     }
 }

@@ -1,0 +1,477 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Config;
+use Vaulter\Ai\Core\Actions\ResolveProposal;
+use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Data\ReadPage;
+use Vaulter\Ai\Core\Enums\ErrorCode;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\ReadTokens;
+use Vaulter\Ai\Core\Protocol\WireValidator;
+use Vaulter\Ai\Core\Workspace\ChatTools;
+use Vaulter\Ai\Core\Workspace\ProposalDiffBuilder;
+use Vaulter\Ai\Sheets\Host\DriveWorkbookOperations;
+use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
+use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
+use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Vaulter\Collaboration\VaulterCollaborationServiceProvider;
+use Vaulter\Documents\Facades\Documents;
+use Vaulter\Schema\SchemaHelpers;
+use Vaulter\Sheets\Contracts\WorkbookOperations;
+use Vaulter\Sheets\Data\WorkbookCommand;
+
+class AdditionOfficeTestCase extends OfficeTestCase
+{
+    protected function getPackageProviders($app): array
+    {
+        return [...parent::getPackageProviders($app), VaulterCollaborationServiceProvider::class];
+    }
+
+    /** @param Application $app */
+    protected function defineEnvironment($app): void
+    {
+        parent::defineEnvironment($app);
+        $app['config']->set('vaulter.modules.collaboration', true);
+        $app['config']->set('vaulter.modules.sheets-realtime', true);
+        $app['config']->set('vaulter-sheets.realtime.url', 'ws://localhost:3101');
+    }
+}
+
+uses(AdditionOfficeTestCase::class);
+
+function additionBudget(): array
+{
+    return json_decode(file_get_contents(__DIR__.'/Fixtures/budget-v2.json'), true, flags: JSON_THROW_ON_ERROR);
+}
+
+function additionSelector(?array $rows = ['jan', 'feb'], array $columns = ['rent', 'utilities', 'expenses']): stdClass
+{
+    return (object) [
+        'kind' => 'sheet_table', 'sheet_id' => 'budget', 'table_id' => 'monthly',
+        'columns' => $columns, ...($rows === null ? [] : ['row_ids' => $rows]),
+    ];
+}
+
+function additionArguments(string $op = 'add', string $scope = 'fixed_members'): stdClass
+{
+    return (object) [
+        'sheet_id' => 'budget', 'table_id' => 'monthly', 'scope' => $scope,
+        'destination_column_id' => $op === 'subtract' ? 'balance' : 'expenses',
+        'expression' => (object) [
+            'op' => $op, 'left_column_id' => $op === 'subtract' ? 'income' : 'rent',
+            'right_column_id' => $op === 'subtract' ? 'rent' : 'utilities',
+        ],
+    ];
+}
+
+function prepareAdditionInput(string $token, ?stdClass $arguments = null): array
+{
+    return ['command' => 'sheet.fill_formula@2', 'read_token' => $token, 'arguments' => $arguments ?? additionArguments()];
+}
+
+test('Budget computes 450/390 and 600/550 through approved Office commands, preserving March', function (bool $browser): void {
+    $fixture = new SheetCommandFixture($this->app, automatic: false, workbook: additionBudget());
+    $fixture->authorizeHttp();
+    $call = function (OfficeOperation $operation, array $input) use ($fixture): array {
+        return $this->postJson('/api/vaulter-ai/v1/operations', [
+            'version' => 1, 'operation' => $operation->value,
+            'input' => ['resource_id' => $fixture->node->id] + $input,
+        ], ['Authorization' => 'Bearer scenario-test-token'])->assertOk()->json();
+    };
+
+    expect([$fixture->snapshot()->epoch, $fixture->snapshot()->stateVersion])->toBe([0, 1]);
+    $describe = $call(OfficeOperation::Describe, ['command' => 'sheet.fill_formula@2']);
+    $response = json_decode(json_encode($describe, JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
+    expect((new WireValidator)->withSheetAddition()->isValidMessage($response))->toBeTrue();
+
+    foreach ([
+        ['sheet.fill_formula@2', 'add', ['rent', 'utilities', 'expenses'], ['=C2+D2', '=C3+D3'], [450, 390], 840],
+        ['sheet.fill_formula@1', 'subtract', ['income', 'rent'], ['=B2-C2', '=B3-C3'], [600, 550], 1150],
+    ] as [$command, $op, $columns, $formulas, $values, $sum]) {
+        $read = $call(OfficeOperation::Read, ['selector' => additionSelector(columns: $columns)]);
+        $prepared = $call(OfficeOperation::Prepare, [
+            'command' => $command, 'read_token' => $read['result']['read_token'], 'arguments' => additionArguments($op),
+        ])['result'];
+        expect($prepared['targets'])->toBe(['jan', 'feb'])->and($prepared['approval'])->toBe('human');
+        $plan = $this->app->make(Proposals::class)->find($fixture->context, $fixture->node->id, $prepared['proposal_id']);
+        $diff = $this->app->make(ProposalDiffBuilder::class)->build($plan);
+        if ($op === 'add') {
+            expect($prepared['summary'])->toContain('E2, E3');
+            expect($diff['formula_template'])->toBe('=C{row}+D{row}')
+                ->and(array_column($diff['inputs'], 'expected_after'))->toBe([450, 390]);
+        } else {
+            expect($diff['formula_template'])->toBe('=B{row}-C{row}')
+                ->and(array_column($diff['inputs'], 'expected_after'))->toBe([]);
+        }
+
+        $scope = new CommandScope($fixture->context, $fixture->node->id, 'budget-'.$op);
+        $input = ['command_id' => $scope->commandId, 'proposal_id' => $prepared['proposal_id'], 'digest' => $prepared['digest']];
+        expect($fixture->call(OfficeOperation::Commit, $input)->errorCode)->toBe(ErrorCode::ApprovalRequired);
+        expect($this->app->make(ResolveProposal::class)->resolve(
+            $scope, $prepared['proposal_id'], $prepared['digest'], $fixture->context, true,
+        ))->toBeTrue();
+        $receipt = $call(OfficeOperation::Commit, $input)['result'];
+        expect($receipt['marker'])->toBe(['generation' => 0, 'position' => $op === 'add' ? 2 : 3]);
+        foreach (['at_commit', 'current'] as $mode) {
+            $verify = $call(OfficeOperation::Verify, ['receipt_id' => $receipt['receipt_id'], 'mode' => $mode])['result'];
+            expect($verify['outcome'])->toBe('passed')
+                ->and(array_column($verify['checks'], 'name'))->toBe(['row_ids', 'formulas', 'calculated_values', 'calculated_at', 'sum'])
+                ->and($verify['checks'][1]['actual'])->toBe($formulas)
+                ->and($verify['checks'][2]['actual'])->toBe($values)
+                ->and($verify['checks'][4]['actual'])->toBe($sum);
+        }
+    }
+
+    $this->actingAs($fixture->actor);
+    $ranges = $this->getJson('/api/vaulter-sheets/v1/workbooks/'.$fixture->node->id.'/ranges?sheet_id=budget&range=E2:F4')->assertOk()->json('data.0.cells');
+    expect(array_column($ranges, 'value'))->toBe([450, 600, 390, 550, 77, 88])
+        ->and(array_column($ranges, 'formula'))->toBe(['=C2+D2', '=B2-C2', '=C3+D3', '=B3-C3', null, null]);
+    if ($browser) {
+        $fixture->assertColdReopen('budget');
+    }
+})->with(['HTTP range' => [false], 'cold Chromium' => [true]]);
+
+test('recovers an owner receipt after response loss and verifies the applied coordinates after a structural shift', function (bool $insertRow): void {
+    Bus::fake([DispatchApprovedCommand::class]);
+    $fixture = new SheetCommandFixture($this->app, automatic: false, workbook: additionBudget());
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    $proposal = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token));
+    expect($proposal->ok)->toBeTrue();
+    $p = $proposal->result;
+
+    $catalog = $fixture->catalog();
+    $operations = $fixture->drive->actingAs($fixture->actor)->extension(DriveWorkbookOperations::class);
+    $shift = $operations->commit($fixture->node->id, new WorkbookCommand(
+        'budget-structure', 'exact_base', $catalog['marker']->generation, $catalog['etag'], [
+            (object) ['kind' => 'insert_column_before', 'sheet_id' => 'budget', 'column' => 3, 'count' => 1],
+            ...($insertRow ? [(object) ['kind' => 'insert_row_before', 'sheet_id' => 'budget', 'row' => 3, 'count' => 1]] : []),
+        ],
+    ));
+    expect($shift['state'])->toBe('committed');
+    $feb = $insertRow ? 4 : 3;
+    $marchRow = $feb + 1;
+    expect($fixture->humanSetNumber('budget', $marchRow, 6, (object) ['number' => 77], 78)['state'])->toBe('committed');
+    $scope = new CommandScope($fixture->context, $fixture->node->id, 'budget-lost-response');
+    expect($this->app->make(ResolveProposal::class)->resolve($scope, $p->proposal_id, $p->digest, $fixture->context, true))->toBeTrue();
+    $plan = $this->app->make(Proposals::class)->find($fixture->context, $fixture->node->id, $p->proposal_id)->plan;
+    $lost = $this->app->make(SheetCommandOwner::class)->commit($scope, $plan);
+    expect($lost->state)->toBe('committed');
+
+    $ownerEvidence = $operations->verify($fixture->node->id, $scope->commandId);
+    expect($ownerEvidence['checks']['formula_bindings']['rows'])->toBe([
+        ['row_id' => 'jan', 'row' => 2, 'left_column' => 4, 'right_column' => 5, 'destination_column' => 6],
+        ['row_id' => 'feb', 'row' => $feb, 'left_column' => 4, 'right_column' => 5, 'destination_column' => 6],
+    ]);
+    expect($fixture->humanSetNumber('budget', 2, 6, (object) ['formula' => '=D2+E2'], 450)['state'])->toBe('committed');
+    $position = $fixture->snapshot()->stateVersion;
+    expect($lost->marker->position)->toBe(4)->and($position)->toBe(5);
+    $status = $fixture->call(OfficeOperation::Status, ['command_id' => $scope->commandId]);
+    $retry = $fixture->call(OfficeOperation::Commit, [
+        'command_id' => $scope->commandId, 'proposal_id' => $p->proposal_id, 'digest' => $p->digest,
+    ]);
+    expect($status->result->receipt_id)->toBe($lost->receiptId)
+        ->and($retry->result->receipt_id)->toBe($lost->receiptId)
+        ->and($fixture->snapshot()->stateVersion)->toBe($position);
+
+    $schema = $this->app->make(SchemaHelpers::class);
+    expect($schema->dbConnection()->table($schema->table('sheets_commands'))
+        ->where('document_id', $fixture->snapshot()->documentId)->where('command_id', $scope->commandId)->where('state', 'committed')->count())->toBe(1);
+
+    $historical = $fixture->call(OfficeOperation::Verify, ['receipt_id' => $lost->receiptId, 'mode' => 'at_commit']);
+    $current = $fixture->call(OfficeOperation::Verify, ['receipt_id' => $lost->receiptId, 'mode' => 'current']);
+    expect($historical->result->outcome)->toBe('passed')
+        ->and($historical->result->checks[1]->actual)->toBe(['=D2+E2', "=D{$feb}+E{$feb}"])
+        ->and($current->result->outcome)->toBe('failed')
+        ->and($current->result->checks[1]->passed)->toBeFalse()
+        ->and($current->result->checks[2]->actual)->toBe([450, 390]);
+    $march = $operations->readMarkedRange($fixture->node->id, 'budget', "F{$marchRow}:G{$marchRow}", 2);
+    expect(array_column($march['ranges'][0]->cells, 'value'))->toBe([78, 88]);
+    $schema->dbConnection()->table($schema->table('sheets_commands'))->where('command_id', $scope->commandId)
+        ->update(['evidence_until' => '2000-01-01 00:00:00']);
+    expect($fixture->call(OfficeOperation::Verify, ['receipt_id' => $lost->receiptId, 'mode' => 'at_commit'])->errorCode)
+        ->toBe(ErrorCode::EvidenceUnavailable);
+})->with(['columns only' => [false], 'rows and columns' => [true]]);
+
+test('addition fails atomically when the sealed destination, operand, target, generation, or edit grant changes', function (string $change, ErrorCode $reason): void {
+    $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    $proposal = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token));
+    expect($proposal->ok)->toBeTrue();
+    $p = $proposal->result;
+    $snapshot = $fixture->snapshot();
+    match ($change) {
+        'destination' => $fixture->humanSetNumber('budget', 2, 5, null, 450),
+        'operand' => $fixture->humanSetNumber('budget', 2, 3, (object) ['number' => 400], 401),
+        'row' => $fixture->removeTableRow('budget', 'monthly', 'jan'),
+        'generation' => Documents::in($fixture->drive->actingAs($fixture->actor))->restore(
+            $fixture->node->id, $snapshot->headRevisionId, $snapshot->stateVersion,
+        ),
+        'edit' => $fixture->downgradeToReader(),
+    };
+    $before = $fixture->snapshot();
+    $result = $fixture->call(OfficeOperation::Commit, ['command_id' => 'add-refused-'.$change, 'proposal_id' => $p->proposal_id, 'digest' => $p->digest]);
+    expect($result->errorCode)->toBe($reason)
+        ->and($fixture->snapshot()->stateVersion)->toBe($before->stateVersion)
+        ->and($fixture->snapshot()->content->contentHash())->toBe($before->content->contentHash());
+})->with([
+    ['destination', ErrorCode::PreconditionFailed], ['operand', ErrorCode::PreconditionFailed],
+    ['row', ErrorCode::PreconditionFailed], ['generation', ErrorCode::GenerationChanged], ['edit', ErrorCode::ResourceUnavailable],
+]);
+
+test('addition requires explicit selected rows, complete columns, and a current typed token', function (): void {
+    Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
+    $officeDb = $this->app->make(OfficeDatabase::class);
+    $before = $officeDb->query('ai_proposals')->where('resource_id', $fixture->node->id)->count();
+
+    foreach ([
+        [additionSelector(null), [], ErrorCode::InvalidInput],
+        [additionSelector(columns: ['rent', 'utilities']), [], ErrorCode::PreconditionFailed],
+        [additionSelector(), ['limit' => 1], ErrorCode::PreconditionFailed],
+        [(object) ['kind' => 'sheet_catalog'], [], ErrorCode::PreconditionFailed],
+        [(object) ['kind' => 'sheet_range', 'sheet_id' => 'budget', 'range' => 'C2:E3'], [], ErrorCode::PreconditionFailed],
+    ] as [$selector, $options, $reason]) {
+        $read = $fixture->call(OfficeOperation::Read, ['selector' => $selector] + $options);
+        expect($read->ok)->toBeTrue(json_encode($read->toArray(), JSON_THROW_ON_ERROR));
+        expect($fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token))->errorCode)->toBe($reason);
+    }
+
+    $repeat = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(['jan', 'jan'])]);
+    expect($repeat->errorCode)->toBe(ErrorCode::InvalidInput);
+
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(columns: ['rent', 'utilities', 'expenses', 'income'])]);
+    $token = $read->result->read_token;
+    $foreign = new SheetCommandFixture($this->app, workbook: additionBudget());
+    expect($foreign->call(OfficeOperation::Prepare, prepareAdditionInput($token))->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    foreach ([additionArguments('subtract'), additionArguments(scope: 'current_rows')] as $arguments) {
+        expect($fixture->call(OfficeOperation::Prepare, prepareAdditionInput($token, $arguments))->errorCode)->toBe(ErrorCode::InvalidInput);
+    }
+    expect($fixture->call(OfficeOperation::Prepare, ['command' => 'sheet.fill_formula@1'] + prepareAdditionInput($token))->errorCode)->toBe(ErrorCode::InvalidInput);
+
+    $tokens = $this->app->make(ReadTokens::class);
+    $current = $tokens->verify($fixture->context, $token, $fixture->node->id);
+    $oldDependencies = $current->dependencies;
+    unset($oldDependencies['row_contents']);
+    $oldToken = $tokens->issue($fixture->context, $fixture->node->id, new ReadPage(
+        $current->marker, new stdClass, false, null, 'sheet_table', $current->schemaRevision, true, $oldDependencies,
+    ), 600);
+    expect($fixture->call(OfficeOperation::Prepare, prepareAdditionInput($oldToken))->errorCode)->toBe(ErrorCode::PreconditionFailed)
+        ->and($officeDb->query('ai_proposals')->where('resource_id', $fixture->node->id)->count())->toBe($before);
+    expect($fixture->call(OfficeOperation::Prepare, [
+        'command' => 'sheet.fill_formula@1', 'read_token' => $oldToken, 'arguments' => additionArguments('subtract'),
+    ])->ok)->toBeTrue();
+
+    $catalog = $fixture->catalog();
+    $ops = $fixture->drive->actingAs($fixture->actor)->extension(DriveWorkbookOperations::class);
+    expect($ops->commit($fixture->node->id, new WorkbookCommand(
+        'same-value-new-formula', 'exact_base', $catalog['marker']->generation, $catalog['etag'], [
+            (object) ['kind' => 'set_formula', 'sheet_id' => 'budget', 'row' => 2, 'column' => 3, 'expected' => (object) ['number' => 400], 'formula' => '=200+200'],
+        ],
+    ))['state'])->toBe('committed');
+    expect($fixture->call(OfficeOperation::Prepare, prepareAdditionInput($token))->errorCode)->toBe(ErrorCode::PreconditionFailed);
+    $newRead = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    expect($fixture->call(OfficeOperation::Prepare, prepareAdditionInput($newRead->result->read_token))->ok)->toBeTrue();
+    expect($fixture->humanSetNumber('budget', 2, 5, null, 450)['state'])->toBe('committed');
+    expect($fixture->call(OfficeOperation::Prepare, prepareAdditionInput($newRead->result->read_token))->errorCode)->toBe(ErrorCode::PreconditionFailed);
+});
+
+test('addition enforces the independent target ceiling for complete selections of 1, 20 and 21 rows', function (): void {
+    Config::set('vaulter-ai.limits.read_max_rows', 21);
+    $budget = additionBudget();
+    for ($row = 5; $row <= 21 + 1; $row++) {
+        $budget['tables'][0]['rows'][] = ['row_id' => 'row-'.$row, 'row' => $row];
+        $budget['native']['sheets']['budget']['cellData'][$row - 1] = [2 => ['t' => 2, 'v' => 400], 3 => ['t' => 2, 'v' => 50]];
+    }
+    $fixture = new SheetCommandFixture($this->app, workbook: $budget);
+    $rows = array_column($budget['tables'][0]['rows'], 'row_id');
+    foreach ([1, 20, 21] as $count) {
+        $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(array_slice($rows, 0, $count)), 'limit' => $count]);
+        expect($read->ok)->toBeTrue()->and($read->result->truncated)->toBeFalse();
+        $proposal = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token));
+        if ($count === 21) {
+            expect($proposal->errorCode)->toBe(ErrorCode::LimitExceeded);
+        } else {
+            expect($proposal->result->targets)->toBe(array_slice($rows, 0, $count));
+        }
+    }
+    expect($this->app->make(OfficeDatabase::class)->query('ai_proposals')->count())->toBe(2);
+});
+
+test('addition rejects non-numeric typed operands', function (array $operand): void {
+    $budget = additionBudget();
+    $budget['native']['sheets']['budget']['cellData'][1][2] = $operand;
+    $fixture = new SheetCommandFixture($this->app, workbook: $budget);
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    expect($read->ok)->toBeTrue();
+    expect($fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token))->errorCode)->toBe(ErrorCode::UnsupportedContent);
+})->with([
+    'boolean' => [['t' => 3, 'v' => 1]],
+    'numeric text' => [['t' => 1, 'v' => '400']],
+    'formula error' => [['f' => '=1/0']],
+]);
+
+test('authorized editors get snapshot formula commands, journal rejects them, and viewer ACL wins', function (bool $legacy): void {
+    $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
+    $this->actingAs($fixture->actor);
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(columns: ['rent', 'utilities', 'expenses', 'income'])]);
+    $token = $read->result->read_token;
+    $pending = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($token))->result;
+    $tools = $this->app->make(ChatTools::class);
+    $catalog = $tools->catalog($fixture->context, [$fixture->node->id]);
+    expect(array_keys($catalog['office_describe']['commands'][$fixture->node->id]))->toBe([
+        'sheet.fill_formula@1', 'sheet.fill_formula@2',
+    ]);
+
+    expect((new WireValidator)->isValidToolArguments(
+        (object) (['resource_id' => $fixture->node->id] + prepareAdditionInput($token)),
+        $catalog['office_prepare']['input_schema'],
+    ))->toBeTrue();
+
+    $workbookUrl = '/api/vaulter-sheets/v1/workbooks/'.$fixture->node->id;
+    $this->putJson($workbookUrl.'/realtime/profile', ['mode' => 'journal'], ['If-Match' => $fixture->catalog()['etag']])->assertOk();
+    if ($legacy) {
+        $owner = $this->app->make(WorkbookOperations::class);
+        $previous = Mockery::mock(WorkbookOperations::class);
+        $previous->shouldReceive('catalog')->andReturnUsing($owner->catalog(...));
+        $previous->shouldReceive('status')->andReturnUsing($owner->status(...));
+        $this->app->instance(WorkbookOperations::class, $previous);
+    }
+    $baseline = $fixture->snapshot();
+    $schema = $this->app->make(SchemaHelpers::class);
+    $ownerCommands = $schema->dbConnection()->table($schema->table('sheets_commands'))->where('document_id', $baseline->documentId);
+    expect($ownerCommands->count())->toBe(0);
+    foreach (['sheet.fill_formula@1' => 'subtract', 'sheet.fill_formula@2' => 'add'] as $command => $op) {
+        expect($fixture->call(OfficeOperation::Describe, ['command' => $command])->errorCode)->toBe(ErrorCode::UnsupportedContent)
+            ->and($fixture->call(OfficeOperation::Prepare, [
+                'command' => $command, 'read_token' => $token, 'arguments' => additionArguments($op),
+            ])->errorCode)->toBe(ErrorCode::UnsupportedContent);
+    }
+    expect($tools->catalog($fixture->context, [$fixture->node->id]))->not->toHaveKey('office_describe');
+    expect($fixture->call(OfficeOperation::Commit, [
+        'command_id' => 'add-in-journal', 'proposal_id' => $pending->proposal_id, 'digest' => $pending->digest,
+    ])->errorCode)->toBe(ErrorCode::UnsupportedContent)
+        ->and($fixture->snapshot()->stateVersion)->toBe($baseline->stateVersion)
+        ->and($ownerCommands->count())->toBe(0);
+
+    $fixture->downgradeToReader();
+    foreach (['sheet.fill_formula@1' => 'subtract', 'sheet.fill_formula@2' => 'add'] as $command => $op) {
+        expect($fixture->call(OfficeOperation::Describe, ['command' => $command])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+            ->and($fixture->call(OfficeOperation::Prepare, ['command' => $command] + prepareAdditionInput($token, additionArguments($op)))->errorCode)
+            ->toBe(ErrorCode::ResourceUnavailable);
+    }
+})->with(['addition owner' => [false], 'legacy owner' => [true]]);
+
+test('addition preserves positional expectations for reserved IDs and doubles a repeated operand', function (bool $reserved): void {
+    $budget = additionBudget();
+    $budget['native']['sheets']['budget']['cellData'][1][2] = ['f' => '=200+200'];
+    if ($reserved) {
+        $budget['tables'][0]['columns'][2]['column_id'] = 'left';
+        $budget['tables'][0]['columns'][3]['column_id'] = 'right';
+    }
+    $fixture = new SheetCommandFixture($this->app, workbook: $budget);
+    $selection = $reserved ? ['right', 'left', 'expenses'] : ['rent', 'expenses'];
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(['jan'], $selection)]);
+    expect($read->ok)->toBeTrue();
+    $arguments = additionArguments();
+    $arguments->expression->left_column_id = $selection[0];
+    $arguments->expression->right_column_id = $reserved ? 'left' : 'rent';
+    $prepared = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token, $arguments));
+    expect($prepared->ok)->toBeTrue();
+    $commit = $fixture->call(OfficeOperation::Commit, [
+        'command_id' => 'add-id-variants', 'proposal_id' => $prepared->result->proposal_id, 'digest' => $prepared->result->digest,
+    ]);
+    expect($commit->ok)->toBeTrue();
+    $verify = $fixture->call(OfficeOperation::Verify, ['receipt_id' => $commit->result->receipt_id, 'mode' => 'at_commit']);
+    expect($verify->result->outcome)->toBe('passed')
+        ->and($verify->result->checks[1]->actual)->toBe([$reserved ? '=D2+C2' : '=C2+C2'])
+        ->and($verify->result->checks[2]->actual)->toBe([$reserved ? 450 : 800]);
+})->with(['reserved IDs' => [true], 'ordinary repeated ID' => [false]]);
+
+test('addition distinguishes a spill operand from a literal or formula with the same value', function (?array $source, ?int $literal, ?string $formula): void {
+    $budget = additionBudget();
+    if ($source === null) {
+        $budget['native']['sheets']['budget']['cellData'][1][2] = ['f' => '=SEQUENCE(3)'];
+        unset($budget['native']['sheets']['budget']['cellData'][2][2], $budget['native']['sheets']['budget']['cellData'][3][2]);
+    } else {
+        $budget['native']['sheets']['budget']['cellData'][3][2] = $source;
+    }
+    $fixture = new SheetCommandFixture($this->app, workbook: $budget);
+    $fixture->authorizeHttp();
+    $ops = $fixture->drive->actingAs($fixture->actor)->extension(DriveWorkbookOperations::class);
+    $cell = $ops->readMarkedRange($fixture->node->id, 'budget', 'C4', 1)['ranges'][0]->cells[0];
+    expect([$cell->formula, $cell->literal, $cell->value])->toBe([$formula, $literal, 3]);
+
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector(['mar'])]);
+    expect($read->ok)->toBeTrue();
+    $response = $this->postJson('/api/vaulter-ai/v1/operations', [
+        'version' => 1, 'operation' => OfficeOperation::Prepare->value,
+        'input' => ['resource_id' => $fixture->node->id] + prepareAdditionInput($read->result->read_token),
+    ], ['Authorization' => 'Bearer scenario-test-token']);
+    if ($source === null) {
+        $response->assertUnprocessable()->assertJsonPath('error.code', 'unsupported_content');
+
+        return;
+    }
+
+    $response->assertOk();
+    $commit = $fixture->call(OfficeOperation::Commit, [
+        'command_id' => 'add-owned-operand', 'proposal_id' => $response->json('result.proposal_id'), 'digest' => $response->json('result.digest'),
+    ]);
+    expect($commit->ok)->toBeTrue();
+    $verify = $fixture->call(OfficeOperation::Verify, ['receipt_id' => $commit->result->receipt_id, 'mode' => 'at_commit']);
+    expect($verify->result->outcome)->toBe('passed')
+        ->and($verify->result->checks[4]->actual)->toBe(33);
+})->with([
+    'spill from SEQUENCE' => [null, null, null],
+    'numeric literal' => [['t' => 2, 'v' => 3], 3, null],
+    'formula' => [['f' => '=1+2'], null, '=1+2'],
+]);
+
+test('addition rejects a non-finite verification sum at prepare even when each result is finite', function (): void {
+    $budget = additionBudget();
+    foreach ([1, 2] as $row) {
+        $budget['native']['sheets']['budget']['cellData'][$row][2] = ['t' => 2, 'v' => 1e308];
+        $budget['native']['sheets']['budget']['cellData'][$row][3] = ['t' => 2, 'v' => 0];
+    }
+    $fixture = new SheetCommandFixture($this->app, workbook: $budget);
+    $fixture->authorizeHttp();
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    expect($read->ok)->toBeTrue();
+    $this->postJson('/api/vaulter-ai/v1/operations', [
+        'version' => 1, 'operation' => OfficeOperation::Prepare->value,
+        'input' => ['resource_id' => $fixture->node->id] + prepareAdditionInput($read->result->read_token),
+    ], ['Authorization' => 'Bearer scenario-test-token'])->assertUnprocessable()->assertJsonPath('error.code', 'unsupported_content');
+});
+
+test('Office serializes a typed current verification error when the sum overflows after commit', function (): void {
+    $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
+    $fixture->authorizeHttp();
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => additionSelector()]);
+    $prepare = $fixture->call(OfficeOperation::Prepare, prepareAdditionInput($read->result->read_token));
+    $commit = $fixture->call(OfficeOperation::Commit, [
+        'command_id' => 'add-later-sum-overflow', 'proposal_id' => $prepare->result->proposal_id, 'digest' => $prepare->result->digest,
+    ]);
+    expect($commit->ok)->toBeTrue();
+
+    foreach ([2 => [400, 50], 3 => [350, 40]] as $row => [$rent, $utilities]) {
+        expect($fixture->humanSetNumber('budget', $row, 3, (object) ['number' => $rent], 1e308)['state'])->toBe('committed')
+            ->and($fixture->humanSetNumber('budget', $row, 4, (object) ['number' => $utilities], 0)['state'])->toBe('committed');
+    }
+
+    $input = ['resource_id' => $fixture->node->id, 'receipt_id' => $commit->result->receipt_id];
+    $verify = fn (string $mode) => $this->postJson('/api/vaulter-ai/v1/operations', [
+        'version' => 1, 'operation' => OfficeOperation::Verify->value, 'input' => $input + ['mode' => $mode],
+    ], ['Authorization' => 'Bearer scenario-test-token']);
+    $verify('current')->assertUnprocessable()->assertExactJson([
+        'version' => 1, 'operation' => OfficeOperation::Verify->value, 'ok' => false,
+        'error' => ['code' => 'unsupported_content', 'retryable' => false, 'next_action' => 'stop'],
+    ]);
+    $verify('at_commit')->assertOk()->assertJsonPath('result.outcome', 'passed')->assertJsonPath('result.checks.4.actual', 840);
+});

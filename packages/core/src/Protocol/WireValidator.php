@@ -29,16 +29,21 @@ final class WireValidator
 
     private readonly bool $sheetRange;
 
+    private readonly bool $sheetAddition;
+
     private readonly stdClass $schema;
 
     private readonly Validator $validator;
 
     private ?self $withSheetRangeCache = null;
 
-    public function __construct(?string $schemaPath = null, bool $sheetRange = false)
+    private ?self $withSheetAdditionCache = null;
+
+    public function __construct(?string $schemaPath = null, bool $sheetRange = false, bool $sheetAddition = false)
     {
         $this->schemaPath = $schemaPath;
         $this->sheetRange = $sheetRange;
+        $this->sheetAddition = $sheetAddition;
         $path = $schemaPath ?? dirname(__DIR__, 2).'/resources/contracts/office-v1.schema.json';
         $decoded = self::readJson($path);
         if (! $decoded instanceof stdClass) {
@@ -46,7 +51,11 @@ final class WireValidator
         }
 
         if ($sheetRange) {
-            self::addSheetRange($decoded);
+            self::applyAdditions($decoded, 'office-range.patch.json');
+        }
+
+        if ($sheetAddition) {
+            self::applyAdditions($decoded, 'office-add.patch.json');
         }
 
         $this->schema = $decoded;
@@ -59,7 +68,16 @@ final class WireValidator
             return $this;
         }
 
-        return $this->withSheetRangeCache ??= new self($this->schemaPath, sheetRange: true);
+        return $this->withSheetRangeCache ??= new self($this->schemaPath, sheetRange: true, sheetAddition: $this->sheetAddition);
+    }
+
+    public function withSheetAddition(): self
+    {
+        if ($this->sheetAddition) {
+            return $this;
+        }
+
+        return $this->withSheetAdditionCache ??= new self($this->schemaPath, sheetRange: $this->sheetRange, sheetAddition: true);
     }
 
     private static function readJson(string $path): mixed
@@ -76,11 +94,11 @@ final class WireValidator
         }
     }
 
-    private static function addSheetRange(stdClass $schema): void
+    private static function applyAdditions(stdClass $schema, string $file): void
     {
-        $patch = self::readJson(dirname(__DIR__, 2).'/resources/contracts/office-range.patch.json');
+        $patch = self::readJson(dirname(__DIR__, 2).'/resources/contracts/'.$file);
         if (! is_array($patch) || $patch === []) {
-            throw new RuntimeException('Office sheet_range schema patch must be a nonempty list.');
+            throw new RuntimeException("Office schema patch [{$file}] must be a nonempty list.");
         }
 
         // This patch only adds named properties and appends alternatives to existing arrays.
@@ -92,7 +110,7 @@ final class WireValidator
                 || ! str_starts_with($addition->path, '/$defs/')
                 || ! property_exists($addition, 'value')
             ) {
-                throw new RuntimeException('Invalid addition in Office sheet_range schema patch.');
+                throw new RuntimeException("Invalid addition in Office schema patch [{$file}].");
             }
 
             $parts = explode('/', substr($addition->path, 1));
@@ -301,11 +319,16 @@ final class WireValidator
 
     private function validatorForDispatchEnvelope(stdClass $envelope): self
     {
-        if ($this->sheetRange || ($envelope->operation ?? null) !== OfficeOperation::Read->value) {
+        $input = $envelope->input ?? null;
+        $operation = $envelope->operation ?? null;
+        if ($input instanceof stdClass && ($input->command ?? null) === 'sheet.fill_formula@2'
+            && ($operation === OfficeOperation::Describe->value || $operation === OfficeOperation::Prepare->value)) {
+            return $this->withSheetAddition();
+        }
+        if ($operation !== OfficeOperation::Read->value) {
             return $this;
         }
 
-        $input = $envelope->input ?? null;
         $selector = $input instanceof stdClass ? ($input->selector ?? null) : null;
         $kind = $selector instanceof stdClass ? ($selector->kind ?? null) : null;
 

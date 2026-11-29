@@ -3,17 +3,18 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Config;
-use Symfony\Component\Process\Process;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
 use Vaulter\Ai\Core\Protocol\WireValidator;
+use Vaulter\Ai\Core\Workspace\ChatTools;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Database\VaulterDatabase;
-use Vaulter\Sheets\Content\WorkbookCodec;
+use Vaulter\Sheets\Contracts\WorkbookFormulaAddition;
+use Vaulter\Sheets\Contracts\WorkbookOperations;
 
 uses(OfficeTestCase::class);
 
@@ -484,33 +485,7 @@ test('committed spreadsheet workbook reopens cold in headless Chromium with Vaul
     ]);
     expect($commit->ok)->toBeTrue();
 
-    $codec = $this->app->make(WorkbookCodec::class);
-    $committedWorkbook = $codec->snapshot($fixture->snapshot()->content);
-
-    $tmp = sys_get_temp_dir().'/vaulter-ai-sheets-browser-'.bin2hex(random_bytes(4));
-    mkdir($tmp, 0775, true);
-    $sheetsRepo = dirname(__DIR__, 4).'/vaulter-sheets';
-
-    try {
-        file_put_contents($tmp.'/workbook.json', json_encode($committedWorkbook, JSON_THROW_ON_ERROR));
-
-        $ownerScript = __DIR__.'/Support/Browser/reopen_check.mjs';
-        expect(is_file($ownerScript))->toBeTrue();
-
-        $proc = new Process(
-            ['node', $ownerScript, $tmp.'/workbook.json', $sheetsRepo, $fixture->node->id],
-            $sheetsRepo,
-            ['APP_ENV' => 'testing'],
-            timeout: 60,
-        );
-        $proc->run();
-        expect($proc->getExitCode())->toBe(0, $proc->getOutput()."\n".$proc->getErrorOutput());
-    } finally {
-        foreach (glob($tmp.'/*') ?: [] as $file) {
-            @unlink($file);
-        }
-        @rmdir($tmp);
-    }
+    $fixture->assertColdReopen('fixed-members');
 });
 
 test('22x3 workbook slices requested rows and columns with limit=1 over PHP and HTTP without limit_exceeded', function (string $transport): void {
@@ -609,3 +584,47 @@ test('22x3 workbook slices requested rows and columns with limit=1 over PHP and 
         ->and($verifyCurrent['result']['checks'][1]['actual'])->toBe(['=C16-B16'])
         ->and($verifyCurrent['result']['checks'][2]['actual'])->toBe([35]);
 })->with(['php', 'http']);
+
+test('a legacy workbook port advertises and prepares @1 only, and editor authorization precedes capability', function (): void {
+    $fixture = new SheetCommandFixture($this->app, automatic: true);
+    $owner = $this->app->make(WorkbookOperations::class);
+    $legacy = Mockery::mock(WorkbookOperations::class);
+    $legacy->shouldReceive('catalog')->andReturnUsing($owner->catalog(...));
+    $legacy->shouldReceive('readTable')->andReturnUsing($owner->readTable(...));
+    $legacy->shouldReceive('prepareFormula')->andReturnUsing($owner->prepareFormula(...));
+    $this->app->instance(WorkbookOperations::class, $legacy);
+    expect($legacy)->not->toBeInstanceOf(WorkbookFormulaAddition::class);
+
+    $old = 'sheet.fill_formula@1';
+    $new = 'sheet.fill_formula@2';
+    $catalog = $this->app->make(ChatTools::class)->catalog($fixture->context, [$fixture->node->id]);
+    expect(array_keys($catalog['office_describe']['commands'][$fixture->node->id]))->toBe([$old]);
+    expect($fixture->call(OfficeOperation::Describe, ['command' => $old])->ok)->toBeTrue()
+        ->and($fixture->call(OfficeOperation::Describe, ['command' => $new])->errorCode)->toBe(ErrorCode::UnsupportedContent);
+
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => (object) [
+        'kind' => 'sheet_table', 'sheet_id' => 'expenses', 'table_id' => 'costs',
+        'columns' => ['plan', 'actual', 'delta'], 'row_ids' => ['r-telecom'],
+    ]]);
+    expect($read->ok)->toBeTrue();
+    $arguments = (object) [
+        'sheet_id' => 'expenses', 'table_id' => 'costs', 'scope' => 'fixed_members', 'destination_column_id' => 'delta',
+        'expression' => (object) ['op' => 'subtract', 'left_column_id' => 'actual', 'right_column_id' => 'plan'],
+    ];
+    $input = ['read_token' => $read->result->read_token, 'arguments' => $arguments];
+    expect($fixture->call(OfficeOperation::Prepare, ['command' => $old] + $input)->ok)->toBeTrue();
+    $arguments->expression->op = 'add';
+    expect($fixture->call(OfficeOperation::Prepare, ['command' => $new] + $input)->errorCode)->toBe(ErrorCode::UnsupportedContent);
+
+    Config::set('vaulter-ai.profiles.sheets.commands', [$old]);
+    expect($fixture->call(OfficeOperation::Describe, ['command' => $new])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+        ->and($fixture->call(OfficeOperation::Prepare, ['command' => $new] + $input)->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    Config::set('vaulter-ai.profiles.sheets.commands', [$old, $new]);
+
+    $fixture->downgradeToReader();
+    foreach ([$old => 'subtract', $new => 'add'] as $command => $op) {
+        $arguments->expression->op = $op;
+        expect($fixture->call(OfficeOperation::Describe, ['command' => $command])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+            ->and($fixture->call(OfficeOperation::Prepare, ['command' => $command] + $input)->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    }
+});

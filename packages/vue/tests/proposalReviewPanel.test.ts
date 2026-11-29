@@ -315,3 +315,33 @@ describe('@vaulter/ai-vue ProposalCard and ProposalReviewPanel', () => {
     )
   })
 })
+
+it('shows the addition template and the expected result for each proposed row', () => {
+  const wrapper = mount(ProposalCard, {
+    props: {
+      proposal: makeProposal({
+        diff: {
+          kind: 'sheet_fill_formula',
+          sheet_id: 'budget',
+          table_id: 'monthly',
+          scope: 'fixed_members',
+          row_ids: ['jan', 'feb'],
+          destination_column_id: 'expenses',
+          destination_column_letter: 'E',
+          left_column_letter: 'C',
+          right_column_letter: 'D',
+          formula_template: '=C{row}+D{row}',
+          inputs: [
+            { row_id: 'jan', left: 400, right: 50, expected_after: 450 },
+            { row_id: 'feb', left: 350, right: 40, expected_after: 390 },
+          ],
+        },
+      }),
+    },
+  })
+  expect(wrapper.get('[data-testid="diff-sheet-location"] code').text()).toBe('=C{row}+D{row}')
+  expect(wrapper.findAll('[data-testid="diff-sheet-result"]').map(row => row.text())).toEqual([
+    'jan: 400 + 50 = 450',
+    'feb: 350 + 40 = 390',
+  ])
+})

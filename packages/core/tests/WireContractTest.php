@@ -440,3 +440,32 @@ test('a cached operations controller takes its authentication resolver from the 
         expect($response->getStatusCode())->toBe(401)->and($resolver->calls)->toBe(1);
     }
 });
+
+test('sheet addition opts in to closed @2 wire shapes while preserving the frozen @1 contract', function (): void {
+    $fixtures = json_decode(file_get_contents(dirname(__DIR__, 2).'/sheets/tests/Fixtures/office-cases.json'), false, 512, JSON_THROW_ON_ERROR);
+    $base = new WireValidator;
+    $addition = $base->withSheetAddition();
+    expect($base->isValidMessage($fixtures->describe_add_result))->toBeFalse()
+        ->and($addition->isValidMessage($fixtures->describe_add_result))->toBeTrue()
+        ->and($addition->isValidRequest($fixtures->prepare_add))->toBeTrue()
+        ->and($addition->isValidRequest($fixtures->prepare_subtract))->toBeTrue()
+        ->and($base->isValidDispatchRequest($fixtures->prepare_add))->toBeTrue()
+        ->and($base->parseHttpPayload(json_encode($fixtures->prepare_add, JSON_THROW_ON_ERROR))['ok'])->toBeFalse()
+        ->and($base->parseDispatchHttpPayload(json_encode($fixtures->prepare_add, JSON_THROW_ON_ERROR))['ok'])->toBeTrue();
+
+    foreach ([
+        static fn (stdClass $args) => $args->scope = 'current_rows',
+        static fn (stdClass $args) => $args->expression->op = 'subtract',
+        static fn (stdClass $args) => $args->expression->formula = '=C2+D2',
+        static fn (stdClass $args) => $args->unexpected = true,
+    ] as $mutate) {
+        $request = json_decode(json_encode($fixtures->prepare_add, JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
+        $mutate($request->input->arguments);
+        expect($base->isValidDispatchRequest($request))->toBeFalse();
+    }
+    $fixtures->prepare_subtract->input->arguments->expression->op = 'add';
+    expect($addition->isValidRequest($fixtures->prepare_subtract))->toBeFalse();
+
+    $fixtures->describe_add_result->result->input_schema->properties->expression->properties->op->const = 'subtract';
+    expect($addition->isValidMessage($fixtures->describe_add_result))->toBeFalse();
+});

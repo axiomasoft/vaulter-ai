@@ -308,6 +308,7 @@ final readonly class SheetReader implements ResourceReader
         $rows = [];
         $resolvedRowIds = [];
         $rowValues = [];
+        $rowContents = [];
         foreach ($slicedBindings as $binding) {
             if (! is_int($binding->row ?? null) || ! is_string($binding->row_id ?? null)) {
                 continue;
@@ -323,6 +324,7 @@ final readonly class SheetReader implements ResourceReader
                 $normalized = WorkbookProblemMapper::normalizeScalarCell($rawVal);
                 $values->{$colId} = $normalized;
                 $rowScalarMap[$colId] = $normalized;
+                $rowContents[$rowId][$colId] = WorkbookSnapshot::cellContent($cell);
             }
             $rows[] = (object) [
                 'row_id' => $rowId,
@@ -352,6 +354,7 @@ final readonly class SheetReader implements ResourceReader
                 'filtered' => $requestedRowIds !== null,
                 'row_ids' => $resolvedRowIds,
                 'row_values' => $rowValues,
+                'row_contents' => $rowContents,
                 'schema_version' => $resource->schemaRevision,
             ],
         );
