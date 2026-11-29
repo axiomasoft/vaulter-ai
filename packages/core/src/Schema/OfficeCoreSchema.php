@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Schema;
 
 use Illuminate\Database\Connection;
+use Illuminate\Database\Schema\Blueprint;
 use RuntimeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 
@@ -245,6 +246,32 @@ final readonly class OfficeCoreSchema
     public function allowRangeTokens(): void
     {
         $this->migrateRangeTokens(allow: true);
+    }
+
+    public function addHostPolicyRevision(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        foreach ([self::READ_TOKENS, 'ai_proposals'] as $logical) {
+            $table = $this->db->table($logical);
+            if (! $schema->hasColumn($table, 'host_policy_revision')) {
+                $schema->table($table, static function (Blueprint $columns): void {
+                    $columns->text('host_policy_revision')->nullable();
+                });
+            }
+        }
+    }
+
+    public function dropHostPolicyRevision(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        foreach ([self::READ_TOKENS, 'ai_proposals'] as $logical) {
+            $table = $this->db->table($logical);
+            if ($schema->hasColumn($table, 'host_policy_revision')) {
+                $schema->table($table, static function (Blueprint $columns): void {
+                    $columns->dropColumn('host_policy_revision');
+                });
+            }
+        }
     }
 
     public function removeRangeTokens(): void

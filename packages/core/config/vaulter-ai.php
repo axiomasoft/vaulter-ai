@@ -25,6 +25,13 @@ return [
             'commands' => ['sheet.fill_formula@1', 'sheet.fill_formula@2'],
             'approval' => 'human',
         ],
+        'office-pilot' => [
+            'executor' => 'agentools',
+            'provider_connection' => 'office_model',
+            'commands' => ['text.replace_exact@1', 'sheet.fill_formula@2'],
+            'approval' => 'human',
+            'require_host_revision' => true,
+        ],
     ],
     'limits' => [
         'search_default_limit' => 5,

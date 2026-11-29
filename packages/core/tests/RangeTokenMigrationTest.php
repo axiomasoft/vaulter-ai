@@ -14,6 +14,7 @@ use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Schema\OfficeCoreSchema;
 use Vaulter\Ai\Documents\Persistence\VaulterTransactionRunner;
@@ -79,6 +80,37 @@ function migrationReadPage(string $kind): ReadPage
     return new ReadPage(new Marker(7, 42), (object) [], false, null, $kind, '2', true, ['block_id' => 'p42']);
 }
 
+/** Write the original 14 fields as the P3 binary does on the four- and five-kind schemas. */
+function issueLegacyRangeToken(OfficeDatabase $db, CallContext $context, string $kind, int $ttl): string
+{
+    $token = 'rt-'.bin2hex(random_bytes(24));
+    $hash = hash('sha256', $token, true);
+    $page = migrationReadPage($kind);
+    $now = app(Clock::class)->now();
+    $encrypted = app(PayloadCipher::class)->encrypt(
+        ['selector_kind' => $kind, 'dependencies' => $page->selectorDependencies],
+        [$db->table('ai_read_tokens'), $context->tenantId, $context->projectScope, $context->effectiveSubject, 'book-17', bin2hex($hash)],
+    );
+    $db->query('ai_read_tokens')->insert([
+        'token_hash' => $db->binaryLiteral($hash),
+        'tenant_id' => $context->tenantId,
+        'project_scope' => $context->projectScope,
+        'effective_subject' => $context->effectiveSubject,
+        'resource_id' => 'book-17',
+        'selector_kind' => $kind,
+        'source_generation' => $page->marker->generation,
+        'source_position' => $page->marker->position,
+        'schema_revision' => $page->schemaRevision,
+        'complete_scope' => $page->completeScope,
+        'issued_at' => $db->utcTimestamp($now),
+        'expires_at' => $db->utcTimestamp($now->modify('+'.$ttl.' seconds')),
+        'key_id' => $encrypted['key_id'],
+        'encrypted_selector_dependencies' => $db->binaryLiteral($encrypted['ciphertext']),
+    ]);
+
+    return $token;
+}
+
 function assertSelectorKindCheckViolation(QueryException $exception): void
 {
     expect($exception->getMessage())->toMatch('/^SQLSTATE\[23514\]|\bCHECK constraint failed\b/i');
@@ -97,11 +129,11 @@ test('upgrades the four-kind store in place, preserves legacy tokens and indexes
 
     try {
         createLegacyReadTokenTable($db);
-        $legacy = $tokens->issue($context, 'book-17', migrationReadPage('text_block'), 600);
+        $legacy = issueLegacyRangeToken($db, $context, 'text_block', 600);
         $original = storedLegacyToken($db, $legacy);
         $legacyRecord = $tokens->verify($context, $legacy, 'book-17');
         $indexes = $conn->getSchemaBuilder()->getIndexes($db->table('ai_read_tokens'));
-        $issueRange = fn () => $tokens->issue($context, 'book-17', migrationReadPage('sheet_range'), 30);
+        $issueRange = fn () => issueLegacyRangeToken($db, $context, 'sheet_range', 30);
 
         expect(array_keys($original))->toBe([
             'token_hash', 'tenant_id', 'project_scope', 'effective_subject', 'resource_id', 'selector_kind',
@@ -126,12 +158,12 @@ test('upgrades the four-kind store in place, preserves legacy tokens and indexes
             ->toThrow(OfficeException::class, 'Resource is unavailable.');
 
         foreach (['text_outline', 'text_block', 'sheet_catalog', 'sheet_table'] as $kind) {
-            $token = $tokens->issue($context, 'book-17', migrationReadPage($kind), 600);
+            $token = issueLegacyRangeToken($db, $context, $kind, 600);
             expect($tokens->verify($context, $token, 'book-17')->selectorKind)->toBe($kind);
         }
         $range = $issueRange();
         expect($tokens->verify($context, $range, 'book-17')->selectorKind)->toBe('sheet_range')
-            ->and(fn () => $tokens->issue($context, 'book-17', migrationReadPage('unknown'), 600))
+            ->and(fn () => issueLegacyRangeToken($db, $context, 'unknown', 600))
             ->toThrow(assertSelectorKindCheckViolation(...));
 
         $conn->flushQueryLog();
@@ -177,11 +209,11 @@ test('clean install already accepts all five selector kinds and rejects other ki
     try {
         $schema->createAll();
         foreach (['text_outline', 'text_block', 'sheet_catalog', 'sheet_table', 'sheet_range'] as $kind) {
-            $token = $tokens->issue($context, 'book-17', migrationReadPage($kind), 600);
+            $token = issueLegacyRangeToken($db, $context, $kind, 600);
             expect($tokens->verify($context, $token, 'book-17')->selectorKind)->toBe($kind);
         }
 
-        expect(fn () => $tokens->issue($context, 'book-17', migrationReadPage('unknown'), 600))
+        expect(fn () => issueLegacyRangeToken($db, $context, 'unknown', 600))
             ->toThrow(assertSelectorKindCheckViolation(...))
             ->and($db->query('ai_read_tokens')->count())->toBe(5);
 
@@ -206,7 +238,7 @@ test('SQLite restores the original table, ciphertext and indexes when failure fo
     $this->app->instance(Clock::class, new FixedClock);
     $tokens = $this->app->make(ReadTokens::class);
     $context = new CallContext('tenant-a', 'budget', 'user/1');
-    $legacy = $tokens->issue($context, 'book-17', migrationReadPage('text_block'), 600);
+    $legacy = issueLegacyRangeToken($db, $context, 'text_block', 600);
     $original = storedLegacyToken($db, $legacy);
     $before = $conn->select('SELECT type, name, sql FROM sqlite_master ORDER BY type, name');
     $fail = true;
@@ -221,7 +253,7 @@ test('SQLite restores the original table, ciphertext and indexes when failure fo
     expect(fn () => $migration->up())->toThrow(RuntimeException::class, 'Injected failure')
         ->and($conn->select('SELECT type, name, sql FROM sqlite_master ORDER BY type, name'))->toEqual($before)
         ->and(storedLegacyToken($db, $legacy))->toBe($original)
-        ->and(fn () => $tokens->issue($context, 'book-17', migrationReadPage('sheet_range'), 600))
+        ->and(fn () => issueLegacyRangeToken($db, $context, 'sheet_range', 600))
         ->toThrow(assertSelectorKindCheckViolation(...));
 
     $migration->up();
@@ -288,7 +320,7 @@ test('PostgreSQL serializes a concurrent range insert with downgrade in both ord
 
     try {
         createLegacyReadTokenTable($db);
-        $legacy = $tokens->issue($context, 'book-17', migrationReadPage('text_block'), 600);
+        $legacy = issueLegacyRangeToken($db, $context, 'text_block', 600);
         $migration->up();
         $insert = <<<SQL
             INSERT INTO {$table}

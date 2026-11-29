@@ -102,52 +102,17 @@ final class StandServiceProvider extends ServiceProvider
                     ->where('run_id', $runId)
                     ->first();
                 if ($row !== null) {
-                    $actor = StandActor::query()->find($row->user_id);
-                    if ($actor === null) {
-                        return null;
-                    }
-
-                    return new CallContext(
-                        tenantId: (string) $row->tenant_id,
-                        projectScope: (string) $row->project_scope,
-                        effectiveSubject: 'user/'.$actor->getKey(),
-                        profile: (string) $row->profile,
-                        policyRevision: (string) $row->policy_revision,
-                        driveId: (string) $row->drive_id,
-                        actor: $actor,
-                    );
+                    return StandServiceProvider::liveContext($tenantId, (string) $row->project_scope, 'user/'.$row->user_id);
                 }
 
-                $runRow = DB::table('v_ai_runs')
+                $db = app(OfficeDatabase::class);
+                $run = $db->transaction(fn (): ?object => $db->query('ai_runs')
                     ->where('tenant_id', $tenantId)
                     ->where('run_id', $runId)
-                    ->first();
-                if ($runRow === null) {
-                    return null;
-                }
+                    ->first(), $tenantId);
 
-                $subject = (string) $runRow->effective_subject;
-                $actorId = str_starts_with($subject, 'user/') ? (int) substr($subject, 5) : 0;
-                $actor = StandActor::query()->find($actorId);
-                if ($actor === null) {
-                    return null;
-                }
-
-                $tokenRow = DB::table('stand_tokens')
-                    ->where('tenant_id', $tenantId)
-                    ->where('project_scope', (string) $runRow->project_scope)
-                    ->where('user_id', $actor->getKey())
-                    ->orderByDesc('created_at')
-                    ->first();
-
-                return new CallContext(
-                    tenantId: (string) $runRow->tenant_id,
-                    projectScope: (string) $runRow->project_scope,
-                    effectiveSubject: $subject,
-                    profile: $tokenRow !== null ? (string) $tokenRow->profile : 'documents',
-                    policyRevision: (string) $runRow->profile_revision,
-                    driveId: $tokenRow !== null ? (string) $tokenRow->drive_id : null,
-                    actor: $actor,
+                return $run === null ? null : StandServiceProvider::liveContext(
+                    $tenantId, (string) $run->project_scope, (string) $run->effective_subject,
                 );
             }
         });
@@ -156,51 +121,59 @@ final class StandServiceProvider extends ServiceProvider
         {
             public function resolve(string $tenantId, string $proposalId): ?CallContext
             {
-                $route = DB::table('v_ai_owner_routes')
+                $db = app(OfficeDatabase::class);
+                $proposal = $db->transaction(fn (): ?object => $db->query('ai_proposals')
                     ->where('tenant_id', $tenantId)
                     ->where('proposal_id', $proposalId)
-                    ->first();
+                    ->first(), $tenantId);
 
-                $proposalRow = DB::table('v_ai_proposals')
-                    ->where('tenant_id', $tenantId)
-                    ->where('proposal_id', $proposalId)
-                    ->first();
-
-                $source = $route ?? $proposalRow;
-                if ($source === null) {
-                    return null;
-                }
-
-                $subject = (string) $source->effective_subject;
-                $projectScope = (string) $source->project_scope;
-                $actorId = str_starts_with($subject, 'user/') ? (int) substr($subject, 5) : 0;
-                $actor = StandActor::query()->find($actorId);
-                if ($actor === null) {
-                    return null;
-                }
-
-                $command = $proposalRow !== null && is_string($proposalRow->command ?? null) ? $proposalRow->command : '';
-                $tokenRow = DB::table('stand_tokens')
-                    ->where('tenant_id', $tenantId)
-                    ->where('project_scope', $projectScope)
-                    ->where('user_id', $actor->getKey())
-                    ->orderByDesc('created_at')
-                    ->first();
-                $profile = $tokenRow !== null && is_string($tokenRow->profile ?? null) && $tokenRow->profile !== ''
-                    ? (string) $tokenRow->profile
-                    : (str_starts_with($command, 'sheet.') ? 'sheets' : 'documents');
-
-                return new CallContext(
-                    tenantId: (string) $source->tenant_id,
-                    projectScope: $projectScope,
-                    effectiveSubject: $subject,
-                    profile: $profile,
-                    policyRevision: $tokenRow !== null ? (string) $tokenRow->policy_revision : 'stand-rev-1',
-                    driveId: $tokenRow !== null ? (string) $tokenRow->drive_id : null,
-                    actor: $actor,
+                return $proposal === null ? null : StandServiceProvider::liveContext(
+                    $tenantId, (string) $proposal->project_scope, (string) $proposal->effective_subject,
                 );
             }
         });
+    }
+
+    /** Resolve the current stand membership for the initiating actor before any live Drive ACL checks. */
+    public static function liveContext(string $tenantId, string $projectScope, string $subject): ?CallContext
+    {
+        $actorId = (int) substr($subject, 5);
+        if ($actorId < 1 || $subject !== 'user/'.$actorId) {
+            return null;
+        }
+
+        $membership = DB::table('stand_tokens')
+            ->where('tenant_id', $tenantId)
+            ->where('project_scope', $projectScope)
+            ->where('user_id', $actorId)
+            ->orderByDesc('created_at')
+            ->orderBy('token_hash')
+            ->first();
+        if ($membership === null) {
+            return null;
+        }
+
+        $profile = (string) $membership->profile;
+        $revision = (string) $membership->policy_revision;
+        $driveId = (string) $membership->drive_id;
+        if ($revision === '' || $driveId === '' || $profile === '' || ! is_array(config('vaulter-ai.profiles.'.$profile))) {
+            return null;
+        }
+
+        $actor = StandActor::query()->find($actorId);
+        if ($actor === null) {
+            return null;
+        }
+
+        return new CallContext(
+            tenantId: $tenantId,
+            projectScope: $projectScope,
+            effectiveSubject: $subject,
+            profile: $profile,
+            policyRevision: $revision,
+            driveId: $driveId,
+            actor: $actor,
+        );
     }
 
     public function boot(): void
@@ -512,19 +485,12 @@ final class StandServiceProvider extends ServiceProvider
 
                         return 'No stand run context found.';
                     }
-                    $actor = StandActor::query()->find($runCtx->user_id);
-                    if ($actor === null) {
-                        return 'Actor missing.';
-                    }
-                    $context = new CallContext(
-                        tenantId: (string) $runCtx->tenant_id,
-                        projectScope: (string) $runCtx->project_scope,
-                        effectiveSubject: 'user/'.$actor->getKey(),
-                        profile: (string) $runCtx->profile,
-                        policyRevision: (string) $runCtx->policy_revision,
-                        driveId: (string) $runCtx->drive_id,
-                        actor: $actor,
+                    $context = app(RunContextResolver::class)->resolve(
+                        (string) $runCtx->tenant_id, (string) $runCtx->run_id,
                     );
+                    if ($context === null) {
+                        return 'Run context unavailable.';
+                    }
 
                     $steps = $runs->listSteps($context, (string) $runCtx->run_id);
                     $ops = array_map(static fn ($s): string => $s->operation->value, $steps);

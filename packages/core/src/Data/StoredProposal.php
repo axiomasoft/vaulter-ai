@@ -19,5 +19,7 @@ final readonly class StoredProposal
         public ?string $effectiveSubject = null,
         public ?string $tenantId = null,
         public ?string $projectScope = null,
+        public ?string $hostPolicyRevision = null,
+        public ?string $readTokenHashHex = null,
     ) {}
 }

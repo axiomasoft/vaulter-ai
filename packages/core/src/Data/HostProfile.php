@@ -25,7 +25,14 @@ final readonly class HostProfile
         public ?int $maxCostMicros = null,
         public int $inputCostMicrosPerMillion = 0,
         public int $outputCostMicrosPerMillion = 0,
+        public bool $requireHostRevision = false,
     ) {}
+
+    public function acceptsHostRevision(?string $savedRevision, CallContext $context): bool
+    {
+        return ! $this->requireHostRevision
+            || ($savedRevision !== null && $savedRevision !== '' && hash_equals($savedRevision, $context->policyRevision));
+    }
 
     public function exceedsUsageBudget(int $input, int $output): bool
     {

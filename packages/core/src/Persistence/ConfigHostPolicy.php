@@ -73,6 +73,7 @@ final readonly class ConfigHostPolicy implements HostPolicy
             maxCostMicros: $maxCost,
             inputCostMicrosPerMillion: is_int($inputRate) ? $inputRate : 0,
             outputCostMicrosPerMillion: is_int($outputRate) ? $outputRate : 0,
+            requireHostRevision: ($raw['require_host_revision'] ?? false) === true,
         );
     }
 

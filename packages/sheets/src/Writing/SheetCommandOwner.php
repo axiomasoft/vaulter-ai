@@ -129,7 +129,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $outcome = $workbooks->status($scope->resourceId, $ownerCommandId);
         } catch (WorkbookProblem $problem) {
             if ($problem->problem === 'resource_unavailable') {
-                // Distinguish revoked edit/view permission from a crash between Core route bind and owner write.
+                // The workbook owner exposes committed receipts to viewers; an unstarted command still needs edit.
                 if (! $this->access->canEdit($scope->context, $scope->resourceId)) {
                     throw OfficeException::resourceUnavailable();
                 }
@@ -138,6 +138,10 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             }
 
             throw WorkbookProblemMapper::toOfficeException($problem);
+        }
+
+        if (($outcome['command_id'] ?? null) !== $ownerCommandId) {
+            throw OfficeException::temporarilyUnavailable('Workbook owner returned a different command ID.');
         }
 
         return $this->mapOwnerOutcome($scope->commandId, $outcome);

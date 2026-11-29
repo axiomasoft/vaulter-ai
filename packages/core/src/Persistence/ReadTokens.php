@@ -63,6 +63,7 @@ final readonly class ReadTokens
                 'source_generation' => $page->marker->generation,
                 'source_position' => $page->marker->position,
                 'schema_revision' => $page->schemaRevision,
+                'host_policy_revision' => $context->policyRevision,
                 'complete_scope' => $page->completeScope,
                 'issued_at' => $this->db->utcTimestamp($now),
                 'expires_at' => $this->db->utcTimestamp($expiresAt),
@@ -86,21 +87,7 @@ final readonly class ReadTokens
         $row = $this->db->transaction(
             fn (): ?object => $this->db->query('ai_read_tokens')
                 ->where('token_hash', $this->db->binaryLiteral($tokenHash))
-                ->first([
-                    'tenant_id',
-                    'project_scope',
-                    'effective_subject',
-                    'resource_id',
-                    'selector_kind',
-                    'source_generation',
-                    'source_position',
-                    'schema_revision',
-                    'complete_scope',
-                    'issued_at',
-                    'expires_at',
-                    'key_id',
-                    'encrypted_selector_dependencies',
-                ]),
+                ->first(),
             tenantId: $context->tenantId,
         );
 
@@ -160,6 +147,7 @@ final readonly class ReadTokens
             expiresAt: $expiresAt,
             keyId: $keyId,
             dependencies: $deps,
+            hostPolicyRevision: QueryRecord::nullableString($row, 'host_policy_revision'),
         );
     }
 

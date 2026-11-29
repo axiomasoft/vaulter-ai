@@ -21,7 +21,6 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
-use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 
 /**
@@ -486,23 +485,13 @@ final readonly class StepCommitCoordinator
 
         $scope = new CommandScope($context, $resourceId, $commandId);
         try {
-            $this->commit->authorize($scope, $proposal);
+            if ($route !== null) {
+                $this->commit->authorizeRoute($scope, $proposal, $route, $proposalId, $digest);
+            } else {
+                $this->commit->authorize($scope, $proposal);
+            }
         } catch (OfficeException $e) {
             return $this->errorMapper->toResponse(OfficeOperation::Commit, $e->errorCode);
-        }
-
-        if ($route !== null) {
-            if (! hash_equals($route->fingerprint, RequestFingerprint::of($proposal->plan->command, $proposalId, $digest))) {
-                return $this->errorMapper->toResponse(OfficeOperation::Commit, ErrorCode::IdempotencyConflict);
-            }
-            if ($route->dedupeUntil <= $this->clock->now()) {
-                return $this->errorMapper->toResponse(OfficeOperation::Commit, ErrorCode::IdempotencyWindowExpired);
-            }
-            if ($proposal->decision !== 'approved' || ! hash_equals($proposal->plan->digest, $digest)) {
-                return $this->errorMapper->toResponse(OfficeOperation::Commit, ErrorCode::PreconditionFailed);
-            }
-
-            return null;
         }
 
         if (! hash_equals($proposal->plan->digest, $digest)) {

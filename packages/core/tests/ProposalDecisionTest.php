@@ -308,7 +308,7 @@ test('separate decision vs execution auth blocks commit on initiator revocation,
         ->and($decided->json('data.proposal.approval.human_status'))->toBe('approved')
         ->and($decided->json('data.proposal.execution.owner_status'))->toBe('pending_dispatch');
 
-    // 2. Initiator loses edit permission BEFORE DispatchApprovedCommand runs (reviewer STILL holds permission).
+    // 2. Initiator loses view before dispatch. The worker cannot establish an owner outcome.
     $fixture->revoke();
     $job = new DispatchApprovedCommand('61', $proposal->proposal_id);
     $this->app->call([$job, 'handle']);
@@ -317,13 +317,13 @@ test('separate decision vs execution auth blocks commit on initiator revocation,
     $db = $this->app->make(OfficeDatabase::class);
     expect($owner->table('v_ai_text_commands')->count())->toBe(0)
         ->and($owner->table('v_outbox')->where('type', 'office.text_command_committed')->count())->toBe(0)
-        ->and($db->query('ai_dispatches')->where('proposal_id', $proposal->proposal_id)->value('state'))->toBe('exhausted');
+        ->and($db->query('ai_dispatches')->where('proposal_id', $proposal->proposal_id)->value('state'))->toBe('ready');
 
     $afterFailedDispatch = $this->withToken('reviewer-tok')->getJson('/office/proposals/'.$proposal->proposal_id);
     $afterFailedDispatch->assertOk();
     expect($afterFailedDispatch->json('data.approval.human_status'))->toBe('approved')
-        ->and($afterFailedDispatch->json('data.execution.owner_status'))->toBe('rejected')
-        ->and($afterFailedDispatch->json('data.execution.rejection_reason'))->toBe('resource_unavailable');
+        ->and($afterFailedDispatch->json('data.execution.owner_status'))->toBe('pending_dispatch')
+        ->and($afterFailedDispatch->json('data.execution.rejection_reason'))->toBeNull();
 
     // 3. Reviewer loses view permission BEFORE reading -> 404 without stale diff.
     $fixture->drive->access()->revoke($rootId, $reviewerGrant->id);

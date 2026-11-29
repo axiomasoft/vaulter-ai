@@ -6,7 +6,10 @@ namespace Vaulter\Ai\Core\Actions;
 
 use DateTimeImmutable;
 use Illuminate\Contracts\Bus\Dispatcher;
+use Illuminate\Contracts\Container\Container;
+use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
@@ -43,6 +46,8 @@ final readonly class ResolveProposal
         private ?Runs $runs = null,
         private ?ChannelChatBridge $channelBridge = null,
         private ?ProposalSuggestionPort $suggestions = null,
+        private ?Container $container = null,
+        private ?HostPolicy $hostPolicy = null,
     ) {
         $this->approvalPolicy = $approvalPolicy ?? new DefaultProposalApprovalPolicy($this->directory);
     }
@@ -66,10 +71,10 @@ final readonly class ResolveProposal
                 throw OfficeException::resourceUnavailable();
             }
             $plan = $proposal->plan;
-            if ($plan->approval !== ApprovalMode::Human || ! hash_equals($plan->digest, $digest)) {
-                throw OfficeException::preconditionFailed();
-            }
             if ($proposal->decision !== 'pending') {
+                if ($plan->approval !== ApprovalMode::Human || ! hash_equals($plan->digest, $digest)) {
+                    throw OfficeException::preconditionFailed();
+                }
                 if ($approved && $proposal->decision === 'approved'
                     && $this->db->query('ai_dispatches')->where('proposal_id', $proposalId)->where('state', 'ready')->exists()
                     && $this->routes->find($scope)?->proposalId === $proposalId) {
@@ -80,7 +85,21 @@ final readonly class ResolveProposal
                 return false;
             }
 
+            if ($this->container?->bound(ApprovedCommandContextResolver::class) === true) {
+                $initiator = $this->container->make(ApprovedCommandContextResolver::class)->resolve($initiator->tenantId, $proposalId);
+            } elseif ($this->hostPolicy?->profile($initiator)->requireHostRevision === true) {
+                $initiator = null;
+            }
+            if ($initiator === null || $initiator->tenantId !== $proposal->tenantId
+                || $initiator->projectScope !== $proposal->projectScope
+                || $initiator->effectiveSubject !== $proposal->effectiveSubject) {
+                throw OfficeException::resourceUnavailable();
+            }
+            $scope = new CommandScope($initiator, $scope->resourceId, $scope->commandId, $scope->requestFingerprint);
             $this->commit->authorize($scope, $proposal);
+            if ($plan->approval !== ApprovalMode::Human || ! hash_equals($plan->digest, $digest)) {
+                throw OfficeException::preconditionFailed();
+            }
 
             // 2. Check expiry after acquiring the row lock using authoritative PG clock_timestamp().
             $now = $this->db->clockNow($this->clock);
