@@ -176,8 +176,11 @@ test('Runs persists require_verified@1, rejects contract mismatch, and replays T
         for ($sid = $insertedThrough + 1; $sid <= $cp['through_step_id']; $sid++) {
             $row = $stepsByStepId[$sid];
             $op = OfficeOperation::from('office.'.$row['operation']);
+            $proposalUuid = is_string($row['proposal_id'] ?? null)
+                ? sprintf('00000000-0000-4000-8000-%012x', crc32($row['proposal_id']))
+                : null;
             $result = match ($op) {
-                OfficeOperation::Prepare => ['approval' => 'human', 'proposal_id' => $row['proposal_id']],
+                OfficeOperation::Prepare => ['approval' => 'human', 'proposal_id' => $proposalUuid],
                 OfficeOperation::Commit => isset($row['error']) ? [] : [
                     'state' => 'committed',
                     'command_id' => $row['command_id'],
@@ -206,7 +209,7 @@ test('Runs persists require_verified@1, rejects contract mismatch, and replays T
                 'step_id' => $sid,
                 'operation' => $op->value,
                 'resource_id' => $row['resource_id'],
-                'proposal_id' => $row['proposal_id'] ?? null,
+                'proposal_id' => $proposalUuid,
                 'command_id' => $row['command_id'] ?? null,
                 'receipt_id' => $row['receipt_id'] ?? null,
                 'executor_action_key' => null,

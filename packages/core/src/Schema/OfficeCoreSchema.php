@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Schema;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
 use RuntimeException;
+use Throwable;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 
 /**
@@ -286,7 +287,8 @@ final readonly class OfficeCoreSchema
     {
         $conn = $this->db->connection();
         $table = $this->q(self::READ_TOKENS);
-        $this->db->transaction(function () use ($conn, $table, $allow): void {
+        $conn->beginTransaction();
+        try {
             if ($conn->getDriverName() === 'pgsql') {
                 $conn->statement("LOCK TABLE {$table} IN ACCESS EXCLUSIVE MODE");
             }
@@ -301,7 +303,11 @@ final readonly class OfficeCoreSchema
                 'sqlite' => $this->rebuildSqliteReadTokens($conn, $table, $kinds),
                 default => throw new RuntimeException('Read token migration requires PostgreSQL or SQLite.'),
             };
-        });
+            $conn->commit();
+        } catch (Throwable $e) {
+            $conn->rollBack();
+            throw $e;
+        }
     }
 
     private function changePostgresTokenCheck(Connection $conn, string $table, string $kinds): void
