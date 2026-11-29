@@ -83,8 +83,7 @@ class _DiscoveryServer:
 
     @property
     def base_url(self) -> str:
-        host, port = self.httpd.server_address
-        return f"http://{host}:{port}/api/vaulter-ai/v1/operations"
+        return f"http://127.0.0.1:{self.httpd.server_port}/api/vaulter-ai/v1/operations"
 
     def close(self) -> None:
         self.httpd.shutdown()

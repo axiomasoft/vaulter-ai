@@ -75,8 +75,8 @@ class AsyncCredentialIsolationTest(unittest.IsolatedAsyncioTestCase):
         c1 = OfficeClient.command_id_for(r1)
         c2 = OfficeClient.command_id_for(r2)
         self.assertNotEqual(c1, c2)
-        self.assertEqual(r1.office_resource_id, "doc-1")
-        self.assertEqual(r2.office_resource_id, "doc-1")
+        self.assertEqual(getattr(r1, "office_resource_id", None), "doc-1")
+        self.assertEqual(getattr(r2, "office_resource_id", None), "doc-1")
 
 
 if __name__ == "__main__":

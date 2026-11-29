@@ -11,7 +11,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Any, Concatenate, override
+from typing import TYPE_CHECKING, Any, Concatenate, cast, override
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -349,7 +349,7 @@ class OfficeClient:
                 not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"]
             ):
                 raise OfficeProtocolError(status, decoded)
-            return data
+            return cast("dict[str, Any]", data)
 
         error = decoded.get("error") if isinstance(decoded, dict) else None
         if (
@@ -507,8 +507,8 @@ class OfficeClient:
             return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
         if last_exc is None:
             raise RuntimeError("commit failed")
-        last_exc.office_command_id = resolved_command_id  # type: ignore[attr-defined]
-        last_exc.office_resource_id = resource_id  # type: ignore[attr-defined]
+        setattr(last_exc, "office_command_id", resolved_command_id)
+        setattr(last_exc, "office_resource_id", resource_id)
         raise last_exc
 
     def status(self, resource_id: str, command_id: str) -> dict[str, Any]:
@@ -826,8 +826,8 @@ class AsyncOfficeClient:
             return OfficeCommitReply(last_res, command_id=resolved_command_id, resource_id=resource_id)
         if last_exc is None:
             raise RuntimeError("commit failed")
-        last_exc.office_command_id = resolved_command_id  # type: ignore[attr-defined]
-        last_exc.office_resource_id = resource_id  # type: ignore[attr-defined]
+        setattr(last_exc, "office_command_id", resolved_command_id)
+        setattr(last_exc, "office_resource_id", resource_id)
         raise last_exc
 
     async def status(self, resource_id: str, command_id: str) -> dict[str, Any]:
