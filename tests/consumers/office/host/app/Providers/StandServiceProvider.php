@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use AgenTools\Contracts\LlmPort;
+use App\Http\Middleware\RequirePilotReviewBuild;
 use App\Http\Middleware\ResolveStandDocumentActor;
 use App\Http\Middleware\SettleResponseBarrier;
 use App\Models\StandActor;
+use App\Support\PilotReviewRelease;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\Artisan;
@@ -39,17 +41,17 @@ final class StandServiceProvider extends ServiceProvider
     public function register(): void
     {
         $profile = (string) config('stand.profile');
-        if ($profile === 'ai-text-review') {
+        if (in_array($profile, ['ai-text-review', 'ai-pilot-review-live'], true)) {
             config()->set('vaulter.routes.middleware.authenticated', ['api', ResolveStandDocumentActor::class]);
             config()->set('vaulter-ai-documents.review_mirror.enabled', true);
             config()->set('vaulter.tenancy.enabled', true);
             config()->set('vaulter.tenancy.resolver', StandReviewTenant::class);
             $this->app->bind(ProposalVisibilityPolicy::class, StandProposalVisibility::class);
         }
-        if ($profile === 'ai-collaboration-live') {
+        if (in_array($profile, ['ai-collaboration-live', 'ai-pilot-review-live'], true)) {
             config()->set('vaulter.routes.middleware.authenticated', ['api', ResolveStandDocumentActor::class]);
         }
-        if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true)) {
+        if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true)) {
             config()->set('auth.providers.users.model', StandActor::class);
             config()->set('vaulter.modules.collaboration', true);
             config()->set('vaulter-collaboration.strict_profile', true);
@@ -69,9 +71,29 @@ final class StandServiceProvider extends ServiceProvider
             config()->set('vaulter-collaboration.hub.jwt_active_kid', 'k1');
             config()->set('vaulter-collaboration.hub.issuer', 'https://stand.vaulter-ai.local');
             config()->set('vaulter-collaboration.control.transport', 'http');
-            config()->set('vaulter-collaboration.control.http.urls', $profile === 'ai-collaboration-live'
+            config()->set('vaulter-collaboration.control.http.urls', in_array($profile, ['ai-collaboration-live', 'ai-pilot-review-live'], true)
                 ? ['http://hub-b:1235', 'http://hub-a:1235']
                 : [rtrim((string) config('app.url', 'http://owner-http:8000'), '/').'/_fixture/hub-control']);
+        }
+
+        if ($profile === 'ai-pilot-review-live') {
+            config()->set('vaulter-documents.tiptap.block_ids', true);
+            config()->set('vaulter-collaboration.hub.token_ttl', 20);
+            $this->app->singleton(PilotReviewRelease::class, static fn (): PilotReviewRelease => PilotReviewRelease::load(
+                base_path('resources/pilot-review'), config('stand.review_manifest_public_key'),
+            ));
+            Event::listen(RouteMatched::class, static function (RouteMatched $event): void {
+                $route = $event->route;
+                if ($route->named('vaulter.v1.review.*', 'vaulter.v1.documents.collaboration.session')) {
+                    // Reject the build before auth, idempotency, or the controller can reserve state.
+                    $route->setAction(array_replace($route->getAction(), [
+                        'middleware' => [RequirePilotReviewBuild::class, ...$route->middleware()],
+                    ]));
+                } elseif ($route->named('vaulter.v1.collaboration.hub.authenticate', 'vaulter.v1.collaboration.hub.load',
+                    'vaulter.v1.collaboration.hub.append', 'vaulter.v1.collaboration.hub.renew')) {
+                    $route->middleware(RequirePilotReviewBuild::class);
+                }
+            });
         }
 
         $this->app->singleton(CallContextResolver::class, static fn (): CallContextResolver => new class implements CallContextResolver
@@ -103,7 +125,7 @@ final class StandServiceProvider extends ServiceProvider
                         policyRevision: (string) $row->policy_revision,
                         driveId: (string) $row->drive_id,
                         actor: $actor,
-                        attributes: config('stand.profile') === 'ai-collaboration-live'
+                        attributes: in_array(config('stand.profile'), ['ai-collaboration-live', 'ai-pilot-review-live'], true)
                             ? ['can_approve' => str_starts_with($rawToken, 'v-')]
                             : [],
                     );
@@ -225,7 +247,7 @@ final class StandServiceProvider extends ServiceProvider
                     $event->route->middleware(SettleResponseBarrier::class);
                 }
             });
-        } elseif (! in_array($profile, ['ai-collaboration-live', 'ai-text-review'], true)) {
+        } elseif (! in_array($profile, ['ai-collaboration-live', 'ai-text-review', 'ai-pilot-review-live'], true)) {
             config()->set('vaulter.routes.middleware.authenticated', ['api']);
         }
         config()->set('vaulter-drive.access.permission_driver', 'database');
@@ -286,11 +308,12 @@ final class StandServiceProvider extends ServiceProvider
         Artisan::command('stand:verify-schema', function (): int {
             $profile = config('stand.profile');
             $requiredTables = ['v_ai_runs', 'v_ai_run_steps', 'v_ai_proposals', 'v_ai_owner_routes', 'v_ai_text_commands', 'v_outbox', 'jobs', 'cache', 'cache_locks'];
-            if ($profile === 'ai-text-review') {
+            if (in_array($profile, ['ai-text-review', 'ai-pilot-review-live'], true)) {
                 array_push($requiredTables, 'v_ai_review_projections', 'v_review_proposal_mirrors', 'v_document_suggestions');
-            } elseif ($profile === 'ai-sheets') {
+            }
+            if ($profile === 'ai-sheets') {
                 $requiredTables[] = 'v_sheets_commands';
-            } elseif (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true)) {
+            } elseif (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true)) {
                 $requiredTables[] = 'v_collaboration_commands';
                 $requiredTables[] = 'v_collaboration_heads';
             }
@@ -303,7 +326,7 @@ final class StandServiceProvider extends ServiceProvider
             }
 
             $registry = app(OfficeRegistry::class);
-            if (in_array($profile, ['ai-text', 'ai-text-review', 'ai-sheets', 'ai-collaboration', 'ai-collaboration-live'], true)) {
+            if (in_array($profile, ['ai-text', 'ai-text-review', 'ai-sheets', 'ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true)) {
                 if ($registry->executor('laravel-ai') === null || $registry->executor('agentools') !== null) {
                     $this->error("Invalid executor composition for {$profile}.");
 
@@ -321,7 +344,7 @@ final class StandServiceProvider extends ServiceProvider
 
                 return 1;
             }
-            if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true) && $registry->ownerFor('text.replace_exact@1', 'journal') === null) {
+            if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true) && $registry->ownerFor('text.replace_exact@1', 'journal') === null) {
                 $this->error('Missing live-journal command owner for ai-collaboration.');
 
                 return 1;

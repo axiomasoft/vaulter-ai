@@ -119,6 +119,7 @@ services:
       PHP_CLI_SERVER_WORKERS: "8"
       STAND_RUN_ID: ${STAND_RUN_ID:-sample}
       STAND_SETTLE_IPC: /run/office-live
+      OFFICE_REVIEW_MANIFEST_PUBLIC_KEY: ${OFFICE_REVIEW_MANIFEST_PUBLIC_KEY:-}
     command: ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8000", "--no-reload"]
     ports:
       - "127.0.0.1:${OWNER_HTTP_PORT:-18000}:8000"

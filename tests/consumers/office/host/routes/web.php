@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use App\Http\Middleware\RequirePilotReviewBuild;
+use App\Support\PilotReviewRelease;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -28,15 +30,19 @@ Route::get('/_fixture/readyz', static function (OfficeRegistry $registry): JsonR
     }
 
     $profile = config('stand.profile');
-    if ($profile === 'ai-text-review'
+    if (in_array($profile, ['ai-text-review', 'ai-pilot-review-live'], true)
         && (! Schema::hasTable('v_review_proposal_mirrors') || ! Schema::hasTable('v_ai_review_projections'))) {
         return response()->json(['status' => 'migrations_pending'], 503);
     }
     if ($profile === 'ai-sheets' && ! Schema::hasTable('v_sheets_commands')) {
         return response()->json(['status' => 'not_ready'], 503);
     }
-    if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live'], true) && ! Schema::hasTable('v_collaboration_commands')) {
+    if (in_array($profile, ['ai-collaboration', 'ai-collaboration-live', 'ai-pilot-review-live'], true) && ! Schema::hasTable('v_collaboration_commands')) {
         return response()->json(['status' => 'not_ready'], 503);
+    }
+
+    if ($profile === 'ai-pilot-review-live') {
+        app(PilotReviewRelease::class);
     }
 
     $expectedExecutor = $profile === 'ai-agentools' ? 'agentools' : 'laravel-ai';
@@ -51,6 +57,22 @@ Route::get('/_fixture/readyz', static function (OfficeRegistry $registry): JsonR
         'executor' => $expectedExecutor,
     ]);
 });
+
+if (config('stand.profile') === 'ai-pilot-review-live') {
+    Route::get(PilotReviewRelease::SHELL, static fn (PilotReviewRelease $release) => response()
+        ->view('pilot-review', ['release' => $release])
+        ->header('Cache-Control', 'private, no-store'))
+        ->name('stand.pilot-review')->middleware(RequirePilotReviewBuild::class);
+    Route::get(PilotReviewRelease::SHELL.'/assets/{digest}/pilot-review.js', static function (PilotReviewRelease $release, string $digest) {
+        abort_unless($digest === $release->bundleSha256, 404);
+
+        return response()->file(base_path('resources/pilot-review/pilot-review.js'), [
+            'Content-Type' => 'text/javascript; charset=UTF-8',
+            'Cache-Control' => 'public, max-age=31536000, immutable',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    })->where('digest', '[a-f0-9]{64}');
+}
 
 $renderWorkspacePanel = static function (
     Request $request,

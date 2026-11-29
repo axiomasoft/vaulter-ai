@@ -9,6 +9,9 @@ declare(strict_types=1);
  * emitting an artifacts.json v1 manifest ready for `./stack.sh prepare <profile> <artifacts.json>`.
  * The live profile also takes --editor-dir=<built Collaboration e2e editor> and
  * --hub-image=<published Hub repository@sha256:digest>.
+ * The Review pilot takes --review-dir=<Editor Pro pilot build>, --hub-image and
+ * optionally --legacy-bundle=<5c0ba4b tgz>. Set OFFICE_REVIEW_MANIFEST_SIGNING_KEY
+ * to the hex Ed25519 secret key and distribute the public key separately.
  */
 $standDir = dirname(__DIR__);
 $repoRoot = dirname($standDir, 3);
@@ -17,6 +20,8 @@ $parentRoot = dirname($repoRoot);
 $out = null;
 $hubImage = null;
 $editorDir = null;
+$reviewDir = null;
+$legacyBundle = null;
 $vaulterRoot = $parentRoot.'/vaulter';
 foreach (array_slice($argv, 1) as $arg) {
     if (str_starts_with($arg, '--out=')) {
@@ -25,6 +30,10 @@ foreach (array_slice($argv, 1) as $arg) {
         $hubImage = substr($arg, strlen('--hub-image='));
     } elseif (str_starts_with($arg, '--editor-dir=')) {
         $editorDir = rtrim(substr($arg, strlen('--editor-dir=')), '/');
+    } elseif (str_starts_with($arg, '--review-dir=')) {
+        $reviewDir = substr($arg, strlen('--review-dir='));
+    } elseif (str_starts_with($arg, '--legacy-bundle=')) {
+        $legacyBundle = substr($arg, strlen('--legacy-bundle='));
     } elseif (str_starts_with($arg, '--vaulter-root=')) {
         $vaulterRoot = rtrim(substr($arg, strlen('--vaulter-root=')), '/');
     }
@@ -230,19 +239,59 @@ $manifest = [
     'vendor_versions' => $vendorVersions,
 ];
 
-if ($editorDir !== null || $hubImage !== null) {
+if ($editorDir !== null || $reviewDir !== null || $hubImage !== null) {
     $isPinnedDigest = $hubImage !== null && preg_match('/\A[a-zA-Z0-9.\/:_-]+@sha256:[a-f0-9]{64}\z/', $hubImage) === 1;
     $isLocalTag = $hubImage !== null && preg_match('/\A[a-zA-Z0-9.\/_-]+:[a-zA-Z0-9._-]+\z/', $hubImage) === 1;
-    if ($editorDir === null || ! is_file($editorDir.'/index.html') || glob($editorDir.'/assets/*.js') === []
-        || (! $isPinnedDigest && ! $isLocalTag)) {
-        throw new RuntimeException('Live artifacts require --editor-dir=<Vite build> and --hub-image=<repository@sha256:digest|repository:tag>.');
+    if ((! $isPinnedDigest && ! $isLocalTag) || ($editorDir === null && $reviewDir === null)) {
+        throw new RuntimeException('Live artifacts require an editor build and --hub-image=<repository@sha256:digest|repository:tag>.');
+    }
+    $manifest['images'][] = ['service' => 'hub', 'reference' => $hubImage];
+}
+
+if ($editorDir !== null) {
+    if (! is_file($editorDir.'/index.html') || glob($editorDir.'/assets/*.js') === []) {
+        throw new RuntimeException('--editor-dir must contain the Collaboration E2E Vite build.');
     }
     $path = 'document-live-editor.zip';
     packArtifactZip($editorDir, $out.'/'.$path, '1.0.0');
     $manifest['document_live_editor'] = ['path' => $path, 'sha256' => hash_file('sha256', $out.'/'.$path)];
-    $manifest['images'][] = ['service' => 'hub', 'reference' => $hubImage];
+}
+
+$signingKey = null;
+if ($reviewDir !== null) {
+    require_once $standDir.'/host/app/Support/PilotReviewRelease.php';
+    $signingKey = getenv('OFFICE_REVIEW_MANIFEST_SIGNING_KEY');
+    if (! is_string($signingKey) || preg_match('/\A[a-fA-F0-9]{128}\z/', $signingKey) !== 1) {
+        throw new RuntimeException('Pilot Review requires OFFICE_REVIEW_MANIFEST_SIGNING_KEY (a hex Ed25519 secret key).');
+    }
+
+    $build = json_decode((string) file_get_contents($reviewDir.'/pilot-review-build.json'), true, flags: JSON_THROW_ON_ERROR);
+    $module = is_file($reviewDir.'/pilot-review.js') ? file_get_contents($reviewDir.'/pilot-review.js') : false;
+    if (preg_match(App\Support\PilotReviewRelease::BUILD_PATTERN, (string) ($build['build_id'] ?? '')) !== 1
+        || ! is_string($module) || ! str_contains($module, $build['build_id'])
+        || file_put_contents($out.'/pilot-review.js', $module) !== strlen($module)) {
+        throw new RuntimeException('Expected a compatible Editor Pro pilot build from --review-dir.');
+    }
+    $digest = hash('sha256', $module);
+    $manifest['pilot_review_bundle'] = [
+        'build_id' => $build['build_id'],
+        'bundle_sha256' => $digest,
+        'immutable_url' => App\Support\PilotReviewRelease::bundleUrl($digest),
+        'tiptap_version' => $build['tiptap_version'],
+        'review_version' => $build['review_version'],
+    ];
+    if ($legacyBundle !== null) {
+        if (! is_file($legacyBundle)) {
+            throw new RuntimeException('--legacy-bundle must point to the 5c0ba4b tgz.');
+        }
+        $manifest['legacy_review_bundle'] = ['source' => '5c0ba4b', 'sha256' => hash_file('sha256', $legacyBundle)];
+    }
 }
 
 $manifestPath = $out.'/artifacts.json';
-file_put_contents($manifestPath, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n");
+$manifestBytes = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n";
+file_put_contents($manifestPath, $manifestBytes);
+if ($signingKey !== null) {
+    file_put_contents($manifestPath.'.sig', bin2hex(sodium_crypto_sign_detached($manifestBytes, hex2bin($signingKey)))."\n");
+}
 echo $manifestPath.PHP_EOL;

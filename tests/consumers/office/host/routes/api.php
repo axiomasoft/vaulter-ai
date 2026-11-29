@@ -120,6 +120,21 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
         $contract = json_decode((string) file_get_contents(base_path('pilot-contract-v1.json')), true, flags: JSON_THROW_ON_ERROR);
         $content = $contract['seed'];
     }
+    if ($standProfile === 'ai-pilot-review-live') {
+        $fixture = json_decode((string) file_get_contents(resource_path('pilot-review/review-exchange-cases.json')), true, flags: JSON_THROW_ON_ERROR);
+        $toList = static function (array $items) use (&$toList): array {
+            return ['type' => 'bulletList', 'content' => array_map(static function (array $item) use (&$toList): array {
+                $text = $item['text'];
+                $children = [['type' => 'paragraph', 'attrs' => ['blockId' => 'item-'.$text], 'content' => [['type' => 'text', 'text' => $text]]]];
+                if (isset($item['children'])) {
+                    $children[] = $toList($item['children']);
+                }
+
+                return ['type' => 'listItem', 'content' => $children];
+            }, $items)];
+        };
+        $content['content'][] = $toList($fixture['mixed_review']['seed_list']);
+    }
     $node = Documents::in($drive)->create('Договор поставки', 'vaulter/rich-text', $content);
 
     $secondNode = Documents::in($drive)->create('Приложение 2', 'vaulter/rich-text', [
@@ -232,7 +247,7 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
     ]);
 });
 
-if (config('stand.profile') === 'ai-collaboration-live') {
+if (in_array(config('stand.profile'), ['ai-collaboration-live', 'ai-pilot-review-live'], true)) {
     Route::get('/_fixture/document-live/{node}', static function (Request $request, string $node): JsonResponse {
         if (($deny = assertStandFixtureToken($request)) !== null) {
             return $deny;

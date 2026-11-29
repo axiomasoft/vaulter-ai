@@ -4,7 +4,7 @@
 # Usage:
 #   run_id=$(./stack.sh prepare <profile> /abs/path/to/artifacts.json)
 #   ./stack.sh up <run-id>
-#   ./stack.sh test <run-id> [sigkill-recovery|cold-reopen]
+#   ./stack.sh test <run-id> [sigkill-recovery|cold-reopen|review-build --legacy-bundle <tgz>]
 #   ./stack.sh restart <run-id> <service>
 #   ./stack.sh down <run-id>
 #   ./stack.sh clean <run-id>
@@ -48,7 +48,7 @@ compose_for_run() {
         if [[ -n "$compose_profile" ]]; then profile_args+=(--profile "$compose_profile"); fi
     done < <(python3 -c 'import json,sys; print(*json.load(open(sys.argv[1])).get("compose_profiles", []), sep="\n")' "$run_dir/build.json")
     env -u COMPOSE_PROFILES -u COMPOSE_PROJECT_NAME -u IMAGE_POSTGRES -u IMAGE_HUB -u STAND_PROFILE \
-        -u LIVE_JWT_KEYS -u LIVE_WEBHOOK_SECRET \
+        -u LIVE_JWT_KEYS -u LIVE_WEBHOOK_SECRET -u OFFICE_REVIEW_MANIFEST_PUBLIC_KEY \
         COMPOSE_PROJECT_NAME="$project_name" \
         IMAGE_POSTGRES="$image_postgres" IMAGE_HUB="$image_hub" STAND_PROFILE="$profile" \
         docker compose "${profile_args[@]}" --project-name "$project_name" --project-directory "$STAND_DIR" -f "$COMPOSE_FILE" --env-file "$run_dir/.env" "$@"
@@ -59,6 +59,13 @@ cmd_prepare() {
     local artifacts_json="${2:-}"
     [[ -n "$profile" && -n "$artifacts_json" ]] || die "Usage: ./stack.sh prepare <profile> <artifacts.json>"
     [[ -f "$artifacts_json" ]] || die "artifacts.json not found: $artifacts_json"
+
+    local review_manifest_key=''
+    if [[ "$profile" == ai-pilot-review-live ]]; then
+        review_manifest_key="${OFFICE_REVIEW_MANIFEST_PUBLIC_KEY:-}"
+        php -r 'require $argv[1]; App\Support\PilotReviewRelease::verifiedManifest($argv[2], getenv("OFFICE_REVIEW_MANIFEST_PUBLIC_KEY"));' \
+            "$STAND_DIR/host/app/Support/PilotReviewRelease.php" "$artifacts_json" >&2
+    fi
 
     local run_id
     run_id="run-$(date -u +%Y%m%d%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(3))')"
@@ -79,7 +86,7 @@ cmd_prepare() {
     fix_tok="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 
     live_webhook='' live_jwt=''
-    if [[ "$profile" == "ai-collaboration" || "$profile" == "ai-collaboration-live" ]]; then
+    if [[ "$profile" == "ai-collaboration" || "$profile" == "ai-collaboration-live" || "$profile" == "ai-pilot-review-live" ]]; then
         live_webhook="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
         live_jwt="k1:$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
     fi
@@ -338,19 +345,22 @@ if pg_image is None:
 images_map['postgres'] = pg_image
 
 browser_assets = {}
-if profile_name == 'ai-collaboration-live':
+if profile_name in ('ai-collaboration-live', 'ai-pilot-review-live'):
     hub = images_map.get('hub', '')
     is_digest = re.fullmatch(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}', hub) is not None
     is_local_tag = re.fullmatch(r'[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+', hub) is not None
     if not is_digest and not is_local_tag:
-        raise SystemExit('ai-collaboration-live requires the Hub image pinned to an OCI sha256 digest or local repository:tag')
+        raise SystemExit(f'{profile_name} requires the Hub image pinned to an OCI sha256 digest or local repository:tag')
     if is_local_tag and not is_digest:
-        import subprocess
         inspect = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', hub], capture_output=True, text=True)
         hub_id = inspect.stdout.strip()
         if inspect.returncode != 0 or re.fullmatch(r'sha256:[0-9a-f]{64}', hub_id) is None:
-            raise SystemExit(f'ai-collaboration-live local Hub image not found in Docker: {hub}')
+            raise SystemExit(f'{profile_name} local Hub image not found in Docker: {hub}')
         images_map['hub_id'] = hub_id
+else:
+    images_map.pop('hub', None)
+
+if profile_name == 'ai-collaboration-live':
     artifact = artifacts.get('document_live_editor', {})
     if not isinstance(artifact, dict) or not isinstance(artifact.get('path'), str):
         raise SystemExit('Missing ai-collaboration-live document_live_editor artifact')
@@ -367,8 +377,20 @@ if profile_name == 'ai-collaboration-live':
                 raise SystemExit(f'Unexpected document_live_editor entry: {name}')
         archive.extractall(editor_dst)
     browser_assets = {'document_live_editor': {'sha256': editor_hash}}
-else:
-    images_map.pop('hub', None)
+elif profile_name == 'ai-pilot-review-live':
+    review_dir = host_dir / 'resources' / 'pilot-review'
+    review_dir.mkdir()
+    shutil.copy2(artifacts_path, review_dir / 'artifacts.json')
+    shutil.copy2(str(artifacts_path) + '.sig', review_dir / 'artifacts.json.sig')
+    shutil.copy2(base_dir / 'pilot-review.js', review_dir / 'pilot-review.js')
+    # Run the same release checks here and when the host bootstraps the pilot.
+    subprocess.run(['php', '-r',
+        r'require $argv[1]; App\Support\PilotReviewRelease::load($argv[2], getenv("OFFICE_REVIEW_MANIFEST_PUBLIC_KEY"));',
+        str(stand_dir / 'host/app/Support/PilotReviewRelease.php'), str(review_dir)], check=True)
+    fixture = repo_root.parent / 'vaulter/plans/agent-office/specs/02-documents/examples/review-exchange-cases.json'
+    shutil.copy2(fixture, review_dir / 'review-exchange-cases.json')
+    browser_assets = {'pilot_review_bundle': artifacts['pilot_review_bundle'],
+                      'legacy_review_bundle': artifacts.get('legacy_review_bundle')}
 
 
 build_manifest = {
@@ -398,6 +420,7 @@ FIXTURE_PYTHON_DIR=$run_dir/python
 STAND_IPC_DIR=$run_dir/settle-ipc
 LIVE_WEBHOOK_SECRET=$live_webhook
 LIVE_JWT_KEYS=$live_jwt
+OFFICE_REVIEW_MANIFEST_PUBLIC_KEY=$review_manifest_key
 STAND_RUN_ID=$run_id
 STAND_PROFILE=$profile
 COMPOSE_PROJECT_NAME=vaulter_ai_${run_id//[-.]/_}
@@ -548,6 +571,78 @@ run_document_live() {
     return "$result"
 }
 
+stage_legacy_review() {
+    local run_dir="$1" legacy="$2" public_key
+    public_key="$(grep -E '^OFFICE_REVIEW_MANIFEST_PUBLIC_KEY=' "$run_dir/.env" | cut -d= -f2-)"
+    OFFICE_REVIEW_MANIFEST_PUBLIC_KEY="$public_key" python3 - "$run_dir" "$legacy" "$STAND_DIR" <<'PY'
+import hashlib
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tarfile
+
+run = pathlib.Path(sys.argv[1])
+legacy = pathlib.Path(sys.argv[2])
+stage = run / 'settle-ipc'
+evidence = stage / 'pilot-review-result.json'
+
+def not_run(reason):
+    evidence.write_text(json.dumps({'status': 'not_run', 'reason': reason}, indent=2) + '\n')
+    raise SystemExit(reason)
+
+release = run / 'host' / 'resources' / 'pilot-review'
+verifier = pathlib.Path(sys.argv[3]) / 'host/app/Support/PilotReviewRelease.php'
+try:
+    manifest = json.loads(subprocess.check_output(['php', '-r',
+        r'require $argv[1]; echo json_encode(App\Support\PilotReviewRelease::verifiedManifest($argv[2], getenv("OFFICE_REVIEW_MANIFEST_PUBLIC_KEY")));',
+        str(verifier), str(release / 'artifacts.json')]))
+except (subprocess.CalledProcessError, ValueError):
+    not_run('The pilot manifest could not be verified')
+
+entry = manifest.get('legacy_review_bundle')
+if not legacy.is_file() or not entry or entry.get('source') != '5c0ba4b':
+    not_run('The signed 5c0ba4b legacy artifact is unavailable')
+if hashlib.sha256(legacy.read_bytes()).hexdigest() != entry.get('sha256'):
+    not_run('The 5c0ba4b legacy artifact digest does not match the signed manifest')
+
+try:
+    with tarfile.open(legacy, 'r:gz') as archive:
+        members = {}
+        for member in archive.getmembers():
+            name = member.name.removeprefix('./')
+            if name in ('pilot-review.js', 'pilot-review-build.json'):
+                if not member.isfile() or name in members:
+                    raise ValueError('Invalid legacy bundle entry')
+                members[name] = archive.extractfile(member).read()
+        metadata = json.loads(members['pilot-review-build.json'])
+        if not metadata['source'].startswith('5c0ba4b') or metadata['build_id'] is not None:
+            raise ValueError('Invalid legacy build metadata')
+        (stage / 'legacy-pilot-review.js').write_bytes(members['pilot-review.js'])
+except (OSError, tarfile.TarError, ValueError, KeyError) as exc:
+    not_run(f'Invalid 5c0ba4b legacy build: {exc}')
+
+(stage / 'pilot-review-builds.json').write_text(json.dumps({
+    'pilot_review_bundle': manifest['pilot_review_bundle'],
+    'legacy_review_bundle': entry,
+    'legacy_metadata': metadata,
+}))
+shutil.copy2(release / 'review-exchange-cases.json', stage / 'review-exchange-cases.json')
+evidence.write_text(json.dumps({'status': 'pending_browser_run'}) + '\n')
+PY
+}
+
+run_review_build() {
+    local run_dir="$1"
+    local result=0
+    compose_for_run "$run_dir" --profile browser build browser-test >&2
+    compose_for_run "$run_dir" --profile browser run --rm --no-deps browser-test \
+        node --test /work/tests/pilot_review_build_e2e.mjs 2>&1 | tee "$run_dir/review-build.log" || result=$?
+    compose_for_run "$run_dir" logs --no-color owner-http hub-a hub-b projection-worker scheduler > "$run_dir/review-build-services.log"
+    return "$result"
+}
+
 cmd_test_run() {
     local run_id="${1:-}"
     local mode="${2:-standard}"
@@ -561,6 +656,14 @@ cmd_test_run() {
     fi
     if [[ "$mode" == "document-live" && "$profile" != "ai-collaboration-live" ]]; then
         die "document-live requires a run prepared as ai-collaboration-live"
+    fi
+    if [[ "$profile" == ai-pilot-review-live || "$mode" == review-build ]]; then
+        [[ "$profile" == ai-pilot-review-live && "$mode" == review-build ]] || die "ai-pilot-review-live requires review-build"
+        local legacy=''
+        if [[ ${3:-} == --legacy-bundle && $# == 4 ]]; then
+            legacy="$4"
+        fi
+        stage_legacy_review "$run_dir" "$legacy"
     fi
     port="$(grep -E '^OWNER_HTTP_PORT=' "$run_dir/.env" | cut -d= -f2)"
     fix_tok="$(grep -E '^FIXTURE_TOKEN=' "$run_dir/.env" | cut -d= -f2)"
@@ -605,6 +708,11 @@ PY
     log "Running stand tests for [$run_id] (profile=$profile mode=$mode)..."
     if [[ "$mode" == "document-live" ]]; then
         run_document_live "$run_dir"
+        return
+    fi
+
+    if [[ "$mode" == review-build ]]; then
+        run_review_build "$run_dir"
         return
     fi
 
