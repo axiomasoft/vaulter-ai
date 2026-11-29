@@ -78,11 +78,17 @@ final readonly class ProposalWorkspaceController
         }
 
         $approved = $this->parseBool($rawApproved);
-        $preferredCommandId = is_string($request->input('command_id')) ? $request->input('command_id') : null;
+        $commandId = $request->input('command_id');
+        $preferredCommandId = is_string($commandId) ? $commandId : null;
+        $strictReplay = $request->header('X-Vaulter-Decision-Replay') === 'strict-v1';
 
         try {
             if (! is_string($digest) || $digest === '' || $approved === null) {
                 throw OfficeException::invalidInput('digest and boolean approved are required.');
+            }
+
+            if ($strictReplay && $commandId !== null && ($preferredCommandId === null || $preferredCommandId === '')) {
+                throw OfficeException::invalidInput('command_id must be a nonempty string.');
             }
 
             $result = $container->make(OfficeWorkspaceService::class)->decideProposal(
@@ -91,6 +97,7 @@ final readonly class ProposalWorkspaceController
                 digest: $digest,
                 approved: $approved,
                 preferredCommandId: $preferredCommandId,
+                strictReplay: $strictReplay,
             );
 
             if (! $request->expectsJson() && ! $request->isJson()) {

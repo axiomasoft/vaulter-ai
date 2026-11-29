@@ -10,6 +10,7 @@ use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CommandOwner;
 use Vaulter\Ai\Core\Contracts\TextVerificationEvidence;
+use Vaulter\Ai\Core\Data\BoundOwnerRoute;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandOutcome;
 use Vaulter\Ai\Core\Data\CommandScope;
@@ -22,6 +23,8 @@ use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Documents\Commands\DeleteBlock;
 use Vaulter\Ai\Documents\Commands\InsertBlock;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
+use Vaulter\Ai\Documents\Contracts\OfficeSettlementReader;
+use Vaulter\Ai\Documents\Data\TerminalSettlement;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Persistence\TextCommands;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
@@ -37,7 +40,7 @@ use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Events\EventRecorder;
 use Vaulter\ValueObjects\Events\EventScope;
 
-final readonly class SingleTextOwner implements CommandOwner, TextVerificationEvidence
+final readonly class SingleTextOwner implements CommandOwner, OfficeSettlementReader, TextVerificationEvidence
 {
     public const string KEY = 'documents.single_text@1';
 
@@ -297,6 +300,11 @@ final readonly class SingleTextOwner implements CommandOwner, TextVerificationEv
                 'committed_text' => '',
             ],
         ];
+    }
+
+    public function lookup(BoundOwnerRoute $route): ?TerminalSettlement
+    {
+        return $this->commands->lookup($route);
     }
 
     public function status(CommandScope $scope): CommandOutcome

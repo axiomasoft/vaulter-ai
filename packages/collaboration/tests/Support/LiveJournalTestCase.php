@@ -19,6 +19,7 @@ use Vaulter\Collaboration\Http\Support\HubProtocol;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
 use Vaulter\Collaboration\VaulterCollaborationServiceProvider;
+use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Support\Identity;
 use Vaulter\Testing\Support\SuiteDatabaseConnection;
@@ -182,10 +183,13 @@ abstract class LiveJournalTestCase extends OfficeTestCase
         $target = $targets[0];
         $documentId = (string) $target['document'];
         $generation = (int) $target['generation'];
-        $docRow = DB::table('v_documents')
-            ->join('v_document_payloads', 'v_document_payloads.document_id', '=', 'v_documents.id')
-            ->where('v_documents.id', Identity::key($documentId) ?? $documentId)
-            ->first(['v_documents.node_id', 'v_documents.state_version', 'v_document_payloads.content']);
+        $options = $this->app->make(DatabaseOptions::class);
+        $documents = $options->table('documents');
+        $payloads = $options->table('document_payloads');
+        $docRow = DB::table($documents)
+            ->join($payloads, $payloads.'.document_id', '=', $documents.'.id')
+            ->where($documents.'.id', Identity::key($documentId) ?? $documentId)
+            ->first([$documents.'.node_id', $documents.'.state_version', $payloads.'.content']);
         $nodeId = $docRow !== null ? Identity::stringify($docRow->node_id) : '';
         expect($nodeId)->not->toBe('');
 

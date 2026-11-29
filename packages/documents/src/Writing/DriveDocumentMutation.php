@@ -15,6 +15,11 @@ final readonly class DriveDocumentMutation implements DriveExtension
 {
     public function __construct(private DriveContext $context, private AtomicDocumentMutation $atomic) {}
 
+    public function context(): DriveContext
+    {
+        return $this->context;
+    }
+
     /**
      * @template T
      *

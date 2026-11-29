@@ -9,7 +9,7 @@ const DEFAULT_MESSAGES: ProposalCardMessages = {
   statusPending: 'Ожидает решения человека',
   statusApprovedByHuman: 'Принято человеком',
   statusAutomatic: 'Автоматически',
-  statusApprovedPendingExecution: 'Ожидает отправки владельцу',
+  statusApprovedPendingExecution: 'Согласовано, ожидает записи',
   statusApprovedCommitted: 'Сохранено владельцем',
   statusOwnerRunning: 'Сохраняется владельцем',
   statusApprovedFailed: 'Ошибка выполнения',
@@ -98,11 +98,11 @@ const verificationStatusLabel = computed(() => {
 })
 
 const canDecide = computed(() => (
-  !props.submitting && props.proposal.approval.can_approve && props.proposal.approval.can_reject
+  !props.submitting && (props.proposal.approval.can_approve || props.proposal.approval.can_reject)
 ))
 
 function submitDecision(approved: boolean): void {
-  if (!canDecide.value) {
+  if (!canDecide.value || !(approved ? props.proposal.approval.can_approve : props.proposal.approval.can_reject)) {
     return
   }
   emit('decide', {
@@ -184,10 +184,21 @@ function submitDecision(approved: boolean): void {
       {{ m.ownerRejectionLabel }} <code>{{ proposal.execution.rejection_reason }}</code>
     </div>
 
+    <p v-if="proposal.compatibility?.state === 'conflict'" role="status">
+      Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.
+    </p>
+    <p v-else-if="proposal.compatibility?.state === 'projection_pending'" role="status">
+      Ожидается обновление документа.
+    </p>
+    <p v-else-if="proposal.compatibility?.state === 'unavailable'" role="status">
+      Цель недоступна.
+    </p>
+
     <footer class="vai-proposal-card__actions vaulter-ai-proposal-card__actions">
       <slot name="actions" :proposal="proposal" :can-decide="canDecide" :submitting="submitting" :decide="submitDecision" :messages="m">
         <template v-if="canDecide">
           <button
+            v-if="proposal.approval.can_approve"
             type="button"
             class="vai-btn vai-btn--approve vaulter-ai-btn vaulter-ai-btn--primary"
             data-action="approve"
@@ -197,6 +208,7 @@ function submitDecision(approved: boolean): void {
             {{ submitting ? m.approvingButton : m.acceptButton }}
           </button>
           <button
+            v-if="proposal.approval.can_reject"
             type="button"
             class="vai-btn vai-btn--reject vaulter-ai-btn vaulter-ai-btn--danger"
             data-action="reject"

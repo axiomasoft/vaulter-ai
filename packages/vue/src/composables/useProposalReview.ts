@@ -130,7 +130,8 @@ export function useProposalReview(client: OfficeWorkspaceClient, options: UsePro
     }
     error.value = null
     try {
-      const res = await client.decideProposal(proposalId, { digest, approved, commandId })
+      const assigned = proposals.value.find(proposal => proposal.proposal_id === proposalId)?.execution.command_id
+      const res = await client.decideProposal(proposalId, { digest, approved, commandId: commandId ?? assigned ?? undefined })
       lastDecisionWon.value = res.won
       upsertProposal(res.proposal)
       const activeRunId = res.proposal.run?.run_id ?? run.value?.run_id

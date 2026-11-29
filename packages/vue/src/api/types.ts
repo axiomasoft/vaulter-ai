@@ -103,6 +103,11 @@ export interface ProposalRunRef {
 }
 
 export interface ProposalDetails {
+  compatibility?: {
+    state: 'compatible' | 'projection_pending' | 'conflict' | 'unavailable'
+    reason: string | null
+    next_action: 'reread' | null
+  }
   proposal_id: string
   digest: string
   initiator: string

@@ -60,6 +60,14 @@ return [
 
 Минимальный собственный вариант поддерживает точную замену в одном текстовом фрагменте с однородным оформлением (`3.3`). Закрытые пакеты Client AI Toolkit, Compare и Import DOCX не используются. Range Comments, History Preview/Compare, Tracked Changes и DOCX Import/Export живут в `vaulter-editor-pro`, возобновляемый AI-чат — в `vaulter-ai`. Базовая CMS и итерация SDK развиваются независимо. [Проверка согласования предложений P и Q](../phases/07-agent-workspace.md)
 
+### Зеркало Review
+
+Для `text.replace_exact@1` хост может включить `VAULTER_AI_REVIEW_MIRROR=true` после установки миграций AI и Editor Pro Review. Хост привязывает `ProposalVisibilityPolicy` к текущим правам зрителя на документ, проект и блок. Для фоновой доставки нужен `ApprovedCommandContextResolver`, который восстанавливает актуальный контекст инициатора. Ссылка редактора ведёт на `vaulter-ai.workspace.proposals.show`.
+
+Форма Workspace отправляет исходный digest, сторону решения и сохранённый `command_id` по `vaulter-ai.workspace.proposals.decide` с заголовком `X-Vaulter-Decision-Replay: strict-v1`. Если карточка уже содержит `execution.command_id`, форма использует его. Повтор с другой стороной или ключом получает `409 idempotency_conflict`. Без заголовка повтор получает выигравшее решение.
+
+Команда `vaulter-ai:review-reconcile` запускается планировщиком каждую минуту. Для переноса старых привязок используйте `vaulter-ai:review-reconcile --tenant=<id> --backfill`. После десяти ошибок доставки журнал содержит ID проекции и код причины. После восстановления хранилища возобновите доставку командой `vaulter-ai:review-reconcile --tenant=<id> --retry-failed`.
+
 ## H4. Как подключить внешний пакет и продолжить задание
 
 Пример подключения для изолированного потребителя. Выбранная версия AgenTools предоставляет `ToolPort::call(string $tool, array $arguments, string $idempotencyKey): ToolExecutionResult` и `ToolDescriptorRegistry::descriptor(string $toolName): ?ToolDescriptor`. Последний контракт находит известное имя. Список разрешённых имён для конкретного запуска формирует хост. Профиль и доверенный контекст передаются адаптеру при создании задания.

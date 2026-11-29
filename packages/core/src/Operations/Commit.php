@@ -11,6 +11,7 @@ use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Contracts\TransactionalProposalSuggestions;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandOutcome;
 use Vaulter\Ai\Core\Data\CommandScope;
@@ -194,7 +195,10 @@ final readonly class Commit
         if ($outcome->commandId !== $scope->commandId) {
             throw OfficeException::temporarilyUnavailable();
         }
-        $this->suggestions?->onProposalCommitted($scope, $proposal, $outcome);
+        if (! $this->suggestions instanceof TransactionalProposalSuggestions
+            || in_array($outcome->state, ['committed', 'rejected'], true)) {
+            $this->suggestions?->onProposalCommitted($scope, $proposal, $outcome);
+        }
 
         return $outcome;
     }

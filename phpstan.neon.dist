@@ -24,6 +24,8 @@ parameters:
         - .github/*
         - release/*
         - build/*
+    scanDirectories:
+        - ../vaulter-editor-pro/packages/review/src/Contracts
     inferPrivatePropertyTypeFromConstructor: true
 
     disallowedStaticCalls:

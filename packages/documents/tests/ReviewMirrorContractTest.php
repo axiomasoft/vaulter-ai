@@ -1,0 +1,360 @@
+<?php
+
+declare(strict_types=1);
+
+use Composer\Autoload\ClassLoader;
+use Illuminate\Contracts\Config\Repository;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Str;
+use Psr\Log\LoggerInterface;
+use Vaulter\Ai\Collaboration\Tests\Support\LiveJournalTestCase;
+use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
+use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Enums\ErrorCode;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\OwnerRoutes;
+use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
+use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
+use Vaulter\Ai\Documents\Suggestions\ReviewReconciler;
+use Vaulter\Ai\Documents\Writing\SingleTextOwner;
+use Vaulter\Ai\Tests\Support\TextCommandFixture;
+use Vaulter\Documents\Facades\Documents;
+use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\EditorPro\Review\Contracts\LegacyAttachResult;
+use Vaulter\EditorPro\Review\Contracts\LegacyMirrorKey;
+use Vaulter\EditorPro\Review\Contracts\LegacyMirrorPage;
+use Vaulter\EditorPro\Review\Contracts\MirrorResult;
+use Vaulter\EditorPro\Review\Contracts\OfficeMirrorState;
+use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
+use Vaulter\EditorPro\Review\Contracts\ProposalVisibilityPolicy;
+use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
+use Vaulter\EditorPro\Review\EditorProReviewServiceProvider;
+use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
+use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\Testing\Tenancy\MutableTenantResolver;
+
+if (! class_exists(EditorProReviewServiceProvider::class)) {
+    // Develop against the real sibling package, the same source used by build-artifacts.php.
+    $review = dirname(__DIR__, 4).'/vaulter-editor-pro/packages/review/src';
+    if (! is_file($review.'/EditorProReviewServiceProvider.php')) {
+        throw new RuntimeException('ReviewMirrorContractTest requires axiomasoft/vaulter-editor-pro-review.');
+    }
+    $loader = new ClassLoader;
+    $loader->addPsr4('Vaulter\\EditorPro\\Review\\', $review);
+    $loader->register(prepend: true);
+}
+
+class ReviewMirrorOfficeTestCase extends LiveJournalTestCase
+{
+    protected bool $verifyThroughHubHttp = false;
+
+    protected function getPackageProviders($app): array
+    {
+        return [...parent::getPackageProviders($app), EditorProReviewServiceProvider::class];
+    }
+
+    protected function defineEnvironment($app): void
+    {
+        parent::defineEnvironment($app);
+        $config = $app->make(Repository::class);
+        $config->set('vaulter-ai.database.table_prefix', 'office_');
+        $config->set('vaulter.database.table_prefix', 'rv_');
+        $config->set('vaulter.tenancy.enabled', true);
+        $config->set('vaulter.tenancy.resolver', MutableTenantResolver::class);
+        $config->set('vaulter-ai-documents.review_mirror.enabled', true);
+        $app->singleton(MutableTenantResolver::class, static function (): MutableTenantResolver {
+            $resolver = new MutableTenantResolver;
+            $resolver->tenant = 61;
+
+            return $resolver;
+        });
+    }
+}
+
+uses(ReviewMirrorOfficeTestCase::class);
+
+beforeEach(function (): void {
+    Bus::fake([DispatchApprovedCommand::class]);
+    $this->fixture = new TextCommandFixture($this->app, automatic: false);
+    $this->fixture->authorizeHttp();
+    $this->db = app(OfficeDatabase::class);
+    $this->port = app(ProposalMirrorPort::class);
+    $this->reviewDb = app(ReviewLookup::class);
+    $this->originalVersion = $this->fixture->snapshot()->stateVersion;
+    app()->instance(ApprovedCommandContextResolver::class, new class($this->fixture->context) implements ApprovedCommandContextResolver
+    {
+        public function __construct(private readonly CallContext $context) {}
+
+        public function resolve(string $tenantId, string $proposalId): ?CallContext
+        {
+            return $tenantId === $this->context->tenantId ? $this->context : null;
+        }
+    });
+    app()->instance(ProposalVisibilityPolicy::class, new class implements ProposalVisibilityPolicy
+    {
+        public function canRead(DriveContext $viewer, string $documentId, string $proposalId, string $blockId): bool
+        {
+            return $viewer->actor->authorizable() !== null && $blockId === 'p42';
+        }
+    });
+});
+
+function observeReviewPort(ProposalMirrorPort $real, Closure $project, int $version = 1): ProposalMirrorPort
+{
+    return new class($real, $project, $version) implements ProposalMirrorPort
+    {
+        public function __construct(private ProposalMirrorPort $real, private Closure $callback, private int $version) {}
+
+        public function contractVersion(): int
+        {
+            return $this->version;
+        }
+
+        public function project(OfficeMirrorState $event, ?DriveContext $editContext): MirrorResult
+        {
+            return ($this->callback)($event, $editContext);
+        }
+
+        public function scanLegacyProposals(string $tenantId, ?string $cursor, int $limit): LegacyMirrorPage
+        {
+            return $this->real->scanLegacyProposals($tenantId, $cursor, $limit);
+        }
+
+        public function attachLegacySuggestion(LegacyMirrorKey $key, OfficeMirrorState $authoritative): LegacyAttachResult
+        {
+            return $this->real->attachLegacySuggestion($key, $authoritative);
+        }
+    };
+}
+
+function commitMirrorOwner(TextCommandFixture $fixture, object $prepared): string
+{
+    $proposal = app(Proposals::class)->find($fixture->context, $fixture->node->id, $prepared->proposal_id);
+    $route = app(OwnerRoutes::class)->boundForProposal($proposal);
+    $result = app(SingleTextOwner::class)->commit(
+        new CommandScope($fixture->context, $fixture->node->id, $route->route->commandId, $route->route->fingerprint),
+        $proposal->plan,
+    );
+    expect($result->state)->toBe('committed');
+
+    return $result->receiptId;
+}
+
+it('materializes a prefixed mirror and recovers the owner receipt after a crash and ACL revocation', function (): void {
+    $proposal = $this->fixture->prepare();
+    $this->fixture->edit('p71', static fn (array $children): array => [['type' => 'text', 'text' => 'A neighbor changed.']]);
+    $rows = $this->db->query(OfficeReviewNotifications::TABLE);
+    expect($this->db->table(OfficeReviewNotifications::TABLE))->toBe('office_ai_review_projections')
+        ->and($this->reviewDb->table('review_proposal_mirrors'))->toBe('rv_review_proposal_mirrors')
+        ->and($rows->value('phase'))->toBe('prepared');
+    $url = route('vaulter-ai.workspace.proposals.decide', ['id' => $proposal->proposal_id]);
+    $headers = ['Authorization' => 'Bearer scenario-test-token', 'X-Vaulter-Decision-Replay' => 'strict-v1'];
+    $show = route('vaulter-ai.workspace.proposals.show', ['id' => $proposal->proposal_id]);
+    $this->getJson($show, $headers)->assertOk()->assertJsonPath('data.compatibility.state', 'compatible');
+    $this->postJson($url, ['approved' => true, 'digest' => str_repeat('f', 64), 'command_id' => 'edit-1'], $headers)
+        ->assertStatus(409)->assertJsonPath('error.code', 'precondition_failed');
+
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->run('62', 10))->toBe(0)->and($reconciler->run('61', 10))->toBe(1);
+    $this->postJson($url, ['approved' => true, 'digest' => $proposal->digest, 'command_id' => 'edit-1'], $headers)
+        ->assertOk()->assertJsonPath('data.won', true);
+    $decisionAt = $rows->value('decided_at');
+    $receipt = commitMirrorOwner($this->fixture, $proposal);
+    expect($this->fixture->snapshot()->stateVersion)->toBe($this->originalVersion + 2);
+    $this->fixture->revoke();
+    expect($this->fixture->call(OfficeOperation::Status, ['command_id' => 'edit-1'])->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    $this->fixedClock->advanceSeconds(3600);
+    $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61'])->assertSuccessful();
+
+    $suggestions = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'));
+    expect($rows->value('phase'))->toBe('committed')->and((int) $rows->value('delivered_version'))->toBe(3)
+        ->and($suggestions->count())->toBe(1)->and($suggestions->value('state'))->toBe('accepted')
+        ->and($suggestions->value('receipt_id'))->toBe($receipt)
+        ->and($this->db->parseUtcTimestamp($suggestions->value('decided_at')))->toEqual($this->db->parseUtcTimestamp($decisionAt))
+        ->and($this->db->query('ai_proposals')->count())->toBe(1)
+        ->and($this->db->query('ai_dispatches')->count())->toBe(1)
+        ->and($this->db->query('ai_owner_routes')->value('receipt_id'))->toBe($receipt)
+        ->and($this->fixture->call(OfficeOperation::Status, ['command_id' => 'edit-1'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+        ->and($reconciler->run('61', 10))->toBe(0);
+});
+
+it('recovers a lost acknowledgement and fences a version one lease replaced by version three', function (): void {
+    $proposal = $this->fixture->prepare();
+    $real = $this->port;
+    $fixture = $this->fixture;
+    $db = $this->db;
+    $reconciler = app(ReviewReconciler::class);
+    $switched = false;
+    app()->instance(ProposalMirrorPort::class, observeReviewPort($real, function (OfficeMirrorState $event, ?DriveContext $context) use (
+        $real, $db, $fixture, $proposal, $reconciler, &$switched,
+    ): MirrorResult {
+        if ($event->sourceVersion === 1) {
+            expect($reconciler->run('61', 1))->toBe(0);
+            app(OfficeWorkspaceService::class)->decideProposal($fixture->context, $proposal->proposal_id, $proposal->digest, true, 'edit-1', true);
+            commitMirrorOwner($fixture, $proposal);
+            $reconciler->run('61', 1);
+            $switched = true;
+            expect((int) $db->query(OfficeReviewNotifications::TABLE)->value('delivered_version'))->toBe(0);
+        } else {
+            $real->project($event, $context);
+            // Persist Review, then lose the response before the Office ACK.
+            $db->query(OfficeReviewNotifications::TABLE)->update(['lease_token' => null, 'lease_expires_at' => null]);
+
+            return MirrorResult::AlreadyApplied;
+        }
+
+        return $real->project($event, $context);
+    }));
+    expect($reconciler->run('61', 1))->toBe(1)->and($switched)->toBeTrue()
+        ->and((int) $db->query(OfficeReviewNotifications::TABLE)->value('delivered_version'))->toBe(0);
+    app()->instance(ProposalMirrorPort::class, $real);
+    expect($reconciler->run('61', 1))->toBe(1)
+        ->and((int) $db->query(OfficeReviewNotifications::TABLE)->value('delivered_version'))->toBe(3);
+    $suggestions = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'));
+    expect($suggestions->count())->toBe(1)->and((int) $suggestions->value('version'))->toBe(1);
+});
+
+it('stops at ten failures with an operator diagnostic and resumes on the same command', function (): void {
+    $this->fixture->prepare();
+    $real = $this->port;
+    $logger = $this->mock(LoggerInterface::class);
+    $logger->shouldReceive('warning')->once()->with('Office Review projection needs attention.', Mockery::on(
+        static fn (array $fields): bool => $fields['reason'] === 'storage_unavailable' && isset($fields['id']),
+    ));
+    $calls = 0;
+    app()->instance(ProposalMirrorPort::class, observeReviewPort($real, static function () use (&$calls): never {
+        $calls++;
+        throw new PDOException('temporary test outage');
+    }));
+    $reconciler = app(ReviewReconciler::class);
+    $rows = $this->db->query(OfficeReviewNotifications::TABLE);
+    for ($attempt = 1; $attempt <= 10; $attempt++) {
+        expect($reconciler->run('61', 10))->toBe(1)->and((int) $rows->value('attempts'))->toBe($attempt);
+        if ($attempt < 10) {
+            expect($reconciler->run('61', 10))->toBe(0);
+        }
+        $this->fixedClock->advanceSeconds(301);
+    }
+    expect($reconciler->run('61', 10))->toBe(0)->and($calls)->toBe(10)->and($rows->value('available_at'))->toBeNull();
+    app()->instance(ProposalMirrorPort::class, $real);
+    $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61', '--retry-failed' => true])->assertSuccessful();
+    expect((int) $rows->value('delivered_version'))->toBe(1)->and((int) $rows->value('attempts'))->toBe(0);
+});
+
+it('preserves Workspace with an absent or incompatible Review port and backfills after installation', function (): void {
+    app()->offsetUnset(ProposalMirrorPort::class);
+    $this->fixture->prepare();
+    $rows = $this->db->query(OfficeReviewNotifications::TABLE);
+    expect($rows->count())->toBe(0);
+
+    $real = $this->port;
+    app()->instance(ProposalMirrorPort::class, observeReviewPort($real, static fn (): never => throw new LogicException('Incompatible port called'), 2));
+    $this->fixture->prepare();
+    expect($rows->count())->toBe(0)->and(app(ReviewReconciler::class)->run('61', 10))->toBe(0);
+
+    app()->instance(ProposalMirrorPort::class, $real);
+    $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61', '--backfill' => true])->assertSuccessful();
+    $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61', '--backfill' => true])->assertSuccessful();
+    expect($rows->count())->toBe(2)
+        ->and($this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'))->count())->toBe(2);
+});
+
+it('keeps the competing browser edit and closes a stale approved target without a receipt', function (): void {
+    $prepared = $this->fixture->prepare();
+    $workspace = app(OfficeWorkspaceService::class);
+    $reconciler = app(ReviewReconciler::class);
+    $reconciler->run('61', 1);
+    $decision = $workspace->decideProposal($this->fixture->context, $prepared->proposal_id, $prepared->digest, true, 'same-target', true);
+    expect($decision['won'])->toBeTrue();
+
+    $other = $this->fixture->prepare();
+    $snapshot = $this->fixture->edit('p42', static function (array $children): array {
+        $children[1]['text'] = '20';
+
+        return $children;
+    });
+    $show = $workspace->showProposal($this->fixture->context, $other->proposal_id);
+    expect($show['compatibility']['state'])->toBe('conflict')
+        ->and($show['compatibility']['next_action'])->toBe('reread')
+        ->and($show['approval']['can_approve'])->toBeFalse();
+    $this->postJson(route('vaulter-ai.workspace.proposals.decide', ['id' => $other->proposal_id]), [
+        'approved' => true, 'digest' => $other->digest, 'command_id' => 'another-target',
+    ], ['Authorization' => 'Bearer scenario-test-token', 'X-Vaulter-Decision-Replay' => 'strict-v1'])
+        ->assertStatus(409)->assertJsonPath('error.code', 'precondition_failed');
+    $this->fixture->call(OfficeOperation::Commit, $this->fixture->commitInput($prepared, 'same-target'));
+    $reconciler->run('61', 10);
+    $state = $this->fixture->snapshot();
+    $mirror = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'))->where('proposal_id', $prepared->proposal_id)->first();
+    expect($state->stateVersion)->toBe($snapshot->stateVersion)
+        ->and($state->content->toArray()['content'][2]['content'][1]['text'])->toBe('20')
+        ->and($mirror->state)->toBe('superseded')->and($mirror->receipt_id)->toBeNull()
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->where('proposal_id', $prepared->proposal_id)->value('phase'))->toBe('conflict');
+});
+
+it('reconciles a settled live-journal command after public access is revoked', function (): void {
+    $fixture = $this->fixture;
+    Documents::in($fixture->drive->actingAs($fixture->actor))->collaborationSession($fixture->node);
+    $proposal = $fixture->prepare();
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->run('61', 1))->toBe(1);
+    $workspace = app(OfficeWorkspaceService::class);
+    expect($workspace->decideProposal($fixture->context, $proposal->proposal_id, $proposal->digest, true, 'live-edit', true)['won'])->toBeTrue();
+    $response = $fixture->call(OfficeOperation::Commit, $fixture->commitInput($proposal, 'live-edit'));
+    expect($response->result->state)->toBe('running');
+
+    $claimed = $this->hubAcquireAndClaimNext((string) Str::uuid());
+    $settled = $this->hubSettleReplacementCommit($claimed)->assertOk();
+    $receipt = $settled->json('receipt_id');
+    expect($settled->json('state'))->toBe('committed')->and($receipt)->toBeString();
+    $fixture->revoke();
+    expect($fixture->call(OfficeOperation::Status, ['command_id' => 'live-edit'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+        ->and($fixture->call(OfficeOperation::Verify, ['receipt_id' => $receipt, 'mode' => 'at_commit'])->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    expect($reconciler->run('61', 10))->toBe(1);
+    $row = $this->db->query(OfficeReviewNotifications::TABLE)->first();
+    $mirror = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'))->first();
+    expect($row->phase)->toBe('committed')->and($row->receipt_id)->toBe($receipt)
+        ->and($mirror->state)->toBe('accepted')->and($mirror->receipt_id)->toBe($receipt);
+});
+
+it('backfills a real legacy suggestion without replacing its UUID', function (): void {
+    $fixture = $this->fixture;
+    app()->offsetUnset(ProposalMirrorPort::class);
+    $prepared = $fixture->prepare();
+    $plan = app(Proposals::class)->find($fixture->context, $fixture->node->id, $prepared->proposal_id)->plan;
+    $facts = $plan->preconditions;
+    $review = app(ReviewManager::class)->suggestions($fixture->drive->actingAs($fixture->actor));
+    $id = (string) Str::uuid7();
+    $legacy = $review->save($fixture->node->id, new TextSuggestionInput(
+        $id, $id, $plan->base->generation, $plan->base->position, $facts['schema'], 'p42',
+        $facts['start_utf16'], $facts['start_utf16'] + $facts['length_utf16'], '15', '30', $plan->proposalId,
+    ));
+    expect($review->list($fixture->node->id))->toBe([]);
+    app()->instance(ProposalMirrorPort::class, $this->port);
+    $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61', '--backfill' => true])->assertSuccessful();
+    expect($review->find($fixture->node->id, $legacy->id)->officePhase)->toBe('prepared')
+        ->and($this->db->query('ai_review_backfills')->value('legacy_cursor'))->toBe($legacy->id);
+    $this->artisan('vaulter-ai:review-reconcile', ['--tenant' => '61', '--backfill' => true])->assertSuccessful();
+    expect(array_column($review->list($fixture->node->id), 'id'))->toBe([$legacy->id]);
+});
+
+it('retains the encrypted payload through expiry until the terminal mirror is delivered', function (): void {
+    $prepared = $this->fixture->prepare();
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->run('61', 10))->toBe(1);
+    $this->fixedClock->advanceSeconds(3601);
+    $payload = $this->db->query('ai_proposal_payloads')->where('proposal_id', $prepared->proposal_id);
+    $this->artisan('office:prune-data')->assertSuccessful();
+    expect((clone $payload)->exists())->toBeTrue();
+    expect($reconciler->run('61', 10))->toBe(1);
+    $row = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'))->first();
+    expect($row->receipt_id)->toBeNull()
+        ->and($row->state)->toBe('superseded')
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('phase'))->toBe('expired');
+    $this->artisan('office:prune-data')->assertSuccessful();
+    expect((clone $payload)->exists())->toBeFalse()
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->count())->toBe(0);
+});

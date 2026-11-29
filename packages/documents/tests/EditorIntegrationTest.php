@@ -303,6 +303,7 @@ test('EditorContextSchema strips DOM hooks and TextReader::editorContext filters
 
 test('ProposalSuggestionBridge syncs v_ai_proposals with v_document_suggestions on prepare, accept/commit, and reject', function (): void {
     Config::set('vaulter-ai-documents.default_tenant_id', '703');
+    Config::set('vaulter-ai-documents.review_mirror.legacy', true);
     createDocumentSuggestionsSchema($this->app->make(VaulterDatabase::class));
 
     $actor = TestActor::query()->create(['name' => 'Author', 'email' => 'author@example.test']);

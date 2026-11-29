@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents;
 
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
@@ -18,6 +21,7 @@ use Vaulter\Ai\Documents\Commands\DeleteBlock;
 use Vaulter\Ai\Documents\Commands\InsertBlock;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Console\RebuildTextIndex;
+use Vaulter\Ai\Documents\Console\ReconcileOfficeReview;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
 use Vaulter\Ai\Documents\Host\DocumentsCommandWriteCapability;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
@@ -31,8 +35,10 @@ use Vaulter\Ai\Documents\Projection\TextProjectionOutboxConsumer;
 use Vaulter\Ai\Documents\Projection\TextProjectionReader;
 use Vaulter\Ai\Documents\Read\TextReader;
 use Vaulter\Ai\Documents\Schema\AiDocumentsSchema;
+use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
 use Vaulter\Ai\Documents\Suggestions\ProposalSuggestionBridge;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
+use Vaulter\Ai\Documents\Writing\TextProposalCompatibility;
 use Vaulter\Documents\Events\Documents\DocumentContentUpdated;
 use Vaulter\Documents\Events\Documents\DocumentCreated;
 use Vaulter\Documents\Events\Revisions\DocumentRestored;
@@ -53,7 +59,17 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->app->scoped(RichTextBlockExtractor::class);
         $this->app->scoped(DefaultDocumentScopeResolver::class);
         $this->app->scoped(ProposalSuggestionBridge::class);
-        $this->app->scoped(ProposalSuggestionPort::class, ProposalSuggestionBridge::class);
+        $this->app->scoped(OfficeReviewNotifications::class);
+        $this->app->scopedIf(ProposalSuggestionPort::class, static function (Container $app): ProposalSuggestionPort {
+            $config = $app->make(Repository::class);
+            if ($config->get('vaulter-ai-documents.review_mirror.legacy') === true
+                && $config->get('vaulter-ai-documents.review_mirror.enabled') !== true) {
+                return $app->make(ProposalSuggestionBridge::class);
+            }
+
+            return $app->make(OfficeReviewNotifications::class);
+        });
+        $this->app->scopedIf(ProposalTargetCompatibility::class, TextProposalCompatibility::class);
         $this->app->scoped(DocumentScopeResolver::class, DefaultDocumentScopeResolver::class);
 
         $this->app->scoped(AiDocumentsSchema::class);
@@ -91,7 +107,12 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([RebuildTextIndex::class]);
+            $this->commands([RebuildTextIndex::class, ReconcileOfficeReview::class]);
+            $this->callAfterResolving(Schedule::class, static function (Schedule $schedule, Container $app): void {
+                if ($app->make(Repository::class)->get('vaulter-ai-documents.review_mirror.enabled') === true) {
+                    $schedule->command('vaulter-ai:review-reconcile')->everyMinute();
+                }
+            });
         }
 
         $this->app->make(AiDocumentsSchema::class)->assertSameConnectionAsCore();

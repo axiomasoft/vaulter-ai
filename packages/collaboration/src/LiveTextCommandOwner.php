@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Collaboration;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use JsonException;
 use stdClass;
 use Vaulter\Ai\Collaboration\Internal\JournalAccess;
 use Vaulter\Ai\Core\Contracts\CommandOwner;
 use Vaulter\Ai\Core\Contracts\TextVerificationEvidence;
+use Vaulter\Ai\Core\Data\BoundOwnerRoute;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandOutcome;
 use Vaulter\Ai\Core\Data\CommandScope;
@@ -18,8 +21,11 @@ use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
+use Vaulter\Ai\Documents\Contracts\OfficeSettlementReader;
+use Vaulter\Ai\Documents\Data\TerminalSettlement;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Writing\TextReplacement;
@@ -27,7 +33,7 @@ use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Exceptions\Contracts\ProblemException;
 
 /** Adapts Office text commands to the strict journal's trusted PHP entry points. */
-final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJournal, TextVerificationEvidence
+final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJournal, OfficeSettlementReader, TextVerificationEvidence
 {
     private JournalAccess $journalAccess;
 
@@ -114,6 +120,30 @@ final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJourn
         }
 
         return $this->outcome($scope->commandId, $record);
+    }
+
+    public function lookup(BoundOwnerRoute $bound): ?TerminalSettlement
+    {
+        $route = $bound->route;
+        if ($route->ownerKey !== $this->key() || ! hash_equals(
+            $route->fingerprint,
+            RequestFingerprint::of(ReplaceExact::COMMAND, $route->proposalId, $bound->planDigest),
+        )) {
+            return null;
+        }
+        $record = $this->journal->officeSettlement(
+            $bound->tenantId, $bound->projectScope, $bound->initiatorSubject, $route->resourceId, $bound->documentId,
+            $bound->generation, $route->commandId, $route->proposalId, $bound->planDigest,
+        );
+        if ($record === null || ($route->receiptId !== null && $route->receiptId !== $record['receipt_id'])) {
+            return null;
+        }
+        $outcome = $this->outcome($route->commandId, $record);
+
+        return new TerminalSettlement(
+            $outcome->state, $outcome->receiptId, $outcome->marker, $outcome->reason,
+            new DateTimeImmutable($record['finalized_at'], new DateTimeZone('UTC')),
+        );
     }
 
     public function status(CommandScope $scope): CommandOutcome

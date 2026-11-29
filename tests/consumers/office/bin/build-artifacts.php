@@ -141,6 +141,7 @@ $packages = [
         'axiomasoft/packman' => '0.1.1',
         'axiomasoft/packman-plugins' => '0.1.1',
     ]],
+    ['axiomasoft/vaulter-editor-pro-review', '1.0.0', $parentRoot.'/vaulter-editor-pro/packages/review', []],
     ['axiomasoft/vaulter-ai-collaboration', '1.0.0', $repoRoot.'/packages/collaboration', []],
     ['axiomasoft/vaulter-collaboration', '1.0.0', $parentRoot.'/vaulter-collaboration/packages/collaboration', []],
     ['axiomasoft/vaulter-ai-laravel-ai', '1.0.0', $repoRoot.'/packages/laravel-ai', ['axiomasoft/vaulter-ai-core' => '^1.0']],

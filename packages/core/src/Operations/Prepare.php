@@ -11,6 +11,7 @@ use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Contracts\TransactionalProposalSuggestions;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
@@ -101,8 +102,12 @@ final readonly class Prepare
         $revision = $profile->revision;
 
         return function () use ($context, $resource, $token, $plan, $revision, $result): OfficeResponse {
-            $this->proposals->store($context, $token, $plan, $revision);
-            $this->suggestions?->onProposalPrepared($context, $resource, $plan);
+            $notify = fn () => $this->suggestions?->onProposalPrepared($context, $resource, $plan);
+            $transactional = $this->suggestions instanceof TransactionalProposalSuggestions;
+            $this->proposals->store($context, $token, $plan, $revision, $transactional ? $notify : null);
+            if (! $transactional) {
+                $notify();
+            }
 
             return OfficeResponse::success(OfficeOperation::Prepare, $result);
         };

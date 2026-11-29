@@ -793,6 +793,12 @@ PY
         OWNER_HTTP_URL="http://127.0.0.1:${port}" FIXTURE_TOKEN="$fix_tok" python3 "$STAND_DIR/tests/agentools_http_recovery.py" >&2
     fi
 
+    if [[ "$profile" == "ai-text-review" ]]; then
+        log "Verifying the installed Review mirror over HTTP..."
+        OFFICE_REVIEW_BASE_URL="http://127.0.0.1:${port}" OFFICE_REVIEW_FIXTURE_TOKEN="$fix_tok" \
+            python3 "$STAND_DIR/tests/review_mirror.py" >&2
+    fi
+
     log "Running in-container PHP consumer suite (ProposalDecisionTest, FinalMessageTest, ChannelChatLinkTest) on PG 18.7 + queue:work..."
     compose_for_run "$run_dir" build php-test >&2
     if ! compose_for_run "$run_dir" --profile test run --rm php-test >&2; then

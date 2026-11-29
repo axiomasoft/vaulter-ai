@@ -725,7 +725,8 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     error.value = null
     const epoch = proposalEpoch
     try {
-      const res = await client.decideProposal(proposalId, { digest, approved, commandId })
+      const assigned = proposalsById.value[proposalId]?.execution.command_id
+      const res = await client.decideProposal(proposalId, { digest, approved, commandId: commandId ?? assigned ?? undefined })
       if (epoch !== proposalEpoch) {
         return res
       }

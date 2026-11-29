@@ -28,6 +28,10 @@ Route::get('/_fixture/readyz', static function (OfficeRegistry $registry): JsonR
     }
 
     $profile = config('stand.profile');
+    if ($profile === 'ai-text-review'
+        && (! Schema::hasTable('v_review_proposal_mirrors') || ! Schema::hasTable('v_ai_review_projections'))) {
+        return response()->json(['status' => 'migrations_pending'], 503);
+    }
     if ($profile === 'ai-sheets' && ! Schema::hasTable('v_sheets_commands')) {
         return response()->json(['status' => 'not_ready'], 503);
     }

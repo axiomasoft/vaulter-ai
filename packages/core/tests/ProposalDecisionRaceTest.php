@@ -15,6 +15,8 @@ use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Persistence\ApprovedDispatches;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -124,9 +126,10 @@ test('retrying the same approval republishes a durable dispatch after queue publ
         ->and($approve())->toBeFalse();
 });
 
-test('competing approval processes create one route and dispatch on PostgreSQL', function (): void {
+test('competing approval processes create one route and dispatch on PostgreSQL', function (bool $strict): void {
     Bus::fake([DispatchApprovedCommand::class]);
     $fixture = new TextCommandFixture($this->app, automatic: false);
+    $fixture->authorizeHttp();
     $proposal = $fixture->prepare();
     $other = $fixture->prepare();
     DB::disconnect('testing');
@@ -141,9 +144,15 @@ test('competing approval processes create one route and dispatch on PostgreSQL',
             fread($child, 1);
             $scope = new CommandScope($fixture->context, $fixture->node->id, 'edit-'.$index);
             try {
-                $won = $this->app->make(ResolveProposal::class)
-                    ->resolve($scope, $proposal->proposal_id, $proposal->digest, $fixture->context, true);
-                fwrite($child, $won ? 'approved' : 'decided');
+                $headers = ['Authorization' => 'Bearer scenario-test-token'];
+                if ($strict) {
+                    $headers['X-Vaulter-Decision-Replay'] = 'strict-v1';
+                }
+                $response = $this->postJson(route('vaulter-ai.workspace.proposals.decide', ['id' => $proposal->proposal_id]), [
+                    'approved' => true, 'digest' => $proposal->digest, 'command_id' => $scope->commandId,
+                ], $headers);
+                fwrite($child, $response->status() === 200
+                    ? ($response->json('data.won') ? 'approved' : 'decided') : (string) $response->json('error.code'));
             } catch (Throwable $failure) {
                 fwrite($child, $failure::class.' '.$failure->getMessage());
             }
@@ -165,11 +174,11 @@ test('competing approval processes create one route and dispatch on PostgreSQL',
         pcntl_waitpid($worker, $status);
     }
     $db = $this->app->make(OfficeDatabase::class);
-    expect($outcomes)->toEqualCanonicalizing(['approved', 'decided'])
+    expect($outcomes)->toEqualCanonicalizing(['approved', $strict ? 'idempotency_conflict' : 'decided'])
         ->and($db->query('ai_proposals')->where('proposal_id', $other->proposal_id)->value('decision'))->toBe('pending')
         ->and($db->query('ai_owner_routes')->count())->toBe(1)
         ->and($db->query('ai_dispatches')->count())->toBe(1);
-})->group('engine:pgsql');
+})->with(['legacy replay' => false, 'strict replay' => true])->group('engine:pgsql');
 
 test('a reviewer waiting for the proposal lock loses the decision if their access is revoked', function (): void {
     Bus::fake([DispatchApprovedCommand::class]);
@@ -239,3 +248,77 @@ test('a reviewer waiting for the proposal lock loses the decision if their acces
         ->and($db->query('ai_dispatches')->count())->toBe(0)
         ->and($fixture->call(OfficeOperation::Commit, $fixture->commitInput($proposal))->errorCode)->toBe(ErrorCode::ApprovalRequired);
 })->group('engine:pgsql');
+
+test('strict Workspace replay checks the first command and side after the owner has committed', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $fixture->authorizeHttp();
+    $proposal = $fixture->prepare();
+    $db = app(OfficeDatabase::class);
+    $this->app->instance(ApprovedCommandContextResolver::class, new class($fixture->context) implements ApprovedCommandContextResolver
+    {
+        public function __construct(private readonly CallContext $context) {}
+
+        public function resolve(string $tenantId, string $proposalId): ?CallContext
+        {
+            return $this->context;
+        }
+    });
+    $url = route('vaulter-ai.workspace.proposals.decide', ['id' => $proposal->proposal_id]);
+    $legacy = ['Authorization' => 'Bearer scenario-test-token'];
+    $strict = $legacy + ['X-Vaulter-Decision-Replay' => 'strict-v1'];
+    $first = ['approved' => true, 'digest' => $proposal->digest, 'command_id' => 'contract-edit-1'];
+    $winner = $this->postJson($url, $first, $strict)->assertOk()->assertJsonPath('data.won', true);
+    $receipt = $winner->json('data.proposal.execution.receipt_id');
+    expect($receipt)->toBeString();
+    $this->postJson($url, $first, $strict)->assertOk()->assertJsonPath('data.won', false)
+        ->assertJsonPath('data.proposal.execution.command_id', 'contract-edit-1')
+        ->assertJsonPath('data.proposal.execution.receipt_id', $receipt);
+    $this->postJson($url, array_replace($first, ['approved' => false]), $strict)
+        ->assertStatus(409)->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->postJson($url, array_replace($first, ['command_id' => 'other']), $strict)
+        ->assertStatus(409)->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->postJson($url, array_replace($first, ['digest' => str_repeat('f', 64), 'command_id' => 'other']), $strict)
+        ->assertStatus(409)->assertJsonPath('error.code', 'precondition_failed');
+    $this->postJson($url, array_replace($first, ['approved' => false, 'command_id' => 'legacy']), $legacy)
+        ->assertOk()->assertJsonPath('data.won', false)->assertJsonPath('data.proposal.execution.receipt_id', $receipt);
+    expect($db->query('ai_dispatches')->count())->toBe(1);
+});
+
+test('strict Workspace replay supports a historical rejection without assigning a new key', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $fixture->authorizeHttp();
+    $proposal = $fixture->prepare();
+    $db = app(OfficeDatabase::class);
+    $url = route('vaulter-ai.workspace.proposals.decide', ['id' => $proposal->proposal_id]);
+    $headers = ['Authorization' => 'Bearer scenario-test-token', 'X-Vaulter-Decision-Replay' => 'strict-v1'];
+    $body = ['approved' => false, 'digest' => $proposal->digest];
+    $this->postJson($url, $body + ['command_id' => 'decline-1'], $headers)
+        ->assertOk()->assertJsonPath('data.won', true)->assertJsonPath('data.proposal.execution.command_id', 'decline-1');
+    $db->query('ai_proposals')->where('proposal_id', $proposal->proposal_id)->update(['decision_command_id' => null]);
+    $this->postJson($url, $body, $headers)->assertOk()->assertJsonPath('data.won', false)->assertJsonPath('data.proposal.execution.command_id', null);
+    $this->postJson($url, $body + ['command_id' => 'late-command'], $headers)->assertStatus(409)->assertJsonPath('error.code', 'idempotency_conflict');
+    expect($db->query('ai_dispatches')->count())->toBe(0);
+});
+
+test('strict Workspace compares a submitted key with the assigned run step before binding', function (): void {
+    Bus::fake([DispatchApprovedCommand::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $fixture->authorizeHttp();
+    $proposal = $fixture->prepare();
+    $runs = app(Runs::class);
+    $run = $runs->createOrFind($fixture->context, 'laravel-ai', 'strict-run-step', '1', []);
+    $runs->beginCommitStep(
+        $fixture->context, $run->runId, $fixture->node->id, $proposal->proposal_id,
+        $proposal->digest, 'assigned-step-key', SingleTextOwner::KEY,
+    );
+    $headers = ['Authorization' => 'Bearer scenario-test-token', 'X-Vaulter-Decision-Replay' => 'strict-v1'];
+    $url = route('vaulter-ai.workspace.proposals.decide', ['id' => $proposal->proposal_id]);
+    $this->getJson(route('vaulter-ai.workspace.proposals.show', ['id' => $proposal->proposal_id]), $headers)
+        ->assertOk()->assertJsonPath('data.execution.command_id', 'assigned-step-key');
+    $body = ['approved' => true, 'digest' => $proposal->digest];
+    $this->postJson($url, $body + ['command_id' => 'other'], $headers)
+        ->assertStatus(409)->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(app(OfficeDatabase::class)->query('ai_dispatches')->count())->toBe(0);
+    $this->postJson($url, $body + ['command_id' => 'assigned-step-key'], $headers)
+        ->assertOk()->assertJsonPath('data.won', true)->assertJsonPath('data.proposal.execution.command_id', 'assigned-step-key');
+});

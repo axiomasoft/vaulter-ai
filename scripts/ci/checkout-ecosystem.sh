@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Provide the sibling repositories the root composer.json path repositories point to:
 #   ../vaulter ../vaulter-sheets ../vaulter-collaboration   axiomasoft/*, branch main
+#   ../vaulter-editor-pro                                   real Review contract and stand artifacts
 #   ../agentools                                            axiomasoft/agentools, branch main
 #   ../packman                                              axiomasoft/packman, the tag pinned in composer.json
 # A sibling that already exists is reused, so the script is safe on self-hosted runners and
@@ -38,5 +39,6 @@ fetch_dependency() {
 fetch_dependency vaulter vaulter refs/heads/main
 fetch_dependency vaulter-sheets vaulter-sheets refs/heads/main
 fetch_dependency vaulter-collaboration vaulter-collaboration refs/heads/main
+fetch_dependency vaulter-editor-pro vaulter-editor-pro refs/heads/main
 fetch_dependency agentools agentools refs/heads/main
 fetch_dependency packman packman "refs/tags/v$packman_version"

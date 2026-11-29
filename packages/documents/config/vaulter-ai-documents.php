@@ -13,6 +13,10 @@ return [
         'snippet_max_chars' => 140,
         'default_outline_limit' => 20,
     ],
+    'review_mirror' => [
+        'enabled' => env('VAULTER_AI_REVIEW_MIRROR', false),
+        'legacy' => env('VAULTER_AI_REVIEW_LEGACY', false),
+    ],
     'projection' => [
         // Automatic synchronous/after-commit indexing on Vaulter Documents events.
         'auto_index' => env('VAULTER_AI_DOCUMENTS_AUTO_INDEX', true),

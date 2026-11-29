@@ -18,6 +18,7 @@
       ],
       "forbidden_packages": [
         "axiomasoft/vaulter-ai-agentools",
+        "axiomasoft/vaulter-editor-pro-review",
         "agentools/sdk",
         "handsontable",
         "hyperformula",
@@ -44,6 +45,60 @@
       ],
       "executor": "laravel-ai",
       "test_suites": ["laravel-ai", "stand-php", "browser", "python-remote"]
+    },
+    "ai-text-review": {
+      "description": "AI SDK text proposals and the Editor Pro Review mirror with snapshot documents.",
+      "composer_packages": [
+        "axiomasoft/vaulter-ai-core",
+        "axiomasoft/vaulter-ai-documents",
+        "axiomasoft/vaulter-ai-laravel-ai",
+        "axiomasoft/vaulter-editor-pro-review",
+        "axiomasoft/vaulter",
+        "axiomasoft/vaulter-core",
+        "axiomasoft/vaulter-drive",
+        "axiomasoft/vaulter-documents",
+        "axiomasoft/vaulter-media",
+        "axiomasoft/packman",
+        "axiomasoft/packman-plugins",
+        "axiomasoft/packman-schema"
+      ],
+      "forbidden_packages": [
+        "axiomasoft/vaulter-ai-agentools",
+        "agentools/sdk",
+        "handsontable",
+        "hyperformula",
+        "dunglas/mercure",
+        "minio/minio",
+        "libclamav"
+      ],
+      "required_tables": [
+        "v_ai_runs",
+        "v_ai_run_steps",
+        "v_ai_proposals",
+        "v_ai_owner_routes",
+        "v_ai_text_commands",
+        "v_outbox",
+        "v_ai_review_projections",
+        "v_review_proposal_mirrors",
+        "v_document_suggestions"
+      ],
+      "images": ["postgres"],
+      "compose_profiles": [],
+      "long_lived_services": [
+        "postgres",
+        "owner-http",
+        "agent-worker",
+        "projection-worker",
+        "scheduler"
+      ],
+      "executor": "laravel-ai",
+      "test_suites": [
+        "laravel-ai",
+        "stand-php",
+        "browser",
+        "python-remote",
+        "review-mirror"
+      ]
     },
     "ai-agentools": {
       "description": "Isolated AI SDK core + documents + AgenTools ToolPort executor.",

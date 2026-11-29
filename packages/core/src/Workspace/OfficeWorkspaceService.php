@@ -14,6 +14,7 @@ use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\ResumableOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\RunContextResolver;
@@ -204,7 +205,31 @@ final readonly class OfficeWorkspaceService
             throw OfficeException::resourceUnavailable();
         }
 
-        return $this->formatProposal($viewer, $resource, $proposal);
+        /** @var array{execution: array{receipt_id: ?string}, approval: array{can_approve: bool}, ...} $card */
+        $card = $this->formatProposal($viewer, $resource, $proposal);
+        if ($proposal->hasPayload && $card['execution']['receipt_id'] === null
+            && in_array($proposal->decision, ['pending', 'approved'], true)
+            && $this->container->bound(ProposalTargetCompatibility::class)) {
+            $initiator = $this->resolveInitiatorForProposal($viewer, $proposalId, $proposal->effectiveSubject ?? '');
+            $reason = $initiator === null ? ErrorCode::ResourceUnavailable
+                : $this->container->make(ProposalTargetCompatibility::class)->incompatibility($initiator, $proposal);
+            $card['compatibility'] = [
+                'state' => match ($reason) {
+                    null => 'compatible',
+                    ErrorCode::ProjectionPending, ErrorCode::TemporarilyUnavailable => 'projection_pending',
+                    ErrorCode::ResourceUnavailable, ErrorCode::UnsupportedContent => 'unavailable',
+                    default => 'conflict',
+                },
+                'reason' => $reason?->value,
+                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged], true)
+                    ? 'reread' : null,
+            ];
+            if ($reason !== null) {
+                $card['approval']['can_approve'] = false;
+            }
+        }
+
+        return $card;
     }
 
     /**
@@ -218,6 +243,7 @@ final readonly class OfficeWorkspaceService
         string $digest,
         bool $approved,
         ?string $preferredCommandId = null,
+        bool $strictReplay = false,
     ): array {
         if (! $this->isLowerUuid($proposalId) || preg_match('/^[0-9a-f]{64}$/', $digest) !== 1) {
             throw OfficeException::invalidInput('proposal_id must be a UUID and digest must be 64 lowercase hex characters.');
@@ -239,16 +265,11 @@ final readonly class OfficeWorkspaceService
             throw OfficeException::resourceUnavailable();
         }
 
-        $existingRoute = $this->routes->forProposal($initiator, $proposalId);
-        $linkedCommit = $this->runs->findLatestStepForProposalInScope($approver, $proposalId, OfficeOperation::Commit);
-        $commandId = 'cmd-'.$this->db->newUuid();
-        if ($existingRoute !== null) {
-            $commandId = $existingRoute->commandId;
-        } elseif ($linkedCommit !== null && $linkedCommit->commandId !== null) {
-            $commandId = $linkedCommit->commandId;
-        } elseif ($preferredCommandId !== null && $preferredCommandId !== '') {
-            $commandId = $preferredCommandId;
+        $requestedCommandId = $preferredCommandId !== '' ? $preferredCommandId : null;
+        if ($strictReplay && $requestedCommandId !== null && strlen($requestedCommandId) > 255) {
+            throw OfficeException::invalidInput('command_id is too long.');
         }
+        $commandId = $requestedCommandId ?? 'cmd-'.$this->db->newUuid();
 
         $won = $this->resolver->resolve(
             scope: new CommandScope($initiator, $proposal->plan->resourceId, $commandId),
@@ -256,6 +277,9 @@ final readonly class OfficeWorkspaceService
             digest: $digest,
             approver: $approver,
             approved: $approved,
+            workspace: true,
+            requestedCommandId: $requestedCommandId,
+            strictReplay: $strictReplay,
         );
 
         return [
@@ -794,10 +818,10 @@ final readonly class OfficeWorkspaceService
 
         $dispatchState = $dispatch !== null ? QueryRecord::str($dispatch, 'state') : null;
 
-        $commandId = null;
+        $commandId = $proposal->decisionCommandId;
         if ($route !== null) {
             $commandId = $route->commandId;
-        } elseif ($linkedCommit !== null) {
+        } elseif ($commandId === null && $linkedCommit !== null) {
             $commandId = $linkedCommit->commandId;
         }
 
