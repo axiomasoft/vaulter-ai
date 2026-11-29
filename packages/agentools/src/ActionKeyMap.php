@@ -12,6 +12,7 @@ use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Operations\Commit;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
@@ -29,6 +30,7 @@ final readonly class ActionKeyMap
         private OwnerRoutes $routes,
         private ResolveProposal $resolver,
         private Commit $commit,
+        private OfficeDatabase $db,
     ) {}
 
     /**
@@ -74,11 +76,11 @@ final readonly class ActionKeyMap
             }
 
             $authCommandId = $byProposal->commandId ?? 'cmd-'.Str::uuid7();
-            $this->commit->authorize(new CommandScope($context, $resourceId, $authCommandId), $proposal);
-            if ($existingRoute !== null
-                && ($existingRoute->resourceId !== $resourceId
-                    || ! hash_equals($existingRoute->fingerprint, RequestFingerprint::of($proposal->plan->command, $proposalId, $digest)))) {
-                throw new OfficeException(ErrorCode::IdempotencyConflict);
+            $scope = new CommandScope($context, $resourceId, $authCommandId);
+            if ($existingRoute === null) {
+                $this->commit->authorize($scope, $proposal);
+            } else {
+                $this->commit->authorizeRoute($scope, $proposal, $existingRoute, $proposalId, $digest);
             }
             if (! hash_equals($proposal->plan->digest, $digest)) {
                 throw OfficeException::preconditionFailed();
@@ -124,7 +126,12 @@ final readonly class ActionKeyMap
             }
         }
 
-        $this->commit->authorize(new CommandScope($context, $resourceId, $commandId), $proposal);
+        $scope = new CommandScope($context, $resourceId, $commandId);
+        if ($existingRoute === null) {
+            $this->commit->authorize($scope, $proposal);
+        } else {
+            $this->commit->authorizeRoute($scope, $proposal, $existingRoute, $proposalId, $digest);
+        }
         if (! hash_equals($proposal->plan->digest, $digest)) {
             throw OfficeException::preconditionFailed();
         }
@@ -181,27 +188,21 @@ final readonly class ActionKeyMap
             throw OfficeException::invalidInput('AgenTools action idempotency key must not be empty.');
         }
 
-        $proposal = $this->proposals->find($initiator, $resourceId, $proposalId);
-        if ($proposal === null) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (! hash_equals($proposal->plan->digest, $digest)) {
-            throw OfficeException::preconditionFailed();
-        }
+        return $this->db->transaction(function () use ($initiator, $runId, $actionKey, $resourceId, $proposalId, $digest, $approver, $approved): array {
+            $step = $this->bindForCommit(
+                context: $initiator,
+                runId: $runId,
+                actionKey: $actionKey,
+                resourceId: $resourceId,
+                proposalId: $proposalId,
+                digest: $digest,
+            );
+            $commandId = $step->commandId ?? throw OfficeException::temporarilyUnavailable();
+            $scope = new CommandScope($initiator, $resourceId, $commandId);
+            $decided = $this->resolver->resolve($scope, $proposalId, $digest, $approver, $approved);
 
-        $step = $this->bindForCommit(
-            context: $initiator,
-            runId: $runId,
-            actionKey: $actionKey,
-            resourceId: $resourceId,
-            proposalId: $proposalId,
-            digest: $digest,
-        );
-        $commandId = $step->commandId ?? throw OfficeException::temporarilyUnavailable();
-        $scope = new CommandScope($initiator, $resourceId, $commandId);
-        $decided = $this->resolver->resolve($scope, $proposalId, $digest, $approver, $approved);
-
-        return ['decided' => $decided, 'command_id' => $commandId];
+            return ['decided' => $decided, 'command_id' => $commandId];
+        }, $initiator->tenantId);
     }
 
     private function deterministicCommandId(string $actionKey): string

@@ -86,6 +86,7 @@ final readonly class OfficeToolPort implements ToolPort
                 ErrorCategory::PERMISSION,
                 false,
                 'An authenticated host CallContext is required.',
+                context: ['next_action' => 'stop'],
             ));
         }
 
@@ -106,6 +107,7 @@ final readonly class OfficeToolPort implements ToolPort
                 ErrorCategory::NOT_FOUND,
                 false,
                 'The requested Office tool is unavailable for this context.',
+                context: ['next_action' => 'stop'],
             ));
         }
 
@@ -143,6 +145,7 @@ final readonly class OfficeToolPort implements ToolPort
                     ErrorCategory::PERMISSION,
                     false,
                     'The requested command is not published for this profile.',
+                    context: ['next_action' => 'stop'],
                 ));
             }
             if ($this->officeRegistry !== null) {
@@ -153,6 +156,7 @@ final readonly class OfficeToolPort implements ToolPort
                         ErrorCategory::NOT_FOUND,
                         false,
                         'The requested Office command version is not installed.',
+                        context: ['next_action' => 'stop'],
                     ));
                 }
                 if (is_string($arguments['resource_id'] ?? null)) {
@@ -189,7 +193,7 @@ final readonly class OfficeToolPort implements ToolPort
 
     /**
      * Replay a previously persisted successful office.prepare step within the same run/action key
-     * (e.g. when resuming a ScenarioRunner run after human approval) after verifying live ACL & arguments.
+     * (e.g. when resuming a ScenarioRunner run after human approval) after verifying live ACL and the original input.
      */
     private function replayPreparedStepIfPresent(stdClass $input, string $idempotencyKey): ?ToolExecutionResult
     {
@@ -240,8 +244,17 @@ final readonly class OfficeToolPort implements ToolPort
             return null;
         }
         $proposalId = $rawResult['proposal_id'] ?? null;
-        if (! is_string($proposalId) || $this->proposals->find($this->context, $resourceId, $proposalId) === null) {
+        $proposal = is_string($proposalId) ? $this->proposals->find($this->context, $resourceId, $proposalId) : null;
+        if ($proposal === null) {
             return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ResourceUnavailable));
+        }
+        if (! $this->policy->profile($this->context)->acceptsHostRevision($proposal->hostPolicyRevision, $this->context)) {
+            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ScopeChanged));
+        }
+        $readToken = $input->read_token ?? null;
+        if (! is_string($readToken) || $proposal->readTokenHashHex === null
+            || ! hash_equals($proposal->readTokenHashHex, hash('sha256', $readToken))) {
+            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::IdempotencyConflict));
         }
 
         /** @var array<string, mixed> $rawResult */

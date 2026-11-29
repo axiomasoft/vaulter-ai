@@ -199,3 +199,51 @@ test('OfficeDatabase transaction cleans failed commits (#61964) and sets transac
         $connection->statement("REVOKE ALL ON {$searchPages}, {$searchItems} FROM vaulter_ai_rls_probe");
     }
 });
+
+test('a limit-one book cursor uses live view and expires after 900 seconds', function (): void {
+    $directory = new InMemoryResourceDirectory;
+    $directory->put('t1', 'p1', 'u1', new ResourceEntry('book-01', ResourceType::Sheet, 'Budget 01'));
+    $directory->put('t1', 'p1', 'u1', new ResourceEntry('book-02', ResourceType::Sheet, 'Budget 02'));
+    $this->app->instance(ResourceDirectory::class, $directory);
+    $context = new CallContext('t1', 'p1', 'u1');
+    $office = $this->app->make(Office::class);
+    $search = fn (array $input) => $office->handle($context, new OfficeRequest(1, OfficeOperation::Search, (object) ($input + ['query' => 'Budget', 'limit' => 1])));
+    $first = $search([]);
+    expect($first->result->items[0]->resource_id)->toBe('book-01');
+    $cursor = $first->result->next_cursor;
+    $directory->revoke('t1', 'p1', 'u1', 'book-02');
+    expect($search(['cursor' => $cursor])->result->items)->toBe([]);
+    $db = app(OfficeDatabase::class);
+    $before = $db->query('ai_search_pages')->count();
+    $wrongQuery = $search(['cursor' => $cursor, 'query' => 'Other']);
+    $this->fixedClock->advanceSeconds(901);
+    $expired = $search(['cursor' => $cursor]);
+    foreach ([$wrongQuery, $expired] as $response) {
+        expect($response->errorCode)->toBe(ErrorCode::CursorExpired)
+            ->and($response->nextAction)->toBe(NextAction::Reread);
+    }
+    expect($db->query('ai_search_pages')->count())->toBe($before);
+});
+
+test('search default page and candidate limits are 5, 50 and 500', function (): void {
+    $directory = new InMemoryResourceDirectory;
+    for ($i = 1; $i <= 500; $i++) {
+        $directory->put('t1', 'p1', 'u1', new ResourceEntry("book-{$i}", ResourceType::Sheet, "Budget {$i}"));
+    }
+    $this->app->instance(ResourceDirectory::class, $directory);
+    $context = new CallContext('t1', 'p1', 'u1');
+    $office = $this->app->make(Office::class);
+    $search = fn (array $input) => $office->handle($context, new OfficeRequest(1, OfficeOperation::Search, (object) ($input + ['query' => 'Budget'])));
+    expect($search([])->result->items)->toHaveCount(5)
+        ->and($search(['limit' => 50])->result->items)->toHaveCount(50);
+    $db = app(OfficeDatabase::class);
+    $before = $db->query('ai_search_pages')->count();
+    $tooManyResults = $search(['limit' => 51]);
+    $directory->put('t1', 'p1', 'u1', new ResourceEntry('book-501', ResourceType::Sheet, 'Budget 501'));
+    $tooManyCandidates = $search([]);
+    foreach ([$tooManyResults, $tooManyCandidates] as $response) {
+        expect($response->errorCode)->toBe(ErrorCode::LimitExceeded)
+            ->and($response->nextAction)->toBe(NextAction::Narrow);
+    }
+    expect($db->query('ai_search_pages')->count())->toBe($before);
+});

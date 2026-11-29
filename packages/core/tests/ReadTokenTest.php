@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Illuminate\Support\Facades\Config;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
@@ -33,8 +32,12 @@ test('ReadTokens store hashed encrypted dependencies bound to scope and fail clo
     $directory->put('t1', 'p1', 'user/1', new ResourceEntry('doc-1', ResourceType::Text, 'Contract'));
     $this->app->instance(ResourceDirectory::class, $directory);
 
-    $this->freshRegistry()->registerReader(new class implements ResourceReader
+    $reader = new class implements ResourceReader
     {
+        public bool $oversized = false;
+
+        public ?int $readLimit = null;
+
         public function resourceType(): ResourceType
         {
             return ResourceType::Text;
@@ -42,12 +45,14 @@ test('ReadTokens store hashed encrypted dependencies bound to scope and fail clo
 
         public function read(CallContext $context, ResourceEntry $resource, stdClass $selector, ?int $limit, ?string $cursor, ?string $afterReceipt): ReadPage
         {
+            $this->readLimit = $limit;
+
             return new ReadPage(
                 marker: new Marker(3, 27),
                 data: (object) [
                     'kind' => 'text_block',
                     'block_id' => 'p42',
-                    'segments' => [(object) ['text' => '15 дней', 'marks' => ['bold']]],
+                    'segments' => [(object) ['text' => $this->oversized ? str_repeat('a', 16384) : '15 дней', 'marks' => ['bold']]],
                 ],
                 truncated: false,
                 nextCursor: null,
@@ -57,7 +62,8 @@ test('ReadTokens store hashed encrypted dependencies bound to scope and fail clo
                 selectorDependencies: ['href' => 'https://example.test/terms'],
             );
         }
-    });
+    };
+    $this->freshRegistry()->registerReader($reader);
 
     $office = $this->app->make(Office::class);
     $tokens = $this->app->make(ReadTokens::class);
@@ -69,6 +75,7 @@ test('ReadTokens store hashed encrypted dependencies bound to scope and fail clo
         'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
     ]));
     expect($readRes->ok)->toBeTrue();
+    expect($reader->readLimit)->toBe(20);
     $rawToken = (string) $readRes->result?->read_token;
     expect($rawToken)->not->toBe('');
 
@@ -81,6 +88,7 @@ test('ReadTokens store hashed encrypted dependencies bound to scope and fail clo
     expect($verified->marker->position)->toBe(27);
     expect($verified->completeScope)->toBeTrue();
     expect($verified->dependencies)->toBe(['href' => 'https://example.test/terms']);
+    expect($verified->expiresAt->getTimestamp() - $verified->issuedAt->getTimestamp())->toBe(900);
 
     // Cross-tenant, cross-project, cross-subject, cross-resource probes fail closed as resource_unavailable.
     foreach ([
@@ -106,16 +114,22 @@ test('ReadTokens store hashed encrypted dependencies bound to scope and fail clo
     } catch (OfficeException $e) {
         expect($e->errorCode)->toBe(ErrorCode::ReadTokenExpired);
     }
-
-    // Payload exceeding byte limit stops with limit_exceeded before issuing a read_token.
-    Config::set('vaulter-ai.limits.read_max_bytes', 32);
-    $countBefore = $db->query('ai_read_tokens')->count();
-    $tooBig = $office->handle($ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+    $newRead = $office->handle($ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
         'resource_id' => 'doc-1',
         'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
     ]));
-    expect($tooBig->ok)->toBeFalse();
-    expect($tooBig->errorCode)->toBe(ErrorCode::LimitExceeded);
-    expect($tooBig->nextAction)->toBe(NextAction::Narrow);
-    expect($db->query('ai_read_tokens')->count())->toBe($countBefore);
+    expect($newRead->ok)->toBeTrue()->and($newRead->result?->read_token)->not->toBe($rawToken);
+
+    $countBefore = $db->query('ai_read_tokens')->count();
+    $reader->oversized = true;
+    foreach ([['limit' => 21], []] as $limits) {
+        $tooBig = $office->handle($ctx, new OfficeRequest(1, OfficeOperation::Read, (object) ($limits + [
+            'resource_id' => 'doc-1',
+            'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
+        ])));
+        expect($tooBig->ok)->toBeFalse()
+            ->and($tooBig->errorCode)->toBe(ErrorCode::LimitExceeded)
+            ->and($tooBig->nextAction)->toBe(NextAction::Narrow)
+            ->and($db->query('ai_read_tokens')->count())->toBe($countBefore);
+    }
 });

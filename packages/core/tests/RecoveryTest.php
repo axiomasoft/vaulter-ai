@@ -96,6 +96,7 @@ test('a lost HTTP response between owner commit and CORE settle recovers the exa
     Config::set('vaulter-ai.database.table_prefix', 'office_recovery_');
     $schema = $this->app->make(OfficeCoreSchema::class);
     $schema->createAll();
+    $schema->addHostPolicyRevision();
 
     try {
         $scenarios = json_decode(file_get_contents(dirname(__DIR__, 3).'/tests/Fixtures/office-sdk.json'), true, 512, JSON_THROW_ON_ERROR)['scenarios'];

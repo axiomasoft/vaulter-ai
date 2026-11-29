@@ -28,5 +28,6 @@ final readonly class ReadTokenRecord
         public DateTimeImmutable $expiresAt,
         public string $keyId,
         public array $dependencies,
+        public ?string $hostPolicyRevision = null,
     ) {}
 }

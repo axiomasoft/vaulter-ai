@@ -40,7 +40,7 @@ final readonly class Proposals
             'preconditions' => $plan->preconditions,
         ], $this->aad($scope, $plan->proposalId, $plan->digest));
 
-        $this->db->transaction(function () use ($scope, $plan, $policyRevision, $token, $readToken, $digest, $now, $expires, $payload): void {
+        $this->db->transaction(function () use ($scope, $plan, $policyRevision, $context, $token, $readToken, $digest, $now, $expires, $payload): void {
             $this->db->query('ai_proposals')->insert($scope + [
                 'proposal_id' => $plan->proposalId,
                 'command_name' => $plan->command,
@@ -48,6 +48,7 @@ final readonly class Proposals
                 'base_generation' => $plan->base->generation,
                 'base_position' => $plan->base->position,
                 'policy_revision' => $policyRevision,
+                'host_policy_revision' => $context->policyRevision,
                 'schema_revision' => $token->schemaRevision,
                 'digest' => $this->db->binaryLiteral($digest),
                 'approval_mode' => $plan->approval->value,
@@ -290,6 +291,8 @@ final readonly class Proposals
             effectiveSubject: $effectiveSubject,
             tenantId: $tenantId,
             projectScope: $projectScope,
+            hostPolicyRevision: QueryRecord::nullableString($row, 'host_policy_revision'),
+            readTokenHashHex: bin2hex($this->db->decodeBinary(QueryRecord::raw($row, 'read_token_hash'))),
         );
     }
 
