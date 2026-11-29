@@ -52,6 +52,7 @@ final class StandServiceProvider extends ServiceProvider
                 $webhookSecret = $webhookSecret ?: 'stand-collab-webhook-secret-different';
             } else {
                 config()->set('vaulter.routes.rate_limits.public', 6000);
+                config()->set('vaulter-collaboration.compaction.trigger_updates', 1);
                 config()->set('vaulter-collaboration.mode', 'durable');
                 config()->set('vaulter-collaboration.hub.url', 'ws://hub-a:1234');
             }

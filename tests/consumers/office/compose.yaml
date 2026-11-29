@@ -222,7 +222,7 @@ services:
       VAULTER_ID_STRATEGY: uuid7
       VAULTER_HOST_KEYS: bigint
       VAULTER_PERMISSION_DRIVER: database
-    command: ["sh", "-c", "php artisan schedule:work & spid=$$!; trap 'kill $$spid 2>/dev/null || true; exit 0' TERM INT; while kill -0 $$spid 2>/dev/null; do php artisan vaulter:relay --once >/dev/null || exit 1; sleep 1; done; wait $$spid"]
+    command: ["sh", "-c", "trap 'exit 0' TERM INT; while true; do php artisan vaulter:relay --once || exit 1; sleep 1; done"]
     stop_grace_period: 30s
     depends_on:
       postgres:

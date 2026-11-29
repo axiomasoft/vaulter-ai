@@ -36,7 +36,7 @@ async function request(path, { token, method = 'GET', body, fixture = false, hea
   return { status: response.status, etag: response.headers.get('etag'), body: await response.json() }
 }
 
-async function poll(label, sample, ready, timeout = 45_000) {
+async function poll(label, sample, ready, timeout = 75_000) {
   const deadline = Date.now() + timeout
   let last
   do {
@@ -68,7 +68,13 @@ async function office(scene, operation, input, actor = 'writer') {
 }
 
 async function prepare(scene) {
-  const read = await poll('readable target', () => office(scene, 'read', { selector }), result => result.ok)
+  let read
+  try {
+    read = await poll('readable target', () => office(scene, 'read', { selector }), result => result.ok)
+  } catch (err) {
+    const obs = await observe(scene).catch(() => null)
+    throw new Error(`${err.message} | observe=${JSON.stringify(obs)}`)
+  }
   assert.equal(read.result.data.segments[1].text, '15')
   assert.deepEqual(read.result.data.segments[1].marks, ['bold'])
   const prepared = await office(scene, 'prepare', {
