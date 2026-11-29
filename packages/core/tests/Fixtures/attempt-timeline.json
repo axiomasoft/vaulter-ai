@@ -1,0 +1,148 @@
+{
+  "completion": {
+    "name": "require_verified@1",
+    "target_ids": [
+      "contract-17",
+      "book-17"
+    ],
+    "target_count": 2,
+    "target_hash": "0b70584d0ba1f0759574e404928420194f855178ed2c4f0acc4051804c31242e"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "resource_id": "contract-17",
+      "operation": "prepare",
+      "state": "finished",
+      "proposal_id": "Pdoc"
+    },
+    {
+      "step_id": 2,
+      "resource_id": "contract-17",
+      "operation": "commit",
+      "state": "finished",
+      "proposal_id": "Pdoc",
+      "command_id": "Cdoc",
+      "receipt_id": "Rdoc",
+      "marker": {
+        "generation": 3,
+        "position": 29
+      }
+    },
+    {
+      "step_id": 3,
+      "resource_id": "contract-17",
+      "operation": "verify",
+      "state": "verified",
+      "receipt_id": "Rdoc",
+      "marker": {
+        "generation": 3,
+        "position": 29
+      },
+      "mode": "at_commit",
+      "outcome": "passed"
+    },
+    {
+      "step_id": 4,
+      "resource_id": "book-17",
+      "operation": "prepare",
+      "state": "finished",
+      "proposal_id": "Pbook"
+    },
+    {
+      "step_id": 5,
+      "resource_id": "book-17",
+      "operation": "commit",
+      "state": "failed",
+      "proposal_id": "Pbook",
+      "command_id": "Cbook",
+      "error": "precondition_failed"
+    },
+    {
+      "step_id": 6,
+      "resource_id": "book-17",
+      "operation": "prepare",
+      "state": "finished",
+      "proposal_id": "Pbook2"
+    },
+    {
+      "step_id": 7,
+      "resource_id": "book-17",
+      "operation": "commit",
+      "state": "finished",
+      "proposal_id": "Pbook2",
+      "command_id": "Cbook2",
+      "receipt_id": "Rbook2",
+      "marker": {
+        "generation": 1,
+        "position": 4
+      }
+    },
+    {
+      "step_id": 8,
+      "resource_id": "book-17",
+      "operation": "verify",
+      "state": "verified",
+      "proposal_id": "Pbook2",
+      "receipt_id": "Rbook2",
+      "marker": {
+        "generation": 1,
+        "position": 4
+      },
+      "mode": "at_commit",
+      "outcome": "passed"
+    },
+    {
+      "step_id": 9,
+      "resource_id": "contract-17",
+      "operation": "verify",
+      "state": "failed",
+      "proposal_id": "Pdoc",
+      "receipt_id": "Rdoc",
+      "marker": {
+        "generation": 3,
+        "position": 30
+      },
+      "mode": "current",
+      "outcome": "failed"
+    }
+  ],
+  "checkpoints": [
+    {
+      "case": "T05_T06",
+      "through_step_id": 5,
+      "strict": "partially_applied",
+      "legacy_worker": "partially_applied"
+    },
+    {
+      "case": "T07",
+      "through_step_id": 6,
+      "strict": "awaiting_approval",
+      "legacy_worker": "awaiting_approval"
+    },
+    {
+      "case": "T08_before_verify",
+      "through_step_id": 7,
+      "strict": "reconcile",
+      "legacy_worker": "partially_applied"
+    },
+    {
+      "case": "T08_after_verify",
+      "through_step_id": 8,
+      "strict": "completed",
+      "legacy_worker": "completed"
+    },
+    {
+      "case": "T09_reopen",
+      "through_step_id": 8,
+      "strict": "completed",
+      "legacy_worker": "completed"
+    },
+    {
+      "case": "late_current_result",
+      "through_step_id": 9,
+      "strict": "completed",
+      "legacy_worker": "partially_applied"
+    }
+  ]
+}

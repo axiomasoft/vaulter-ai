@@ -277,7 +277,7 @@ final class StandServiceProvider extends ServiceProvider
             config()->set('vaulter-ai-sheets.range_read.enabled', true);
             config()->set('vaulter-ai-sheets.range_read.max_cells', 100);
         }
-        $sheetCommands = $hasSheets && $executor === 'agentools'
+        $sheetCommands = $hasSheets
             ? ['sheet.fill_formula@1', 'sheet.fill_formula@2', 'text.replace_exact@1']
             : ['sheet.fill_formula@1', 'text.replace_exact@1'];
         $additionalSelectors = $hasSheets && $executor === 'agentools' ? ['sheet_range'] : [];

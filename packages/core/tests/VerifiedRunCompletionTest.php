@@ -24,7 +24,7 @@ use Vaulter\Ai\Tests\Support\OfficeTestCase;
 uses(OfficeTestCase::class);
 
 test('RunStateReducer enforces require_verified@1 across all 9 completion vectors and cleared input', function (): void {
-    $fixturePath = '/home/vostrikov/projects/packages/vaulter/plans/agent-office/specs/04-office/completion-cases.json';
+    $fixturePath = __DIR__.'/Fixtures/completion-cases.json';
     $data = json_decode((string) file_get_contents($fixturePath), true, 512, JSON_THROW_ON_ERROR);
     $targets = $data['target_ids'];
     $contract = RunCompletionContract::requireVerified($targets);
@@ -111,7 +111,7 @@ test('RunStateReducer enforces require_verified@1 across all 9 completion vector
 
 test('Runs persists require_verified@1, rejects contract mismatch, and replays T05-T09 + GET /office/runs/{id}', function (): void {
     $timeline = json_decode(
-        (string) file_get_contents('/home/vostrikov/projects/packages/vaulter/plans/agent-office/specs/04-office/attempt-timeline.json'),
+        (string) file_get_contents(__DIR__.'/Fixtures/attempt-timeline.json'),
         true,
         512,
         JSON_THROW_ON_ERROR,

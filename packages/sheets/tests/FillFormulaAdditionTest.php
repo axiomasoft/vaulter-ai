@@ -242,6 +242,7 @@ test('addition fails atomically when the sealed destination, operand, target, ge
 
 test('addition requires explicit selected rows, complete columns, and a current typed token', function (): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
     $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
     $officeDb = $this->app->make(OfficeDatabase::class);
     $before = $officeDb->query('ai_proposals')->where('resource_id', $fixture->node->id)->count();
@@ -405,6 +406,7 @@ test('authorized editors get snapshot formula commands, journal rejects them, an
 
 test('office.read uses the exact journal projection during Node outage and waits for the delayed projection', function (): void {
     Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['sheet_range']);
     $fixture = new SheetCommandFixture($this->app, workbook: additionBudget());
     $fixture->authorizeHttp();
     $this->actingAs($fixture->actor);
