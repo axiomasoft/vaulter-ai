@@ -347,8 +347,10 @@ if profile_name == 'ai-collaboration-live':
     if is_local_tag and not is_digest:
         import subprocess
         inspect = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', hub], capture_output=True, text=True)
-        if inspect.returncode != 0 or not inspect.stdout.strip().startswith('sha256:'):
+        hub_id = inspect.stdout.strip()
+        if inspect.returncode != 0 or re.fullmatch(r'sha256:[0-9a-f]{64}', hub_id) is None:
             raise SystemExit(f'ai-collaboration-live local Hub image not found in Docker: {hub}')
+        images_map['hub_id'] = hub_id
     artifact = artifacts.get('document_live_editor', {})
     if not isinstance(artifact, dict) or not isinstance(artifact.get('path'), str):
         raise SystemExit('Missing ai-collaboration-live document_live_editor artifact')
@@ -472,6 +474,18 @@ cmd_up() {
     compose_for_run "$run_dir" up -d --wait "${services[@]}" >&2
     compose_for_run "$run_dir" ps --services --status running | sort | tee "$run_dir/running-services.txt"
     diff -u <(printf '%s\n' "${services[@]}" | sort) "$run_dir/running-services.txt"
+
+    local expected_hub_id
+    expected_hub_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"].get("hub_id", ""))' "$run_dir/build.json")"
+    if [[ -n "$expected_hub_id" ]]; then
+        local hub_svc cid actual_id
+        for hub_svc in hub-a hub-b; do
+            cid="$(compose_for_run "$run_dir" ps -q "$hub_svc")"
+            [[ -n "$cid" ]] || die "Missing container for $hub_svc"
+            actual_id="$(docker inspect --format '{{.Image}}' "$cid")"
+            [[ "$actual_id" == "$expected_hub_id" ]] || die "$hub_svc image mismatch: expected $expected_hub_id, got $actual_id"
+        done
+    fi
 
     local port
     port="$(grep -E '^OWNER_HTTP_PORT=' "$run_dir/.env" | cut -d= -f2)"
