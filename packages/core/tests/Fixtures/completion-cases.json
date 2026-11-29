@@ -1,0 +1,14 @@
+{
+  "target_ids": ["contract-17", "book-17"],
+  "cases": [
+    {"id": "two_unverified_commits", "resources": ["committed", "committed"], "legacy_display": "completed", "strict": "reconcile"},
+    {"id": "one_matching_receipt", "resources": ["passed", "committed"], "legacy_display": "completed", "strict": "reconcile"},
+    {"id": "both_at_commit", "resources": ["passed", "passed"], "legacy_display": "completed", "strict": "completed"},
+    {"id": "committed_plus_conflict", "resources": ["committed", "conflict"], "legacy_display": "partially_applied", "strict": "partially_applied"},
+    {"id": "verified_plus_conflict", "resources": ["passed", "conflict"], "legacy_display": "partially_applied", "strict": "partially_applied"},
+    {"id": "only_current_evidence", "resources": ["passed", "current_only"], "legacy_display": "completed", "strict": "reconcile"},
+    {"id": "old_receipt", "resources": ["passed", "foreign_receipt"], "legacy_display": "completed", "strict": "reconcile"},
+    {"id": "not_all_targets_started", "resources": ["passed", "missing"], "legacy_display": "completed", "strict": "reconcile"},
+    {"id": "pending_reviewer", "resources": ["passed", "awaiting_approval"], "legacy_display": "awaiting_approval", "strict": "awaiting_approval"}
+  ]
+}

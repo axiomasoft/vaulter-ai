@@ -25,6 +25,7 @@ use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
+use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -86,6 +87,7 @@ final readonly class OfficeToolPort implements ToolPort
                 ErrorCategory::PERMISSION,
                 false,
                 'An authenticated host CallContext is required.',
+                context: ['next_action' => 'stop'],
             ));
         }
 
@@ -106,12 +108,34 @@ final readonly class OfficeToolPort implements ToolPort
                 ErrorCategory::NOT_FOUND,
                 false,
                 'The requested Office tool is unavailable for this context.',
+                context: ['next_action' => 'stop'],
             ));
         }
 
+        $profile = $this->policy->profile($this->context);
+        $input = $this->toStdClass($arguments);
+        if ($operation === OfficeOperation::Prepare && $this->runId !== null) {
+            $replayed = $this->replayPreparedStepIfPresent($input, $idempotencyKey);
+            if ($replayed !== null) {
+                return $replayed;
+            }
+        }
+        if ($operation === OfficeOperation::Read && $this->runId !== null) {
+            $replayedRead = $this->replayReadStepIfPresent($input, $idempotencyKey);
+            if ($replayedRead !== null) {
+                return $replayedRead;
+            }
+        }
+
+        $features = $profile->additionalReadSelectors;
+        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
+            $features[] = 'sheet.fill_formula@2';
+        }
+        $wireValidator = new WireValidator;
+        $canonicalSchema = $wireValidator->operationInputSchema($operation, $features, toolAssignsCommandId: true);
         /** @var array<string, mixed> $allowedProps */
-        $allowedProps = is_array($descriptor->inputSchema['properties'] ?? null)
-            ? $descriptor->inputSchema['properties']
+        $allowedProps = $canonicalSchema->properties instanceof stdClass
+            ? get_object_vars($canonicalSchema->properties)
             : [];
         foreach (array_keys($arguments) as $argKey) {
             if (! array_key_exists($argKey, $allowedProps)) {
@@ -123,6 +147,15 @@ final readonly class OfficeToolPort implements ToolPort
                 ));
             }
         }
+        $argsObj = json_decode(json_encode($arguments === [] ? new stdClass : $arguments, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        if (! $argsObj instanceof stdClass || ! $wireValidator->isValidToolArguments($argsObj, $canonicalSchema)) {
+            return ToolExecutionResult::failure(new ToolError(
+                'vaulter.validation.invalid_input',
+                ErrorCategory::VALIDATION,
+                false,
+                'Office tool arguments failed schema validation.',
+            ));
+        }
 
         // A port scoped to resources must not reach any other resource the caller can access,
         // and search could only surface such resources, so it is refused too.
@@ -133,8 +166,6 @@ final readonly class OfficeToolPort implements ToolPort
                 return $this->toToolResult($this->errorMapper->toResponse($operation, ErrorCode::ResourceUnavailable));
             }
         }
-
-        $profile = $this->policy->profile($this->context);
         if (in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)) {
             $command = $arguments['command'] ?? null;
             if (! is_string($command) || ! in_array($command, $profile->commands, true)) {
@@ -143,6 +174,7 @@ final readonly class OfficeToolPort implements ToolPort
                     ErrorCategory::PERMISSION,
                     false,
                     'The requested command is not published for this profile.',
+                    context: ['next_action' => 'stop'],
                 ));
             }
             if ($this->officeRegistry !== null) {
@@ -153,6 +185,7 @@ final readonly class OfficeToolPort implements ToolPort
                         ErrorCategory::NOT_FOUND,
                         false,
                         'The requested Office command version is not installed.',
+                        context: ['next_action' => 'stop'],
                     ));
                 }
                 if (is_string($arguments['resource_id'] ?? null)) {
@@ -173,14 +206,6 @@ final readonly class OfficeToolPort implements ToolPort
             return $this->handleCommit($arguments, $idempotencyKey);
         }
 
-        $input = $this->toStdClass($arguments);
-        if ($operation === OfficeOperation::Prepare && $this->runId !== null) {
-            $replayed = $this->replayPreparedStepIfPresent($input, $idempotencyKey);
-            if ($replayed !== null) {
-                return $replayed;
-            }
-        }
-
         $response = $this->office->handle($this->context, new OfficeRequest(1, $operation, $input));
         $this->recordStep($operation, $input, $response, $idempotencyKey, $startedAt);
 
@@ -189,7 +214,7 @@ final readonly class OfficeToolPort implements ToolPort
 
     /**
      * Replay a previously persisted successful office.prepare step within the same run/action key
-     * (e.g. when resuming a ScenarioRunner run after human approval) after verifying live ACL & arguments.
+     * (e.g. when resuming a ScenarioRunner run after human approval) after verifying live ACL and the original input.
      */
     private function replayPreparedStepIfPresent(stdClass $input, string $idempotencyKey): ?ToolExecutionResult
     {
@@ -240,8 +265,60 @@ final readonly class OfficeToolPort implements ToolPort
             return null;
         }
         $proposalId = $rawResult['proposal_id'] ?? null;
-        if (! is_string($proposalId) || $this->proposals->find($this->context, $resourceId, $proposalId) === null) {
+        $proposal = is_string($proposalId) ? $this->proposals->find($this->context, $resourceId, $proposalId) : null;
+        if ($proposal === null) {
             return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ResourceUnavailable));
+        }
+        if (! $this->policy->profile($this->context)->acceptsHostRevision($proposal->hostPolicyRevision, $this->context)) {
+            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ScopeChanged));
+        }
+        $readToken = $input->read_token ?? null;
+        if (! is_string($readToken) || $proposal->readTokenHashHex === null
+            || ! hash_equals($proposal->readTokenHashHex, hash('sha256', $readToken))) {
+            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::IdempotencyConflict));
+        }
+
+        /** @var array<string, mixed> $rawResult */
+        return ToolExecutionResult::success($rawResult);
+    }
+
+    private function replayReadStepIfPresent(stdClass $input, string $idempotencyKey): ?ToolExecutionResult
+    {
+        if ($this->context === null || $this->runId === null) {
+            return null;
+        }
+
+        $existing = $this->runs->findStepByActionKey($this->context, $this->runId, $idempotencyKey);
+        if ($existing === null || $existing->operation !== OfficeOperation::Read
+            || $existing->state !== 'finished' || $existing->compactResult === null
+            || ($existing->compactResult['ok'] ?? false) !== true) {
+            return null;
+        }
+
+        $resourceId = $input->resource_id ?? null;
+        $savedResourceId = $existing->resumeInput['resource_id'] ?? $existing->resourceId;
+        if (! is_string($resourceId) || $resourceId === '' || ($savedResourceId !== null && $savedResourceId !== $resourceId)) {
+            return null;
+        }
+
+        $savedSelector = $existing->resumeInput['selector'] ?? null;
+        $currentSelector = $input->selector ?? null;
+        if (is_array($savedSelector)) {
+            $savedSelector = json_encode($savedSelector, JSON_THROW_ON_ERROR);
+        }
+        if (! $currentSelector instanceof stdClass
+            || (is_string($savedSelector) && $savedSelector !== json_encode($currentSelector, JSON_THROW_ON_ERROR))) {
+            return null;
+        }
+
+        $entry = $this->directory->findAccessible($this->context, $resourceId, 'view');
+        if ($entry === null) {
+            return null;
+        }
+
+        $rawResult = $existing->compactResult['result'] ?? null;
+        if (! is_array($rawResult) || ! is_string($rawResult['read_token'] ?? null)) {
+            return null;
         }
 
         /** @var array<string, mixed> $rawResult */

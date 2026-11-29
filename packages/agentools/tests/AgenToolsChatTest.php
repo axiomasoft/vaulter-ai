@@ -379,3 +379,57 @@ test('AgenToolsLlmPort parses OpenAI /chat/completions and Anthropic /v1/message
         && $req->hasHeader('x-api-key', 'sk-anth-msg-secret')
         && $req->hasHeader('anthropic-version', '2023-06-01'));
 });
+
+test('the live stream exposes a tool only when it is the sole call in the turn', function (string $format, array $first, array $second, array $done): void {
+    Config::set('vaulter-ai.secret_store.connections.probe', [
+        'driver' => $format === 'anthropic' ? 'anthropic' : 'openai',
+        'wire_format' => $format,
+        'key' => 'probe-key',
+        'base_url' => 'https://stream.local.test',
+    ]);
+    $frame = static fn (array $events): string => implode('', array_map(static fn (string $event): string => 'data: '.$event."\n\n", $events));
+    Http::fake(['https://stream.local.test/*' => Http::sequence()
+        ->push($frame([...$first, ...$done]))
+        ->push($frame([...$first, ...$second, ...$done]))]);
+
+    $fixture = new TextCommandFixture($this->app);
+    $port = $this->app->make(LlmPort::class);
+    $catalog = $this->app->make(ChatTools::class)->catalog($fixture->context, [$fixture->node->id]);
+    $base = $this->app->make(HostPolicy::class)->profile($fixture->context);
+    $profile = new HostProfile($base->name, $base->executor, 'probe', $base->commands, $base->approval, $base->revision);
+    $stream = fn () => $port->stream([['role' => 'user', 'content' => 'read']], $catalog, $profile, static fn (): bool => false);
+
+    expect(iterator_to_array($stream(), false))->toBe([[
+        'type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => '{"id":"a"}', 'providerToolCallId' => 'call-a',
+    ]]);
+    $events = [];
+    try {
+        foreach ($stream() as $event) {
+            $events[] = $event;
+        }
+        $this->fail('Two provider calls in one turn must fail.');
+    } catch (OfficeException $failure) {
+        expect($failure->errorCode)->toBe(ErrorCode::TemporarilyUnavailable);
+    }
+    expect($events)->toBe([]);
+})->with([
+    'chat completions' => ['chat_completions', [
+        '{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-a","function":{"name":"office_read","arguments":"{\"id\":\"a\"}"}}]}}]}',
+    ], [
+        '{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call-b","function":{"name":"office_read","arguments":"{}"}}]}}]}',
+    ], ['{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}', '[DONE]']],
+    'responses' => ['responses', [
+        '{"type":"response.output_item.added","item":{"type":"function_call","id":"call-a","name":"office_read"}}',
+        '{"type":"response.function_call_arguments.done","item_id":"call-a","arguments":"{\\"id\\":\\"a\\"}"}',
+    ], [
+        '{"type":"response.output_item.added","item":{"type":"function_call","id":"call-b","name":"office_read"}}',
+        '{"type":"response.function_call_arguments.done","item_id":"call-b","arguments":"{}"}',
+    ], ['{"type":"response.completed"}']],
+    'anthropic' => ['anthropic', [
+        '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-a","name":"office_read","input":{"id":"a"}}}',
+        '{"type":"content_block_stop","index":0}',
+    ], [
+        '{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call-b","name":"office_read","input":{}}}',
+        '{"type":"content_block_stop","index":1}',
+    ], ['{"type":"message_stop"}']],
+]);

@@ -27,6 +27,14 @@ export function useProposalReview(client: OfficeWorkspaceClient, options: UsePro
   const confirmedSteps = computed(() => run.value?.confirmed_steps ?? [])
   const remainingSteps = computed(() => run.value?.remaining_steps ?? [])
 
+  function clearOnAccessLoss(err: unknown): void {
+    const status = (err as { status?: unknown } | null)?.status
+    if (status === 403 || status === 404) {
+      proposals.value = []
+      run.value = null
+    }
+  }
+
   function upsertProposal(updated: ProposalDetails): void {
     const idx = proposals.value.findIndex((item) => item.proposal_id === updated.proposal_id)
     if (idx >= 0) {
@@ -62,6 +70,7 @@ export function useProposalReview(client: OfficeWorkspaceClient, options: UsePro
       proposals.value = loaded
       return loaded
     } catch (err) {
+      clearOnAccessLoss(err)
       error.value = normalizeError(err)
       throw error.value
     } finally {
@@ -110,13 +119,16 @@ export function useProposalReview(client: OfficeWorkspaceClient, options: UsePro
     try {
       const loaded = await client.getRun(runId)
       run.value = loaded
+      const visibleProposals: ProposalDetails[] = []
       for (const res of loaded.resources) {
         if (res.visible && res.proposal) {
-          upsertProposal(res.proposal)
+          visibleProposals.push(res.proposal)
         }
       }
+      proposals.value = visibleProposals
       return loaded
     } catch (err) {
+      clearOnAccessLoss(err)
       error.value = normalizeError(err)
       throw error.value
     } finally {
@@ -130,7 +142,8 @@ export function useProposalReview(client: OfficeWorkspaceClient, options: UsePro
     }
     error.value = null
     try {
-      const res = await client.decideProposal(proposalId, { digest, approved, commandId })
+      const assigned = proposals.value.find(proposal => proposal.proposal_id === proposalId)?.execution.command_id
+      const res = await client.decideProposal(proposalId, { digest, approved, commandId: commandId ?? assigned ?? undefined })
       lastDecisionWon.value = res.won
       upsertProposal(res.proposal)
       const activeRunId = res.proposal.run?.run_id ?? run.value?.run_id

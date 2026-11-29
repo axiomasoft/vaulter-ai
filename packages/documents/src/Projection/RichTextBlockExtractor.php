@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Documents\Projection;
 use JsonException;
 use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Documents\Content\TipTap\LinkSchemeValidator;
 
 /**
  * Normalizes TipTap rich-text ASTs and extracts addressable paragraph/heading blocks with
@@ -45,12 +46,12 @@ final readonly class RichTextBlockExtractor
     }
 
     /**
-     * Compute wire segments [{text, marks: string[]}] from a stored normalized block node.
+     * Compute wire segments from a stored normalized block node.
      *
      * @param  array<string, mixed>  $formattedNode
-     * @return list<array{text: string, marks: list<string>}>
+     * @return list<array{text: string, marks: list<string>, href?: string}>
      */
-    public static function wireSegmentsFromFormattedNode(array $formattedNode): array
+    public static function wireSegmentsFromFormattedNode(array $formattedNode, bool $includeHref = false): array
     {
         $content = $formattedNode['content'] ?? [];
         if (! is_array($content) || $content === []) {
@@ -69,16 +70,23 @@ final readonly class RichTextBlockExtractor
                     continue;
                 }
                 $marks = [];
+                $href = null;
                 if (isset($child['marks']) && is_array($child['marks'])) {
                     foreach ($child['marks'] as $mark) {
                         if (is_array($mark) && is_string($mark['type'] ?? null) && $mark['type'] !== '') {
                             $marks[] = $mark['type'];
+                            if ($includeHref && $mark['type'] === 'link') {
+                                $attributes = $mark['attrs'] ?? null;
+                                $value = is_array($attributes) ? ($attributes['href'] ?? null) : null;
+                                $href = is_string($value) ? LinkSchemeValidator::sanitize($value) : null;
+                            }
                         }
                     }
                 }
                 $segments[] = [
                     'text' => $text,
                     'marks' => array_values(array_unique($marks)),
+                    ...($href === null ? [] : ['href' => $href]),
                 ];
             } else {
                 $segments[] = [

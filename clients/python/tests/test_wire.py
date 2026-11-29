@@ -328,6 +328,11 @@ class OfficeClientWireTest(unittest.TestCase):
                             "command_id": inp["command_id"],
                         },
                     }
+                elif op == "office.status":
+                    payload = {
+                        "ok": False,
+                        "error": {"code": "operation_unknown", "retryable": False, "next_action": "retry_same"},
+                    }
                 elif op == "office.verify":
                     payload = {"ok": True, "result": {"verified": True, "receipt_id": inp["receipt_id"]}}
                 else:
@@ -351,7 +356,7 @@ class OfficeClientWireTest(unittest.TestCase):
                 f"http://127.0.0.1:{server.server_port}/v1/operations",
                 credentials_provider=lambda: {"Authorization": "Bearer tok"},
                 timeout=0.08,
-                max_retries=1,
+                max_retries=2,
             )
             search_res = client.search("doc")
             read_res = client.read("doc-1", {"kind": "outline"})

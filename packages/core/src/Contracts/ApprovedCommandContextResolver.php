@@ -6,7 +6,7 @@ namespace Vaulter\Ai\Core\Contracts;
 
 use Vaulter\Ai\Core\Data\CallContext;
 
-/** Host-authenticated lookup of a proposal's original execution context for a queue worker. */
+/** Host-authenticated lookup of the proposal initiator's current context for decisions and dispatch. */
 interface ApprovedCommandContextResolver
 {
     public function resolve(string $tenantId, string $proposalId): ?CallContext;

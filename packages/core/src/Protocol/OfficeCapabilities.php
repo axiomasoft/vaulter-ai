@@ -1,0 +1,187 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vaulter\Ai\Core\Protocol;
+
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
+
+/**
+ * Computes Office v1 discovery capabilities for a host profile or an authorized resource.
+ */
+final readonly class OfficeCapabilities
+{
+    public function __construct(
+        private HostPolicy $policy,
+        private OfficeRegistry $registry,
+        private ResourceDirectory $directory,
+        private ConfigRepository $config,
+        private ?CommandWriteCapability $writeCapability = null,
+    ) {}
+
+    /**
+     * @return array{
+     *   version: int,
+     *   selectors: list<string>,
+     *   commands: list<string>,
+     *   operations: list<string>,
+     *   limits: array{read_max_rows: int, read_max_bytes: int, range_max_cells: ?int}
+     * }
+     */
+    public function forProfile(CallContext $context): array
+    {
+        $profile = $this->policy->profile($context);
+        $selectors = [];
+        $commands = [];
+
+        foreach (ResourceType::cases() as $type) {
+            $reader = $this->registry->reader($type);
+            if ($reader === null) {
+                continue;
+            }
+            foreach ($this->baseSelectors($type) as $selector) {
+                $selectors[] = $selector;
+            }
+            if ($reader instanceof ListsAdditionalReadSelectors) {
+                foreach ($reader->additionalSelectors($context) as $additional) {
+                    if (in_array($additional, $profile->additionalReadSelectors, true)) {
+                        $selectors[] = $additional;
+                    }
+                }
+            }
+        }
+
+        foreach ($profile->commands as $name) {
+            if ($this->registry->command($name) !== null) {
+                $commands[] = $name;
+            }
+        }
+
+        $selectors = array_values(array_unique($selectors));
+        $commands = array_values(array_unique($commands));
+        $operations = [OfficeOperation::Search->value];
+        if ($selectors !== []) {
+            $operations[] = OfficeOperation::Read->value;
+        }
+        if ($commands !== []) {
+            $operations[] = OfficeOperation::Describe->value;
+            $operations[] = OfficeOperation::Prepare->value;
+            $operations[] = OfficeOperation::Commit->value;
+        }
+        $operations[] = OfficeOperation::Status->value;
+        $operations[] = OfficeOperation::Verify->value;
+
+        return [
+            'version' => 1,
+            'selectors' => $selectors,
+            'commands' => $commands,
+            'operations' => $operations,
+            'limits' => $this->limits($selectors),
+        ];
+    }
+
+    /**
+     * @return array{
+     *   version: int,
+     *   resource_id: string,
+     *   resource_type: string,
+     *   selectors: list<string>,
+     *   commands: list<string>,
+     *   operations: list<string>,
+     *   limits: array{read_max_rows: int, read_max_bytes: int, range_max_cells: ?int}
+     * }
+     */
+    public function forResource(CallContext $context, string $resourceId): array
+    {
+        $entry = $this->directory->findAccessible($context, $resourceId, 'view');
+        if ($entry === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+
+        $reader = $this->registry->reader($entry->resourceType);
+        if ($reader === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+
+        $profile = $this->policy->profile($context);
+        $selectors = $this->baseSelectors($entry->resourceType);
+        if ($reader instanceof ListsAdditionalReadSelectors) {
+            foreach ($reader->additionalSelectors($context, $entry) as $additional) {
+                if (in_array($additional, $profile->additionalReadSelectors, true) && ! in_array($additional, $selectors, true)) {
+                    $selectors[] = $additional;
+                }
+            }
+        }
+
+        $commands = [];
+        $permCache = ['view' => true];
+        foreach ($this->registry->allowedDescriptors($context, $this->policy, $entry, $this->writeCapability) as $descriptor) {
+            $perm = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
+            if (! array_key_exists($perm, $permCache)) {
+                $permCache[$perm] = $this->directory->findAccessible($context, $resourceId, $perm) !== null;
+            }
+            if ($permCache[$perm]) {
+                $commands[] = $descriptor->command;
+            }
+        }
+        $commands = array_values(array_unique($commands));
+
+        $operations = [OfficeOperation::Read->value];
+        if ($commands !== []) {
+            $operations[] = OfficeOperation::Describe->value;
+            $operations[] = OfficeOperation::Prepare->value;
+            $operations[] = OfficeOperation::Commit->value;
+        }
+        $operations[] = OfficeOperation::Status->value;
+        $operations[] = OfficeOperation::Verify->value;
+
+        return [
+            'version' => 1,
+            'resource_id' => $entry->resourceId,
+            'resource_type' => $entry->resourceType->value,
+            'selectors' => $selectors,
+            'commands' => $commands,
+            'operations' => $operations,
+            'limits' => $this->limits($selectors),
+        ];
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function baseSelectors(ResourceType $type): array
+    {
+        return match ($type) {
+            ResourceType::Text => ['text_outline', 'text_block'],
+            ResourceType::Sheet => ['sheet_catalog', 'sheet_table'],
+        };
+    }
+
+    /**
+     * @param  list<string>  $selectors
+     * @return array{read_max_rows: int, read_max_bytes: int, range_max_cells: ?int}
+     */
+    private function limits(array $selectors): array
+    {
+        $maxRows = $this->config->get('vaulter-ai.limits.read_max_rows', 20);
+        $maxBytes = $this->config->get('vaulter-ai.limits.read_max_bytes', 16384);
+        $rangeMax = $this->config->get('vaulter-ai-sheets.range_read.max_cells', 100);
+
+        return [
+            'read_max_rows' => is_int($maxRows) && $maxRows > 0 ? $maxRows : 20,
+            'read_max_bytes' => is_int($maxBytes) && $maxBytes > 0 ? $maxBytes : 16384,
+            'range_max_cells' => in_array('sheet_range', $selectors, true)
+                ? (is_int($rangeMax) && $rangeMax > 0 ? $rangeMax : 100)
+                : null,
+        ];
+    }
+}

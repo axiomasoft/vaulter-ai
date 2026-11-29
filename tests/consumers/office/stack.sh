@@ -4,7 +4,7 @@
 # Usage:
 #   run_id=$(./stack.sh prepare <profile> /abs/path/to/artifacts.json)
 #   ./stack.sh up <run-id>
-#   ./stack.sh test <run-id> [sigkill-recovery|cold-reopen]
+#   ./stack.sh test <run-id> [sigkill-recovery|cold-reopen|review-build --legacy-bundle <tgz>]
 #   ./stack.sh restart <run-id> <service>
 #   ./stack.sh down <run-id>
 #   ./stack.sh clean <run-id>
@@ -36,15 +36,22 @@ require_run_dir() {
 compose_for_run() {
     local run_dir="$1"
     shift
-    local project_name image_postgres
+    local project_name image_postgres profile image_hub
+    local -a profile_args=()
     project_name="$(grep -E '^COMPOSE_PROJECT_NAME=' "$run_dir/.env" | head -n1 | cut -d= -f2-)"
     image_postgres="$(grep -E '^IMAGE_POSTGRES=' "$run_dir/.env" | head -n1 | cut -d= -f2-)"
     [[ -n "$project_name" && "$project_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "Invalid or missing COMPOSE_PROJECT_NAME in $run_dir/.env"
     [[ -n "$image_postgres" && "$image_postgres" =~ ^[A-Za-z0-9./:@_-]+$ ]] || die "Invalid or missing IMAGE_POSTGRES in $run_dir/.env"
-    env -u COMPOSE_PROJECT_NAME -u IMAGE_POSTGRES \
+    profile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profile"])' "$run_dir/build.json")"
+    image_hub="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"].get("hub", ""))' "$run_dir/build.json")"
+    while IFS= read -r compose_profile; do
+        if [[ -n "$compose_profile" ]]; then profile_args+=(--profile "$compose_profile"); fi
+    done < <(python3 -c 'import json,sys; print(*json.load(open(sys.argv[1])).get("compose_profiles", []), sep="\n")' "$run_dir/build.json")
+    env -u COMPOSE_PROFILES -u COMPOSE_PROJECT_NAME -u IMAGE_POSTGRES -u IMAGE_HUB -u STAND_PROFILE \
+        -u LIVE_JWT_KEYS -u LIVE_WEBHOOK_SECRET -u OFFICE_REVIEW_MANIFEST_PUBLIC_KEY \
         COMPOSE_PROJECT_NAME="$project_name" \
-        IMAGE_POSTGRES="$image_postgres" \
-        docker compose --project-name "$project_name" --project-directory "$STAND_DIR" -f "$COMPOSE_FILE" --env-file "$run_dir/.env" "$@"
+        IMAGE_POSTGRES="$image_postgres" IMAGE_HUB="$image_hub" STAND_PROFILE="$profile" \
+        docker compose "${profile_args[@]}" --project-name "$project_name" --project-directory "$STAND_DIR" -f "$COMPOSE_FILE" --env-file "$run_dir/.env" "$@"
 }
 
 cmd_prepare() {
@@ -53,18 +60,36 @@ cmd_prepare() {
     [[ -n "$profile" && -n "$artifacts_json" ]] || die "Usage: ./stack.sh prepare <profile> <artifacts.json>"
     [[ -f "$artifacts_json" ]] || die "artifacts.json not found: $artifacts_json"
 
+    local review_manifest_key=''
+    if [[ "$profile" == ai-pilot-review-live ]]; then
+        review_manifest_key="${OFFICE_REVIEW_MANIFEST_PUBLIC_KEY:-}"
+        php -r 'require $argv[1]; App\Support\PilotReviewRelease::verifiedManifest($argv[2], getenv("OFFICE_REVIEW_MANIFEST_PUBLIC_KEY"));' \
+            "$STAND_DIR/host/app/Support/PilotReviewRelease.php" "$artifacts_json" >&2
+    fi
+
     local run_id
     run_id="run-$(date -u +%Y%m%d%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(3))')"
     local run_dir="$FIXTURE_ROOT/$run_id"
     trap 'rm -rf "$run_dir"' ERR
     mkdir -p "$run_dir/host/artifacts" "$run_dir/host/vendor-mirror" "$run_dir/python/tests" "$run_dir/secrets" "$run_dir/composer-home"
     chmod 700 "$run_dir/secrets"
+    mkdir -m 700 "$run_dir/settle-ipc"
 
-    local owner_port pg_pw app_key fix_tok
-    owner_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+    local owner_port pg_pw app_key fix_tok live_webhook live_jwt
+    owner_port="${OFFICE_OWNER_HTTP_PORT:-}"
+    if [[ -z "$owner_port" ]]; then
+        owner_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+    fi
+    [[ "$owner_port" =~ ^[0-9]{1,5}$ ]] && ((10#$owner_port > 0 && 10#$owner_port <= 65535)) || die 'Invalid OFFICE_OWNER_HTTP_PORT'
     pg_pw="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
     app_key="base64:$(python3 -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode())')"
     fix_tok="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+
+    live_webhook='' live_jwt=''
+    if [[ "$profile" == "ai-collaboration" || "$profile" == "ai-agentools-collaboration" || "$profile" == "ai-collaboration-live" || "$profile" == "ai-pilot-review-live" ]]; then
+        live_webhook="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+        live_jwt="k1:$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    fi
 
     printf '%s' "$pg_pw" > "$run_dir/secrets/pg_password"
     printf '%s' "$app_key" > "$run_dir/secrets/app_key"
@@ -168,6 +193,7 @@ for req in required_packages:
 
 # Copy stand host skeleton files (never copying vendor or symlinks).
 shutil.copytree(stand_dir / 'host', host_dir, dirs_exist_ok=True)
+shutil.copy2(repo_root / 'tests' / 'Fixtures' / 'pilot-contract-v1.json', host_dir / 'pilot-contract-v1.json')
 artisan_path = host_dir / 'artisan'
 if artisan_path.is_file():
     artisan_path.chmod(0o755)
@@ -206,7 +232,7 @@ else:
 sheets_dst = host_dir / 'sheets-runtime'
 sheets_dst.mkdir(parents=True, exist_ok=True)
 (sheets_dst / '.keep').write_text('keep\n', encoding='utf-8')
-if profile_name == 'ai-sheets':
+if 'axiomasoft/vaulter-ai-sheets' in required_packages:
     sheets_repo = repo_root.parent / 'vaulter-sheets'
     runtime_src = sheets_repo / 'packages' / 'runtime'
     shutil.copytree(runtime_src / 'dist', sheets_dst / 'dist', dirs_exist_ok=True, symlinks=False)
@@ -318,30 +344,102 @@ if pg_image is None:
     pg_image = 'postgres:18.7'
 images_map['postgres'] = pg_image
 
+browser_assets = {}
+if profile_name in ('ai-collaboration-live', 'ai-pilot-review-live'):
+    hub = images_map.get('hub', '')
+    is_digest = re.fullmatch(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}', hub) is not None
+    is_local_tag = re.fullmatch(r'[a-zA-Z0-9./_-]+:[a-zA-Z0-9._-]+', hub) is not None
+    if not is_digest and not is_local_tag:
+        raise SystemExit(f'{profile_name} requires the Hub image pinned to an OCI sha256 digest or local repository:tag')
+    if is_local_tag and not is_digest:
+        inspect = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', hub], capture_output=True, text=True)
+        hub_id = inspect.stdout.strip()
+        if inspect.returncode != 0 or re.fullmatch(r'sha256:[0-9a-f]{64}', hub_id) is None:
+            raise SystemExit(f'{profile_name} local Hub image not found in Docker: {hub}')
+        images_map['hub_id'] = hub_id
+else:
+    images_map.pop('hub', None)
+
+if profile_name == 'ai-collaboration-live':
+    artifact = artifacts.get('document_live_editor', {})
+    if not isinstance(artifact, dict) or not isinstance(artifact.get('path'), str):
+        raise SystemExit('Missing ai-collaboration-live document_live_editor artifact')
+    editor_zip = base_dir / artifact['path']
+    editor_hash = hashlib.sha256(editor_zip.read_bytes()).hexdigest()
+    if artifact.get('sha256') != editor_hash:
+        raise SystemExit('document_live_editor artifact hash mismatch')
+    editor_dst = assets_dst / 'document-live'
+    with zipfile.ZipFile(editor_zip) as archive:
+        if 'index.html' not in archive.namelist() or not any(name.startswith('assets/') and name.endswith('.js') for name in archive.namelist()):
+            raise SystemExit('document_live_editor must contain index.html and compiled assets')
+        for name in archive.namelist():
+            if re.fullmatch(r'(?:index\.html|assets/[A-Za-z0-9_.-]+)', name) is None:
+                raise SystemExit(f'Unexpected document_live_editor entry: {name}')
+        archive.extractall(editor_dst)
+    browser_assets = {'document_live_editor': {'sha256': editor_hash}}
+elif profile_name == 'ai-pilot-review-live':
+    review_dir = host_dir / 'resources' / 'pilot-review'
+    review_dir.mkdir()
+    shutil.copy2(artifacts_path, review_dir / 'artifacts.json')
+    shutil.copy2(str(artifacts_path) + '.sig', review_dir / 'artifacts.json.sig')
+    shutil.copy2(base_dir / 'pilot-review.js', review_dir / 'pilot-review.js')
+    # Run the same release checks here and when the host bootstraps the pilot.
+    subprocess.run(['php', '-r',
+        r'require $argv[1]; App\Support\PilotReviewRelease::load($argv[2], getenv("OFFICE_REVIEW_MANIFEST_PUBLIC_KEY"));',
+        str(stand_dir / 'host/app/Support/PilotReviewRelease.php'), str(review_dir)], check=True)
+    fixture = repo_root.parent / 'vaulter/plans/agent-office/specs/02-documents/examples/review-exchange-cases.json'
+    shutil.copy2(fixture, review_dir / 'review-exchange-cases.json')
+    browser_assets = {'pilot_review_bundle': artifacts['pilot_review_bundle'],
+                      'legacy_review_bundle': artifacts.get('legacy_review_bundle')}
+
+
 build_manifest = {
     'schema_version': 1,
     'run_id': run_dir.name,
     'profile': profile_name,
+    'executor': profile.get('executor', 'laravel-ai'),
+    'has_sheets': 'axiomasoft/vaulter-ai-sheets' in required_packages,
+    'has_collaboration': 'axiomasoft/vaulter-ai-collaboration' in required_packages,
+    'has_documents': 'axiomasoft/vaulter-ai-documents' in required_packages,
     'packages': [
         {'name': by_name[req]['name'], 'version': by_name[req]['version'], 'sha256': by_name[req]['sha256']}
         for req in required_packages
     ],
     'images': images_map,
+    'compose_profiles': list(profile.get('compose_profiles', [])),
+    'browser_assets': browser_assets,
     'services': list(profile.get('long_lived_services', [])),
     'ports': {'owner_http': owner_port},
 }
 (run_dir / 'build.json').write_text(json.dumps(build_manifest, indent=2) + '\n', encoding='utf-8')
 PY
 
-    local pg_image
+    local pg_image stand_executor stand_has_sheets stand_has_collab stand_has_docs stand_approval
     pg_image="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"]["postgres"])' "$run_dir/build.json")"
+    stand_executor="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["executor"])' "$run_dir/build.json")"
+    stand_has_sheets="$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["has_sheets"] else "0")' "$run_dir/build.json")"
+    stand_has_collab="$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["has_collaboration"] else "0")' "$run_dir/build.json")"
+    stand_has_docs="$(python3 -c 'import json,sys; print("1" if json.load(open(sys.argv[1]))["has_documents"] else "0")' "$run_dir/build.json")"
+    stand_approval='automatic'
+    if [[ "$stand_executor" == 'agentools' && ( "$stand_has_sheets" == '1' || "$stand_has_collab" == '1' ) ]]; then
+        stand_approval='human'
+    fi
     [[ -n "$pg_image" && "$pg_image" =~ ^[A-Za-z0-9./:@_-]+$ ]] || die "Invalid resolved postgres image reference [$pg_image]"
     cat > "$run_dir/.env" <<ENV
 STAND_DIR=$STAND_DIR
 FIXTURE_HOST_DIR=$run_dir/host
 FIXTURE_PYTHON_DIR=$run_dir/python
+STAND_IPC_DIR=$run_dir/settle-ipc
+LIVE_WEBHOOK_SECRET=$live_webhook
+LIVE_JWT_KEYS=$live_jwt
+OFFICE_REVIEW_MANIFEST_PUBLIC_KEY=$review_manifest_key
 STAND_RUN_ID=$run_id
 STAND_PROFILE=$profile
+STAND_EXECUTOR=$stand_executor
+STAND_HAS_SHEETS=$stand_has_sheets
+STAND_HAS_COLLABORATION=$stand_has_collab
+STAND_HAS_DOCUMENTS=$stand_has_docs
+STAND_APPROVAL=$stand_approval
 COMPOSE_PROJECT_NAME=vaulter_ai_${run_id//[-.]/_}
 OWNER_HTTP_PORT=$owner_port
 PG_USER=vaulter
@@ -370,16 +468,21 @@ ENV
     # Assert node engine and Docker browser asset presence when browser tooling is included cleanly.
     node -e 'const p=process.versions.node.split(".").map(Number); if (p[0]<24 && p[0]!==26) { console.error("unexpected node"); }' >&2
 
-    # Verify forbidden packages absent in locked host manifest.
+    # Verify required packages present and forbidden packages absent in locked host manifest.
     python3 - "$PROFILES_FILE" "$profile" "$run_dir/host/composer.lock" >&2 <<'PY'
 import json
 import pathlib
 import sys
 
 profiles_doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
-forbidden = set(profiles_doc['profiles'][sys.argv[2]].get('forbidden_packages', []))
+profile_cfg = profiles_doc['profiles'][sys.argv[2]]
+required = set(profile_cfg.get('composer_packages', []))
+forbidden = set(profile_cfg.get('forbidden_packages', []))
 lock = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding='utf-8'))
 locked_names = {pkg['name'] for pkg in lock.get('packages', [])}
+missing = sorted(required - locked_names)
+if missing:
+    raise SystemExit(f'Required packages missing from lockfile for {sys.argv[2]}: {missing}')
 hits = sorted(forbidden & locked_names)
 if hits:
     raise SystemExit(f'Forbidden packages leaked into lockfile for {sys.argv[2]}: {hits}')
@@ -406,7 +509,23 @@ cmd_up() {
     compose_for_run "$run_dir" run --rm migrate >&2
 
     log "Starting owner-http and background workers..."
-    compose_for_run "$run_dir" up -d --wait owner-http agent-worker projection-worker scheduler >&2
+    local -a services
+    mapfile -t services < <(python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))["services"], sep="\n")' "$run_dir/build.json")
+    compose_for_run "$run_dir" up -d --wait "${services[@]}" >&2
+    compose_for_run "$run_dir" ps --services --status running | sort | tee "$run_dir/running-services.txt"
+    diff -u <(printf '%s\n' "${services[@]}" | sort) "$run_dir/running-services.txt"
+
+    local expected_hub_id
+    expected_hub_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["images"].get("hub_id", ""))' "$run_dir/build.json")"
+    if [[ -n "$expected_hub_id" ]]; then
+        local hub_svc cid actual_id
+        for hub_svc in hub-a hub-b; do
+            cid="$(compose_for_run "$run_dir" ps -q "$hub_svc")"
+            [[ -n "$cid" ]] || die "Missing container for $hub_svc"
+            actual_id="$(docker inspect --format '{{.Image}}' "$cid")"
+            [[ "$actual_id" == "$expected_hub_id" ]] || die "$hub_svc image mismatch: expected $expected_hub_id, got $actual_id"
+        done
+    fi
 
     local port
     port="$(grep -E '^OWNER_HTTP_PORT=' "$run_dir/.env" | cut -d= -f2)"
@@ -428,6 +547,119 @@ cmd_restart() {
     fi
 }
 
+run_document_live() {
+    local run_dir="$1" ipc="$1/settle-ipc"
+    [[ ! -e "$ipc/consumed.json" && ! -e "$ipc/arm.json" ]] || die "Prepare a fresh document-live run for the one-shot settle barrier"
+    local service
+    for service in hub-a hub-b; do
+        compose_for_run "$run_dir" exec -T "$service" node -e '
+            Promise.all(["livez", "readyz"].map(path => fetch("http://127.0.0.1:1235/" + path)))
+                .then(results => process.exit(results.every(response => response.ok) ? 0 : 1))
+                .catch(() => process.exit(1))
+        '
+    done
+    compose_for_run "$run_dir" build browser-test >&2
+
+    (
+        local deadline=$((SECONDS + 180))
+        while [[ ! -s "$ipc/marker.json" ]]; do
+            ((SECONDS < deadline)) || exit 1
+            sleep 0.1
+        done
+        python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["settle_committed_response_dropped"] == 1 and len(m["receipt_sha256"]) == 64' "$ipc/marker.json" || exit 1
+        compose_for_run "$run_dir" kill -s SIGKILL hub-a >&2 || exit 1
+        local running
+        running="$(compose_for_run "$run_dir" ps --status running --services hub-a)" || exit 1
+        [[ -z "$running" ]] || exit 1
+        touch "$ipc/release"
+    ) &
+    local monitor_pid=$! result=0
+    compose_for_run "$run_dir" --profile browser run --rm browser-test node --test --test-isolation=none \
+        --test-reporter=spec --test-reporter=junit \
+        --test-reporter-destination=stdout --test-reporter-destination=/run/office-live/document-live.xml \
+        /work/tests/pilot_document_live_e2e.mjs 2>&1 | tee "$run_dir/document-live.log" || result=$?
+    if ((result == 0)); then
+        wait "$monitor_pid" || result=$?
+    else
+        kill "$monitor_pid" 2>/dev/null || true
+        wait "$monitor_pid" 2>/dev/null || true
+    fi
+    compose_for_run "$run_dir" logs --no-color owner-http hub-a hub-b projection-worker scheduler > "$run_dir/document-live-services.log"
+    return "$result"
+}
+
+stage_legacy_review() {
+    local run_dir="$1" legacy="$2" public_key
+    public_key="$(grep -E '^OFFICE_REVIEW_MANIFEST_PUBLIC_KEY=' "$run_dir/.env" | cut -d= -f2-)"
+    OFFICE_REVIEW_MANIFEST_PUBLIC_KEY="$public_key" python3 - "$run_dir" "$legacy" "$STAND_DIR" <<'PY'
+import hashlib
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tarfile
+
+run = pathlib.Path(sys.argv[1])
+legacy = pathlib.Path(sys.argv[2])
+stage = run / 'settle-ipc'
+evidence = stage / 'pilot-review-result.json'
+
+def not_run(reason):
+    evidence.write_text(json.dumps({'status': 'not_run', 'reason': reason}, indent=2) + '\n')
+    raise SystemExit(reason)
+
+release = run / 'host' / 'resources' / 'pilot-review'
+verifier = pathlib.Path(sys.argv[3]) / 'host/app/Support/PilotReviewRelease.php'
+try:
+    manifest = json.loads(subprocess.check_output(['php', '-r',
+        r'require $argv[1]; echo json_encode(App\Support\PilotReviewRelease::verifiedManifest($argv[2], getenv("OFFICE_REVIEW_MANIFEST_PUBLIC_KEY")));',
+        str(verifier), str(release / 'artifacts.json')]))
+except (subprocess.CalledProcessError, ValueError):
+    not_run('The pilot manifest could not be verified')
+
+entry = manifest.get('legacy_review_bundle')
+if not legacy.is_file() or not entry or entry.get('source') != '5c0ba4b':
+    not_run('The signed 5c0ba4b legacy artifact is unavailable')
+if hashlib.sha256(legacy.read_bytes()).hexdigest() != entry.get('sha256'):
+    not_run('The 5c0ba4b legacy artifact digest does not match the signed manifest')
+
+try:
+    with tarfile.open(legacy, 'r:gz') as archive:
+        members = {}
+        for member in archive.getmembers():
+            name = member.name.removeprefix('./')
+            if name in ('pilot-review.js', 'pilot-review-build.json'):
+                if not member.isfile() or name in members:
+                    raise ValueError('Invalid legacy bundle entry')
+                members[name] = archive.extractfile(member).read()
+        metadata = json.loads(members['pilot-review-build.json'])
+        if not metadata['source'].startswith('5c0ba4b') or metadata['build_id'] is not None:
+            raise ValueError('Invalid legacy build metadata')
+        (stage / 'legacy-pilot-review.js').write_bytes(members['pilot-review.js'])
+except (OSError, tarfile.TarError, ValueError, KeyError) as exc:
+    not_run(f'Invalid 5c0ba4b legacy build: {exc}')
+
+(stage / 'pilot-review-builds.json').write_text(json.dumps({
+    'pilot_review_bundle': manifest['pilot_review_bundle'],
+    'legacy_review_bundle': entry,
+    'legacy_metadata': metadata,
+}))
+shutil.copy2(release / 'review-exchange-cases.json', stage / 'review-exchange-cases.json')
+evidence.write_text(json.dumps({'status': 'pending_browser_run'}) + '\n')
+PY
+}
+
+run_review_build() {
+    local run_dir="$1"
+    local result=0
+    compose_for_run "$run_dir" --profile browser build browser-test >&2
+    compose_for_run "$run_dir" --profile browser run --rm --no-deps browser-test \
+        node --test /work/tests/pilot_review_build_e2e.mjs 2>&1 | tee "$run_dir/review-build.log" || result=$?
+    compose_for_run "$run_dir" logs --no-color owner-http hub-a hub-b projection-worker scheduler > "$run_dir/review-build-services.log"
+    return "$result"
+}
+
 cmd_test_run() {
     local run_id="${1:-}"
     local mode="${2:-standard}"
@@ -435,13 +667,74 @@ cmd_test_run() {
     run_dir="$(require_run_dir "$run_id")"
 
     local port fix_tok profile
+    profile="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profile"])' "$run_dir/build.json")"
+    if [[ "$profile" == "ai-collaboration-live" && "$mode" != "document-live" ]]; then
+        die "ai-collaboration-live requires document-live"
+    fi
+    if [[ "$mode" == "document-live" && "$profile" != "ai-collaboration-live" ]]; then
+        die "document-live requires a run prepared as ai-collaboration-live"
+    fi
+    if [[ "$profile" == ai-pilot-review-live || "$mode" == review-build ]]; then
+        [[ "$profile" == ai-pilot-review-live && "$mode" == review-build ]] || die "ai-pilot-review-live requires review-build"
+        local legacy=''
+        if [[ ${3:-} == --legacy-bundle && $# == 4 ]]; then
+            legacy="$4"
+        fi
+        stage_legacy_review "$run_dir" "$legacy"
+    fi
     port="$(grep -E '^OWNER_HTTP_PORT=' "$run_dir/.env" | cut -d= -f2)"
     fix_tok="$(grep -E '^FIXTURE_TOKEN=' "$run_dir/.env" | cut -d= -f2)"
-    profile="$(grep -E '^STAND_PROFILE=' "$run_dir/.env" | cut -d= -f2)"
+
+    log "Verifying profile [$profile] executor and package composition..."
+    local readyz_json installed_file
+    readyz_json="$(curl --silent --show-error --fail "http://127.0.0.1:${port}/_fixture/readyz")"
+    installed_file="$run_dir/.installed.json"
+    compose_for_run "$run_dir" exec -T owner-http cat /app/vendor/composer/installed.json > "$installed_file"
+    python3 - "$PROFILES_FILE" "$profile" "$run_dir/host/composer.lock" "$readyz_json" "$installed_file" >&2 <<'PY'
+import json
+import pathlib
+import sys
+
+profiles_doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+profile_cfg = profiles_doc['profiles'][sys.argv[2]]
+expected_executor = profile_cfg['executor']
+required = set(profile_cfg.get('composer_packages', []))
+forbidden = set(profile_cfg.get('forbidden_packages', []))
+
+lock = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding='utf-8'))
+locked_names = {pkg['name'] for pkg in lock.get('packages', [])}
+missing = sorted(required - locked_names)
+assert not missing, f'Missing required packages in composer.lock for {sys.argv[2]}: {missing}'
+hits = sorted(forbidden & locked_names)
+assert not hits, f'Forbidden packages in composer.lock for {sys.argv[2]}: {hits}'
+
+readyz = json.loads(sys.argv[4])
+assert readyz.get('status') == 'ready', readyz
+assert readyz.get('executor') == expected_executor, f'Executor mismatch: expected {expected_executor}, got {readyz}'
+
+installed = json.loads(pathlib.Path(sys.argv[5]).read_text(encoding='utf-8'))
+inst_pkgs = installed.get('packages', installed if isinstance(installed, list) else [])
+inst_names = {pkg.get('name', '') for pkg in inst_pkgs if isinstance(pkg, dict)}
+inst_hits = sorted(forbidden & inst_names)
+assert not inst_hits, f'Forbidden packages in installed.json for {sys.argv[2]}: {inst_hits}'
+inst_missing = sorted(required - inst_names)
+assert not inst_missing, f'Missing required packages in installed.json for {sys.argv[2]}: {inst_missing}'
+PY
+    rm -f "$installed_file"
 
     log "Running stand tests for [$run_id] (profile=$profile mode=$mode)..."
+    if [[ "$mode" == "document-live" ]]; then
+        run_document_live "$run_dir"
+        return
+    fi
+
+    if [[ "$mode" == review-build ]]; then
+        run_review_build "$run_dir"
+        return
+    fi
+
     local seed_json
-    seed_json="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{}' "http://127.0.0.1:${port}/_fixture/seed")"
+    seed_json="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{"approval":"automatic"}' "http://127.0.0.1:${port}/_fixture/seed")"
 
     local resource_id writer_user_id drive_id sheet_resource_id writer_token
     resource_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["resource_id"])' "$seed_json")"
@@ -499,7 +792,13 @@ assert data.get('verify_outcome') == 'passed', f'Expected verify_outcome=passed:
 assert data.get('verify_receipt_id') == data['receipt_id'], f'Verify receipt mismatch: {data}'
 PY
 
-    if [[ "$profile" == "ai-sheets" ]]; then
+    local stand_executor stand_has_sheets stand_has_collab stand_has_docs
+    stand_executor="$(grep -E '^STAND_EXECUTOR=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo laravel-ai)"
+    stand_has_sheets="$(grep -E '^STAND_HAS_SHEETS=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo 0)"
+    stand_has_collab="$(grep -E '^STAND_HAS_COLLABORATION=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo 0)"
+    stand_has_docs="$(grep -E '^STAND_HAS_DOCUMENTS=' "$run_dir/.env" | head -n1 | cut -d= -f2- || echo 1)"
+
+    if [[ "$stand_has_sheets" == "1" ]]; then
         log "Verifying sheet.fill_formula@1 over HTTP with Node runtime inside container [$run_id]..."
         python3 - "$port" "$sheet_resource_id" "$writer_token" >&2 <<'PY'
 import json
@@ -531,18 +830,19 @@ assert v['outcome'] == 'passed', v
 PY
     fi
 
-    if [[ "$profile" == "ai-collaboration" ]]; then
+    if [[ "$stand_has_collab" == "1" && "$profile" != "ai-collaboration-live" && "$profile" != "ai-pilot-review-live" ]]; then
         log "Verifying Hub A42 live-journal routing, settle, and outbox wakeup over HTTP inside container [$run_id]..."
-        local journal_seed
-        journal_seed="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{"journal":true}' "http://127.0.0.1:${port}/_fixture/seed")"
-        python3 - "$port" "$journal_seed" >&2 <<'PY'
-import base64, hashlib, hmac, json, sys, time, urllib.request, uuid
+        local journal_seed live_webhook
+        journal_seed="$(curl --silent --show-error --fail -X POST -H "X-Fixture-Token: $fix_tok" -H "Content-Type: application/json" -d '{"journal":true,"approval":"automatic"}' "http://127.0.0.1:${port}/_fixture/seed")"
+        live_webhook="$(sed -n 's/^LIVE_WEBHOOK_SECRET=//p' "$run_dir/.env")"
+        LIVE_WEBHOOK_SECRET="$live_webhook" python3 - "$port" "$journal_seed" >&2 <<'PY'
+import base64, hashlib, hmac, json, os, sys, time, urllib.request, uuid
 
 port = sys.argv[1]
 seed = json.loads(sys.argv[2])
 node_id = seed['resource_id']
 token = seed['writer_token']
-secret = 'stand-collab-webhook-secret-different'
+secret = os.environ['LIVE_WEBHOOK_SECRET'] or 'stand-collab-webhook-secret-different'
 
 def op(name, inp):
     body = json.dumps({'version': 1, 'operation': name, 'input': inp}).encode('utf-8')
@@ -619,6 +919,17 @@ assert vr['outcome'] == 'passed', vr
 PY
     fi
 
+    if [[ "$stand_executor" == "agentools" ]]; then
+        log "Running AgenTools real-HTTP recovery, loopback drop proxy, manual decision, and ACL checks [$run_id]..."
+        OWNER_HTTP_URL="http://127.0.0.1:${port}" FIXTURE_TOKEN="$fix_tok" python3 "$STAND_DIR/tests/agentools_http_recovery.py" >&2
+    fi
+
+    if [[ "$profile" == "ai-text-review" ]]; then
+        log "Verifying the installed Review mirror over HTTP..."
+        OFFICE_REVIEW_BASE_URL="http://127.0.0.1:${port}" OFFICE_REVIEW_FIXTURE_TOKEN="$fix_tok" \
+            python3 "$STAND_DIR/tests/review_mirror.py" >&2
+    fi
+
     log "Running in-container PHP consumer suite (ProposalDecisionTest, FinalMessageTest, ChannelChatLinkTest) on PG 18.7 + queue:work..."
     compose_for_run "$run_dir" build php-test >&2
     if ! compose_for_run "$run_dir" --profile test run --rm php-test >&2; then
@@ -627,11 +938,52 @@ PY
     fi
 
     log "Running Playwright Chromium browser_chat_e2e against PG 18.7 + queue:work for [$profile]..."
+    python3 - "$PROFILES_FILE" "$run_dir/host/composer.lock" "$REPO_ROOT" "$run_dir/settle-ipc/stand-meta.json" >&2 <<'PY'
+import hashlib, json, pathlib, subprocess, sys
+
+profiles_path, lock_path, repo_root, out_path = [pathlib.Path(p) for p in sys.argv[1:5]]
+manifest_sha256 = hashlib.sha256(profiles_path.read_bytes()).hexdigest()
+lock = json.loads(lock_path.read_text(encoding='utf-8'))
+pkg_versions = {}
+for pkg in lock.get('packages', []):
+    name = pkg.get('name', '')
+    if name.startswith('axiomasoft/') or name.startswith('agentools/'):
+        pkg_versions[name] = str(pkg.get('version', 'dev'))
+
+def git_rev(path):
+    try:
+        return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
+    except Exception:
+        return '0' * 40
+
+revs = {
+    'vaulter': git_rev(repo_root.parent / 'vaulter'),
+    'vaulter-ai': git_rev(repo_root),
+}
+agentools_dir = repo_root.parent / 'agentools'
+if agentools_dir.exists():
+    revs['agentools'] = git_rev(agentools_dir)
+
+out_path.parent.mkdir(parents=True, exist_ok=True)
+out_path.write_text(json.dumps({
+    'manifest_sha256': manifest_sha256,
+    'source_revisions': revs,
+    'package_versions': pkg_versions,
+}, indent=2), encoding='utf-8')
+PY
     compose_for_run "$run_dir" build browser-test >&2
-    if ! compose_for_run "$run_dir" --profile browser run --rm browser-test >&2; then
+    local -a browser_cmd=()
+    if [[ "$stand_executor" == "agentools" && "$stand_has_sheets" == "1" && "$stand_has_docs" == "1" ]]; then
+        browser_cmd=(node /work/tests/office_mixed_e2e.mjs)
+    fi
+    if ! compose_for_run "$run_dir" --profile browser run --rm browser-test "${browser_cmd[@]}" >&2; then
         compose_for_run "$run_dir" logs --tail=80 owner-http agent-worker projection-worker >&2 || true
         compose_for_run "$run_dir" exec -T postgres psql -U vaulter -d vaulter_ai_office -c "SELECT id, queue, attempts, reserved_at FROM jobs ORDER BY id DESC LIMIT 10; SELECT run_id, state, channel FROM v_ai_runs ORDER BY updated_at DESC LIMIT 10; SELECT seq, event_type FROM v_ai_chat_events ORDER BY seq DESC LIMIT 15;" >&2 || true
         exit 1
+    fi
+    if [[ "$stand_executor" == "agentools" && "$stand_has_sheets" == "1" && "$stand_has_docs" == "1" && -n "${OFFICE_REPORTS:-}" ]]; then
+        mkdir -p "${OFFICE_REPORTS}/${run_id}"
+        cp "$run_dir/settle-ipc/mixed-office-report.json" "${OFFICE_REPORTS}/${run_id}/mixed-office-report.json"
     fi
 
     log "Running isolated python-client remote HTTP test..."
@@ -665,19 +1017,45 @@ cmd_test() {
     local artifacts_json
     artifacts_json="$(php "$STAND_DIR/bin/build-artifacts.php" --out="$_STACK_ARTIFACTS_DIR")"
 
-    local entry profile mode run_id
-    for entry in "ai-text:sigkill-recovery" "ai-sheets:standard" "ai-collaboration:standard"; do
+    local entry profile mode run_id step_rc clean_rc
+    local matrix_failed=0
+    local -a outcomes=()
+    for entry in "ai-text:sigkill-recovery" "ai-sheets:standard" "ai-collaboration:standard" "ai-agentools:standard" "ai-agentools-sheets:standard" "ai-agentools-collaboration:standard"; do
         profile="${entry%%:*}"
         mode="${entry#*:}"
         log "=== Consumer stand matrix: profile=[$profile] mode=[$mode] ==="
-        run_id="$(cmd_prepare "$profile" "$artifacts_json")"
+        step_rc=0
+        run_id=""
+        run_id="$(cmd_prepare "$profile" "$artifacts_json")" || step_rc=$?
+        if ((step_rc != 0)) || [[ -z "$run_id" ]]; then
+            ((step_rc == 0)) && step_rc=1
+            outcomes+=("${profile}:FAIL(prepare=${step_rc})")
+            matrix_failed=1
+            continue
+        fi
         _STACK_ACTIVE_RUNS+=("$run_id")
-        cmd_up "$run_id"
-        cmd_test_run "$run_id" "$mode"
-        cmd_clean "$run_id"
+        set +e
+        (set -e; cmd_up "$run_id"; cmd_test_run "$run_id" "$mode")
+        step_rc=$?
+        set -e
+        clean_rc=0
+        cmd_clean "$run_id" || clean_rc=$?
         _STACK_ACTIVE_RUNS=()
+        if ((step_rc != 0)); then
+            outcomes+=("${profile}:FAIL(exit=${step_rc})")
+            matrix_failed=1
+        elif ((clean_rc != 0)); then
+            outcomes+=("${profile}:FAIL(clean=${clean_rc})")
+            matrix_failed=1
+        else
+            outcomes+=("${profile}:PASS")
+        fi
     done
-    log "Full consumer stand matrix PASSED across ai-text, ai-sheets, ai-collaboration"
+    log "Consumer stand matrix outcomes: ${outcomes[*]}"
+    if ((matrix_failed != 0)); then
+        die "Consumer stand matrix FAILED (${outcomes[*]})"
+    fi
+    log "Full consumer stand matrix PASSED across ai-text, ai-sheets, ai-collaboration, ai-agentools"
 }
 
 cmd_down() {

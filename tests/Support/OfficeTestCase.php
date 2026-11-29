@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Tests\Support;
 use Illuminate\Foundation\Application;
 use Laravel\Ai\AiServiceProvider;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
+use Throwable;
 use Vaulter\Ai\AgenTools\AgenToolsServiceProvider;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
@@ -20,6 +21,7 @@ use Vaulter\Ai\Core\Operations\Read;
 use Vaulter\Ai\Core\Operations\Status;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Operations\Verify;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatTools;
 use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
@@ -29,6 +31,7 @@ use Vaulter\Ai\Sheets\SheetsAiServiceProvider;
 use Vaulter\Documents\VaulterDocumentsServiceProvider;
 use Vaulter\Drive\VaulterDriveServiceProvider;
 use Vaulter\Media\VaulterMediaServiceProvider;
+use Vaulter\Sheets\Content\WorkbookCodec;
 use Vaulter\Sheets\VaulterSheetsServiceProvider;
 use Vaulter\Testing\Concerns\RefreshesDatabaseForSchemaVariant;
 use Vaulter\Testing\Concerns\UsesSuiteDatabase;
@@ -62,6 +65,22 @@ abstract class OfficeTestCase extends OrchestraTestCase
     {
         $this->fixedClock = new FixedClock;
         parent::setUp();
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->app !== null && $this->app->bound(OfficeDatabase::class)) {
+            try {
+                $db = $this->app->make(OfficeDatabase::class);
+                $table = $db->table('ai_read_tokens');
+                if ($db->connection()->getSchemaBuilder()->hasTable($table)) {
+                    $db->query('ai_read_tokens')->where('selector_kind', 'sheet_range')->delete();
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        parent::tearDown();
     }
 
     /**
@@ -117,7 +136,11 @@ abstract class OfficeTestCase extends OrchestraTestCase
         $app['config']->set('vaulter-documents.tiptap.block_ids', true);
 
         if ($this->bootVaulterDomain && $this->bootVaulterSheets) {
-            $sheetsCli = dirname(__DIR__, 3).'/vaulter-sheets/packages/runtime/dist/cli.js';
+            $ownerSource = (new \ReflectionClass(WorkbookCodec::class))->getFileName();
+            $sheetsCli = $ownerSource === false ? '' : dirname($ownerSource, 4).'/runtime/dist/cli.js';
+            if (! is_file($sheetsCli)) {
+                $sheetsCli = dirname(__DIR__, 3).'/vaulter-sheets/packages/runtime/dist/cli.js';
+            }
             if (is_file($sheetsCli)) {
                 $app['config']->set('vaulter-sheets.runtime_command', ['node', $sheetsCli]);
             }

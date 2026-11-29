@@ -34,7 +34,7 @@ final readonly class TextCommandFixture
 
     private string $grantId;
 
-    public function __construct(private Application $app, bool $automatic = true, ?array $seed = null)
+    public function __construct(private Application $app, bool $automatic = true, ?array $seed = null, ?array $document = null)
     {
         Config::set('vaulter-ai-documents.default_tenant_id', '61');
         Config::set('vaulter-ai.profiles.documents.approval', $automatic ? 'automatic' : 'human');
@@ -49,7 +49,7 @@ final readonly class TextCommandFixture
             ['text' => '15', 'marks' => ['bold']],
             ['text' => ' working days.', 'marks' => []],
         ];
-        $this->node = Documents::in($this->drive)->create('Договор поставки', 'vaulter/rich-text', [
+        $this->node = Documents::in($this->drive)->create('Договор поставки', 'vaulter/rich-text', $document ?? [
             'type' => 'doc',
             'content' => [
                 self::block('heading', 'h-calc', [['type' => 'text', 'text' => 'Расчёты']], 1),

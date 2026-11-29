@@ -237,14 +237,29 @@ final readonly class TextReader implements ResourceReader
                 $truncated = $outline['truncated'];
                 $nextCursor = $outline['next_cursor'];
 
+                $lastVisibleOrdinal = null;
+                $stoppedMidPage = false;
                 foreach ($outline['blocks'] as $block) {
                     if ($hiddenIds !== [] && isset($hiddenIds[$block['block_id']])) {
                         continue;
                     }
-                    $visibleBlocks[] = $block;
                     if (count($visibleBlocks) >= $effectiveLimit) {
+                        $stoppedMidPage = true;
                         break;
                     }
+                    $visibleBlocks[] = $block;
+                    $lastVisibleOrdinal = $block['ordinal'];
+                }
+                if ($stoppedMidPage && $lastVisibleOrdinal !== null) {
+                    $truncated = true;
+                    $nextCursor = $this->projection->cursorAfter(
+                        $context,
+                        $resource->resourceId,
+                        $query,
+                        $latestMarker,
+                        $outline['build_id'],
+                        $lastVisibleOrdinal,
+                    );
                 }
 
                 $pageCursor = $nextCursor;
@@ -307,10 +322,7 @@ final readonly class TextReader implements ResourceReader
         }
 
         $segmentObjects = array_map(
-            static fn (array $seg): stdClass => (object) [
-                'text' => $seg['text'],
-                'marks' => $seg['marks'],
-            ],
+            static fn (array $seg): stdClass => (object) $seg,
             $found['segments'],
         );
 
@@ -461,10 +473,7 @@ final readonly class TextReader implements ResourceReader
         }
 
         $segmentObjects = array_map(
-            static fn (array $seg): stdClass => (object) [
-                'text' => $seg['text'],
-                'marks' => $seg['marks'],
-            ],
+            static fn (array $seg): stdClass => (object) $seg,
             $target->wireSegments(),
         );
 

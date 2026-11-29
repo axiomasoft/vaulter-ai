@@ -25,6 +25,7 @@ use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
+use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -65,6 +66,7 @@ final readonly class ChatTools
         }
         $commands = [];
         $commandMetadata = [];
+        $supportsAddition = false;
         $protection = ContentProtectionPolicy::resolve($context);
         foreach ($readable as $entry) {
             $descriptors = $this->allowedDescriptors($context, $entry);
@@ -73,6 +75,7 @@ final readonly class ChatTools
                 $commandMetadata[$entry->resourceId] = [];
                 foreach ($descriptors as $descriptor) {
                     $commands[$entry->resourceId][$descriptor->command] = $descriptor->inputSchema;
+                    $supportsAddition = $supportsAddition || $descriptor->command === 'sheet.fill_formula@2';
                     $commandMetadata[$entry->resourceId][$descriptor->command] = [
                         'command' => $descriptor->command,
                         'name' => $descriptor->name,
@@ -91,9 +94,11 @@ final readonly class ChatTools
             if ($needsCommand && $commands === []) {
                 continue;
             }
+            $validator = $supportsAddition && in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)
+                ? $this->validator->withSheetAddition() : $this->validator;
             $tools[$operation->toolName()] = [
                 'version' => '1',
-                'input_schema' => $this->validator->toolInputSchema($operation),
+                'input_schema' => $validator->toolInputSchema($operation),
                 'resource_ids' => $needsCommand ? array_values(array_intersect($targets, array_keys($commands))) : $targets,
                 'commands' => $needsCommand ? $commands : [],
                 'command_metadata' => $needsCommand ? $commandMetadata : [],
@@ -114,6 +119,12 @@ final readonly class ChatTools
         int $ordinal, string $tool, string $json, array $scope,
     ): void {
         $operation = OfficeOperation::fromToolName($tool) ?? throw OfficeException::invalidInput();
+        $profile = $this->policy->profile($context);
+        $features = $profile->additionalReadSelectors;
+        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
+            $features[] = 'sheet.fill_formula@2';
+        }
+        $json = ModelToolArguments::decode($operation, $profile->modelToolSchema, $json, $this->validator, $features);
         $request = $this->ledger->parse($operation, $json);
         $this->authorize($context, $request, $scope);
 

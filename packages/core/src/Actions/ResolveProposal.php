@@ -6,14 +6,20 @@ namespace Vaulter\Ai\Core\Actions;
 
 use DateTimeImmutable;
 use Illuminate\Contracts\Bus\Dispatcher;
+use Illuminate\Contracts\Container\Container;
+use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Contracts\TransactionalProposalSuggestions;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
@@ -43,13 +49,24 @@ final readonly class ResolveProposal
         private ?Runs $runs = null,
         private ?ChannelChatBridge $channelBridge = null,
         private ?ProposalSuggestionPort $suggestions = null,
+        private ?Container $container = null,
+        private ?HostPolicy $hostPolicy = null,
+        private ?ProposalTargetCompatibility $compatibility = null,
     ) {
         $this->approvalPolicy = $approvalPolicy ?? new DefaultProposalApprovalPolicy($this->directory);
     }
 
     /** Returns false for an already decided proposal. A matching approval retry can republish its ready dispatch. */
-    public function resolve(CommandScope $scope, string $proposalId, string $digest, CallContext $approver, bool $approved): bool
-    {
+    public function resolve(
+        CommandScope $scope,
+        string $proposalId,
+        string $digest,
+        CallContext $approver,
+        bool $approved,
+        bool $workspace = false,
+        ?string $requestedCommandId = null,
+        bool $strictReplay = false,
+    ): bool {
         $initiator = $scope->context;
         if (($approver->attributes['office_subagent'] ?? null) === true
             || $approver->tenantId !== $initiator->tenantId || $approver->projectScope !== $initiator->projectScope
@@ -57,17 +74,32 @@ final readonly class ResolveProposal
             throw OfficeException::resourceUnavailable();
         }
 
-        return $this->db->transaction(function () use ($scope, $proposalId, $digest, $approver, $approved, $initiator): bool {
+        return $this->db->transaction(function () use ($scope, $proposalId, $digest, $approver, $approved, $initiator, $workspace, $requestedCommandId, $strictReplay): bool {
             // 1. Lock P before evaluating clock_timestamp() and reviewer/initiator permissions.
             $proposal = $this->proposals->findInTransaction($initiator, $scope->resourceId, $proposalId, lock: true);
             $reviewerResource = $this->directory->findAccessible($approver, $scope->resourceId, 'view');
-            if ($proposal === null || ! $proposal->hasPayload || $reviewerResource === null
+            if ($proposal === null || (! $proposal->hasPayload && (! $strictReplay || $proposal->decision === 'pending')) || $reviewerResource === null
                 || ! $this->approvalPolicy->canApprove($approver, $reviewerResource, $proposal)) {
                 throw OfficeException::resourceUnavailable();
             }
             $plan = $proposal->plan;
             if ($plan->approval !== ApprovalMode::Human || ! hash_equals($plan->digest, $digest)) {
                 throw OfficeException::preconditionFailed();
+            }
+
+            $route = $workspace ? $this->routes->forProposal($initiator, $proposalId) : null;
+            $assigned = $route->commandId ?? $proposal->decisionCommandId
+                ?? ($workspace ? $this->runs?->findLatestStepForProposalInScope($approver, $proposalId, OfficeOperation::Commit)?->commandId : null);
+            if ($strictReplay && (
+                ($proposal->decision !== 'pending' && $proposal->decision !== ($approved ? 'approved' : 'rejected'))
+                || ($requestedCommandId !== null && $requestedCommandId !== $assigned
+                    && ($assigned !== null || $proposal->decision !== 'pending'))
+            )) {
+                throw new OfficeException(ErrorCode::IdempotencyConflict);
+            }
+
+            if ($workspace) {
+                $scope = new CommandScope($initiator, $scope->resourceId, $assigned ?? $scope->commandId);
             }
             if ($proposal->decision !== 'pending') {
                 if ($approved && $proposal->decision === 'approved'
@@ -80,19 +112,36 @@ final readonly class ResolveProposal
                 return false;
             }
 
+            if ($this->container?->bound(ApprovedCommandContextResolver::class) === true) {
+                $initiator = $this->container->make(ApprovedCommandContextResolver::class)->resolve($initiator->tenantId, $proposalId);
+            } elseif ($this->hostPolicy?->profile($initiator)->requireHostRevision === true) {
+                $initiator = null;
+            }
+            if ($initiator === null || $initiator->tenantId !== $proposal->tenantId
+                || $initiator->projectScope !== $proposal->projectScope
+                || $initiator->effectiveSubject !== $proposal->effectiveSubject) {
+                throw OfficeException::resourceUnavailable();
+            }
+            $scope = new CommandScope($initiator, $scope->resourceId, $scope->commandId, $scope->requestFingerprint);
             $this->commit->authorize($scope, $proposal);
-
             // 2. Check expiry after acquiring the row lock using authoritative PG clock_timestamp().
             $now = $this->db->clockNow($this->clock);
             if (new DateTimeImmutable($plan->expiresAt) <= $now) {
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
 
+            if ($workspace && $approved && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
+                throw new OfficeException($reason);
+            }
+
             // 3. Conditional CAS update from pending -> approved/rejected.
-            if (! $this->proposals->decide($initiator, $scope->resourceId, $proposalId, $approver->effectiveSubject, $approved, $now)) {
+            if (! $this->proposals->decide($initiator, $scope->resourceId, $proposalId, $approver->effectiveSubject, $approved, $now, $scope->commandId)) {
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
-            $this->suggestions?->onProposalDecided($approver, $proposal, $approved ? 'approved' : 'rejected');
+            $decided = $this->suggestions instanceof TransactionalProposalSuggestions
+                ? $this->proposals->findInTransaction($initiator, $scope->resourceId, $proposalId)
+                : $proposal;
+            $this->suggestions?->onProposalDecided($approver, $decided ?? $proposal, $approved ? 'approved' : 'rejected');
             if ($approved) {
                 $this->routes->bindInTransaction($scope, $plan);
                 $this->db->query('ai_dispatches')->insert([

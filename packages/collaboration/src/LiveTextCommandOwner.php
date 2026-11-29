@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Collaboration;
 
+use Closure;
+use DateTimeImmutable;
+use DateTimeZone;
 use JsonException;
 use stdClass;
 use Vaulter\Ai\Collaboration\Internal\JournalAccess;
-use Vaulter\Ai\Core\Contracts\CommandOwner;
+use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\GuardedCommandOwner;
 use Vaulter\Ai\Core\Contracts\TextVerificationEvidence;
+use Vaulter\Ai\Core\Data\BoundOwnerRoute;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandOutcome;
 use Vaulter\Ai\Core\Data\CommandScope;
@@ -18,23 +23,33 @@ use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
+use Vaulter\Ai\Documents\Contracts\OfficeSettlementReader;
+use Vaulter\Ai\Documents\Data\OwnerCommandState;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Writing\TextReplacement;
 use Vaulter\Collaboration\Persistence\CommandJournal;
+use Vaulter\Collaboration\Persistence\LogTables;
 use Vaulter\Exceptions\Contracts\ProblemException;
 
 /** Adapts Office text commands to the strict journal's trusted PHP entry points. */
-final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJournal, TextVerificationEvidence
+final readonly class LiveTextCommandOwner implements GuardedCommandOwner, LiveTextJournal, OfficeSettlementReader, TextVerificationEvidence
 {
     private JournalAccess $journalAccess;
 
     private LiveTextReader $reader;
 
-    public function __construct(private CommandJournal $journal, private TextDocumentAccess $access)
-    {
+    public function __construct(
+        private CommandJournal $journal,
+        private TextDocumentAccess $access,
+        private LogTables $tables,
+        private OfficeDatabase $officeDb,
+        private Clock $clock,
+    ) {
         $this->journalAccess = new JournalAccess($access);
         $this->reader = new LiveTextReader($journal, $access);
     }
@@ -107,12 +122,66 @@ final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJourn
                         'replacement' => $replacement,
                     ]],
                 ],
+                recordStaleIntent: true,
             );
         } catch (ProblemException $failure) {
             throw JournalAccess::translate($failure);
         }
 
         return $this->outcome($scope->commandId, $record);
+    }
+
+    public function commitGuarded(CommandScope $scope, PreparedPlan $plan, Closure $assertCanCommit): CommandOutcome
+    {
+        return $this->officeDb->transaction(function () use ($scope, $plan, $assertCanCommit): CommandOutcome {
+            $assertCanCommit();
+            if (new DateTimeImmutable($plan->expiresAt) <= $this->clock->now()) {
+                throw new OfficeException(ErrorCode::ProposalExpired);
+            }
+
+            return $this->commit($scope, $plan);
+        }, $scope->context->tenantId);
+    }
+
+    public function lookup(BoundOwnerRoute $bound): ?OwnerCommandState
+    {
+        $route = $bound->route;
+        if ($route->ownerKey !== $this->key() || ! ctype_digit($bound->tenantId) || ! hash_equals(
+            $route->fingerprint,
+            RequestFingerprint::of(ReplaceExact::COMMAND, $route->proposalId, $bound->planDigest),
+        )) {
+            return null;
+        }
+        // Check running first so a concurrent journal settlement is visible to one of the two reads.
+        if ($route->receiptId === null) {
+            $running = $this->tables->table('collaboration_commands')->useWritePdo()->where([
+                'tenant_id' => $bound->tenantId,
+                'project_scope' => $bound->projectScope,
+                'effective_subject' => $bound->initiatorSubject,
+                'resource_id' => $route->resourceId,
+                'document_id' => $bound->documentId,
+                'generation' => $bound->generation,
+                'command_id' => $route->commandId,
+                'proposal_id' => $route->proposalId,
+                'state' => 'running',
+            ])->value('proposal_digest');
+            if (hash_equals($bound->planDigest, bin2hex($this->officeDb->decodeBinary($running)))) {
+                return new OwnerCommandState('running', null, null, null, null);
+            }
+        }
+        $record = $this->journal->officeSettlement(
+            $bound->tenantId, $bound->projectScope, $bound->initiatorSubject, $route->resourceId, $bound->documentId,
+            $bound->generation, $route->commandId, $route->proposalId, $bound->planDigest,
+        );
+        if ($record === null || ($route->receiptId !== null && $route->receiptId !== $record['receipt_id'])) {
+            return null;
+        }
+        $outcome = $this->outcome($route->commandId, $record);
+
+        return new OwnerCommandState(
+            $outcome->state, $outcome->receiptId, $outcome->marker, $outcome->reason,
+            new DateTimeImmutable($record['finalized_at'], new DateTimeZone('UTC')),
+        );
     }
 
     public function status(CommandScope $scope): CommandOutcome
@@ -273,7 +342,7 @@ final readonly class LiveTextCommandOwner implements CommandOwner, LiveTextJourn
                 'schema_changed' => ErrorCode::SchemaChanged,
                 default => ErrorCode::ResourceUnavailable,
             }),
-            default => new CommandOutcome($command, 'unknown'),
+            default => throw OfficeException::operationUnknown(),
         };
     }
 

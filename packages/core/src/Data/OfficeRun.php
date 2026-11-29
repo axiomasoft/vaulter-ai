@@ -28,5 +28,6 @@ final readonly class OfficeRun
         public ?DateTimeImmutable $leaseUntil,
         public DateTimeImmutable $createdAt,
         public DateTimeImmutable $updatedAt,
+        public ?RunCompletionContract $completion = null,
     ) {}
 }

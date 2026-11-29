@@ -18,6 +18,13 @@ final class QueryRecord
         return $vars[$field] ?? null;
     }
 
+    public static function nullableString(object $row, string $field): ?string
+    {
+        $value = self::raw($row, $field);
+
+        return is_string($value) ? $value : null;
+    }
+
     public static function str(object $row, string $field, string $default = ''): string
     {
         $val = self::raw($row, $field);

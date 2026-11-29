@@ -212,6 +212,27 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
   const rootPath = `${baseUrl}/${prefix}`
   const credentials = options.credentials ?? 'same-origin'
   const fetchFn = options.fetchImpl ?? globalThis.fetch
+  const decisionCommands = new Map<string, string>()
+
+  function decisionCommand(proposalId: string, input: DecideProposalInput): string {
+    const key = `vaulter-ai:decision:${rootPath}:${proposalId}:${input.digest}`
+    let previous = decisionCommands.get(key)
+    try {
+      previous ??= globalThis.sessionStorage?.getItem(key) ?? undefined
+    } catch {
+      // Storage may be unavailable on an embedded workspace.
+    }
+    const command = input.commandId ?? previous ?? `cmd-${Array.from(
+      globalThis.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0'),
+    ).join('')}`
+    decisionCommands.set(key, command)
+    try {
+      globalThis.sessionStorage?.setItem(key, command)
+    } catch {
+      // The workspace client still keeps the key for its lifetime.
+    }
+    return command
+  }
 
   async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (typeof fetchFn !== 'function') {
@@ -225,6 +246,10 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     }
     if (init.body !== undefined) {
       headers['Content-Type'] = 'application/json'
+      const csrf = globalThis.document?.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
+      if (csrf && !Object.keys(headers).some(name => ['x-csrf-token', 'x-xsrf-token'].includes(name.toLowerCase()))) {
+        headers['X-CSRF-TOKEN'] = csrf
+      }
     }
 
     const response = await fetchFn(`${rootPath}${path}`, {
@@ -282,10 +307,11 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     async decideProposal(proposalId: string, input: DecideProposalInput): Promise<ProposalDecisionResult> {
       return requestJson<ProposalDecisionResult>(`/proposals/${encodeURIComponent(proposalId)}/decision`, {
         method: 'POST',
+        headers: { 'X-Vaulter-Decision-Replay': 'strict-v1' },
         body: JSON.stringify({
           digest: input.digest,
           approved: input.approved,
-          ...(input.commandId ? { command_id: input.commandId } : {}),
+          command_id: decisionCommand(proposalId, input),
         }),
       })
     },

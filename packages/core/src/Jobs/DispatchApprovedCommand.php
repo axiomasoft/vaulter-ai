@@ -70,17 +70,25 @@ final class DispatchApprovedCommand implements ShouldQueue
         }
 
         try {
-            $commit->authorize($scope, $proposal);
-            $outcome = $commit->execute($scope, $proposal, $route, $route->proposalId, $proposal->plan->digest);
+            try {
+                $outcome = $commit->recordedOutcome($scope, $proposal, $route, $route->proposalId, $proposal->plan->digest);
+            } catch (OfficeException $failure) {
+                if ($failure->errorCode !== ErrorCode::ResourceUnavailable) {
+                    throw $failure;
+                }
+                $dispatches->finish($scope, $this->proposalId, $lease, 'ready');
+
+                return;
+            }
+            $outcome = $commit->execute(
+                $scope, $proposal, $route, $route->proposalId, $proposal->plan->digest, $outcome, dispatchLease: $lease,
+            );
             if ($outcome->state === 'running') {
                 if ($dispatches->finish($scope, $this->proposalId, $lease, 'ready')) {
                     $this->release(5);
                 }
 
                 return;
-            }
-            if ($outcome->state === 'committed' && $outcome->receiptId !== null && $route->receiptId === null) {
-                $routes->settle($scope, $outcome->receiptId);
             }
             $settled = $dispatches->finish($scope, $this->proposalId, $lease, 'delivered', $outcome->receiptId);
             if ($settled && $runs !== null) {
@@ -228,16 +236,6 @@ final class DispatchApprovedCommand implements ShouldQueue
         }
         /** @var list<string> $scope */
         $scope = array_values(array_filter($rawScope, is_string(...)));
-        $ownerRunContext = new CallContext(
-            tenantId: $run->tenantId,
-            projectScope: $run->projectScope,
-            effectiveSubject: $run->effectiveSubject,
-            profile: $context->profile,
-            policyRevision: $run->profileRevision,
-            driveId: $context->driveId,
-            actor: $context->actor,
-        );
-
-        $channelBridge->syncExternalRunEvents($ownerRunContext, $sessionId, $run->runId, $scope);
+        $channelBridge->syncExternalRunEvents($context, $sessionId, $run->runId, $scope);
     }
 }

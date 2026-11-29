@@ -57,7 +57,7 @@ final readonly class TextProjectionReader
     /**
      * Read outline / keyword-filtered entries bound to one published (generation, build_id) snapshot.
      *
-     * @return array{marker: Marker, build_id: string, blocks: list<array{block_id: string, path: list<string>, snippet: string}>, truncated: bool, next_cursor: ?string}|null
+     * @return array{marker: Marker, build_id: string, blocks: list<array{block_id: string, path: list<string>, snippet: string, ordinal: int}>, truncated: bool, next_cursor: ?string}|null
      */
     public function readOutline(
         CallContext $context,
@@ -199,7 +199,7 @@ final readonly class TextProjectionReader
     /**
      * Read a single formatted block atomically joined to the active published head.
      *
-     * @return array{marker: Marker, block: array<string, mixed>, segments: list<array{text: string, marks: list<string>}>}|null
+     * @return array{marker: Marker, block: array<string, mixed>, segments: list<array{text: string, marks: list<string>, href?: string}>}|null
      */
     public function readBlock(
         int|string $tenantKey,
@@ -235,7 +235,7 @@ final readonly class TextProjectionReader
         }
 
         /** @var array<string, mixed> $decoded */
-        $segments = RichTextBlockExtractor::wireSegmentsFromFormattedNode($decoded);
+        $segments = RichTextBlockExtractor::wireSegmentsFromFormattedNode($decoded, includeHref: true);
 
         return [
             'marker' => new Marker(QueryRecord::int($row, 'source_generation'), QueryRecord::int($row, 'source_position')),
@@ -325,7 +325,7 @@ final readonly class TextProjectionReader
     }
 
     /**
-     * @return array{block_id: string, path: list<string>, snippet: string}
+     * @return array{block_id: string, path: list<string>, snippet: string, ordinal: int}
      */
     private function formatOutlineEntry(object $row, string $query): array
     {
@@ -355,6 +355,7 @@ final readonly class TextProjectionReader
             'block_id' => QueryRecord::str($row, 'block_id'),
             'path' => $path,
             'snippet' => $this->buildSnippet($plain !== '' ? $plain : $fallbackSearch, $query),
+            'ordinal' => QueryRecord::int($row, 'ordinal'),
         ];
     }
 
@@ -388,6 +389,17 @@ final readonly class TextProjectionReader
         }
 
         return $terms !== [];
+    }
+
+    public function cursorAfter(
+        CallContext $context,
+        string $resourceId,
+        ?string $query,
+        Marker $marker,
+        string $buildId,
+        int $ordinal,
+    ): string {
+        return $this->encodeCursor($context, $resourceId, $query ?? '', $marker->generation, $marker->position, $buildId, $ordinal);
     }
 
     private function encodeCursor(

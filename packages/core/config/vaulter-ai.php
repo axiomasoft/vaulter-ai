@@ -22,8 +22,15 @@ return [
         'sheets' => [
             'executor' => 'laravel-ai',
             'provider_connection' => 'office_model',
-            'commands' => ['sheet.fill_formula@1'],
+            'commands' => ['sheet.fill_formula@1', 'sheet.fill_formula@2'],
             'approval' => 'human',
+        ],
+        'office-pilot' => [
+            'executor' => 'agentools',
+            'provider_connection' => 'office_model',
+            'commands' => ['text.replace_exact@1', 'sheet.fill_formula@2'],
+            'approval' => 'human',
+            'require_host_revision' => true,
         ],
     ],
     'limits' => [

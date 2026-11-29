@@ -71,6 +71,7 @@
                 $approval = $proposal['approval'] ?? [];
                 $execution = $proposal['execution'] ?? [];
                 $verification = $proposal['verification'] ?? [];
+                $compatibility = $proposal['compatibility']['state'] ?? null;
                 $diff = $proposal['diff'] ?? null;
                 $humanStatus = (string) ($approval['human_status'] ?? 'pending');
                 $ownerStatus = (string) ($execution['owner_status'] ?? 'not_started');
@@ -79,6 +80,7 @@
             <article
                 data-proposal-id="{{ $proposal['proposal_id'] }}"
                 data-digest="{{ $proposal['digest'] }}"
+                data-command-id="{{ $execution['command_id'] ?? '' }}"
                 data-human-status="{{ $humanStatus }}"
                 data-owner-status="{{ $ownerStatus }}"
                 data-verification-status="{{ $verifyStatus }}"
@@ -118,7 +120,7 @@
                         @if ($ownerStatus === 'committed')
                             Сохранено владельцем
                         @elseif ($ownerStatus === 'pending_dispatch')
-                            Ожидает отправки владельцу
+                            Согласовано, ожидает записи
                         @elseif ($ownerStatus === 'running')
                             Сохраняется владельцем
                         @elseif ($ownerStatus === 'rejected')
@@ -182,8 +184,17 @@
                     </div>
                 @endif
 
+                @if ($compatibility === 'conflict')
+                    <p role="status">Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.</p>
+                @elseif ($compatibility === 'projection_pending')
+                    <p role="status">Ожидается обновление документа.</p>
+                @elseif ($compatibility === 'unavailable')
+                    <p role="status">Цель недоступна.</p>
+                @endif
+                <p role="alert" data-decision-error hidden></p>
+
                 @if (! empty($approval['can_approve']))
-                    <form method="POST" action="{{ url('/office/proposals/'.$proposal['proposal_id'].'/decision') }}" style="display:inline">
+                    <form method="POST" data-workspace-decision action="{{ route('vaulter-ai.workspace.proposals.decide', ['id' => $proposal['proposal_id']], false) }}" style="display:inline">
                         @csrf
                         <input type="hidden" name="digest" value="{{ $proposal['digest'] }}">
                         <input type="hidden" name="approved" value="1">
@@ -193,7 +204,7 @@
                 @endif
 
                 @if (! empty($approval['can_reject']))
-                    <form method="POST" action="{{ url('/office/proposals/'.$proposal['proposal_id'].'/decision') }}" style="display:inline">
+                    <form method="POST" data-workspace-decision action="{{ route('vaulter-ai.workspace.proposals.decide', ['id' => $proposal['proposal_id']], false) }}" style="display:inline">
                         @csrf
                         <input type="hidden" name="digest" value="{{ $proposal['digest'] }}">
                         <input type="hidden" name="approved" value="0">
@@ -207,5 +218,50 @@
         @endforelse
     </section>
 </main>
+<script>
+document.querySelectorAll('form[data-workspace-decision]').forEach(form => {
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const card = form.closest('[data-proposal-id]');
+        const fields = new FormData(form);
+        const key = 'office-decision:' + card.dataset.proposalId + ':' + fields.get('digest');
+        let commandId = card.dataset.commandId;
+        try {
+            commandId ||= sessionStorage.getItem(key);
+        } catch {}
+        commandId ||= 'cmd-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+        card.dataset.commandId = commandId;
+        try {
+            sessionStorage.setItem(key, commandId);
+        } catch {}
+        const error = card.querySelector('[data-decision-error]');
+        const buttons = card.querySelectorAll('form[data-workspace-decision] button');
+        buttons.forEach(button => { button.disabled = true; });
+        try {
+            const response = await fetch(form.action, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': fields.get('_token'),
+                    'X-Vaulter-Decision-Replay': 'strict-v1',
+                },
+                body: JSON.stringify({ approved: fields.get('approved') === '1', digest: fields.get('digest'), command_id: commandId }),
+            });
+            if (response.ok) {
+                window.location.assign(fields.get('redirect_to'));
+                return;
+            }
+            const payload = await response.json();
+            error.textContent = payload.error?.code ?? 'Не удалось сохранить решение.';
+        } catch {
+            error.textContent = 'Не удалось сохранить решение. Повторите отправку.';
+        }
+        error.hidden = false;
+        buttons.forEach(button => { button.disabled = false; });
+    });
+});
+</script>
 </body>
 </html>

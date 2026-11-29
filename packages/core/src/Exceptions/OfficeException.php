@@ -92,4 +92,9 @@ final class OfficeException extends RuntimeException
     {
         return new self(ErrorCode::TemporarilyUnavailable, $message);
     }
+
+    public static function idempotencyConflict(string $message = 'Idempotency conflict.'): self
+    {
+        return new self(ErrorCode::IdempotencyConflict, $message);
+    }
 }

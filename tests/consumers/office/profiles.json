@@ -18,6 +18,7 @@
       ],
       "forbidden_packages": [
         "axiomasoft/vaulter-ai-agentools",
+        "axiomasoft/vaulter-editor-pro-review",
         "agentools/sdk",
         "handsontable",
         "hyperformula",
@@ -44,6 +45,60 @@
       ],
       "executor": "laravel-ai",
       "test_suites": ["laravel-ai", "stand-php", "browser", "python-remote"]
+    },
+    "ai-text-review": {
+      "description": "AI SDK text proposals and the Editor Pro Review mirror with snapshot documents.",
+      "composer_packages": [
+        "axiomasoft/vaulter-ai-core",
+        "axiomasoft/vaulter-ai-documents",
+        "axiomasoft/vaulter-ai-laravel-ai",
+        "axiomasoft/vaulter-editor-pro-review",
+        "axiomasoft/vaulter",
+        "axiomasoft/vaulter-core",
+        "axiomasoft/vaulter-drive",
+        "axiomasoft/vaulter-documents",
+        "axiomasoft/vaulter-media",
+        "axiomasoft/packman",
+        "axiomasoft/packman-plugins",
+        "axiomasoft/packman-schema"
+      ],
+      "forbidden_packages": [
+        "axiomasoft/vaulter-ai-agentools",
+        "agentools/sdk",
+        "handsontable",
+        "hyperformula",
+        "dunglas/mercure",
+        "minio/minio",
+        "libclamav"
+      ],
+      "required_tables": [
+        "v_ai_runs",
+        "v_ai_run_steps",
+        "v_ai_proposals",
+        "v_ai_owner_routes",
+        "v_ai_text_commands",
+        "v_outbox",
+        "v_ai_review_projections",
+        "v_review_proposal_mirrors",
+        "v_document_suggestions"
+      ],
+      "images": ["postgres"],
+      "compose_profiles": [],
+      "long_lived_services": [
+        "postgres",
+        "owner-http",
+        "agent-worker",
+        "projection-worker",
+        "scheduler"
+      ],
+      "executor": "laravel-ai",
+      "test_suites": [
+        "laravel-ai",
+        "stand-php",
+        "browser",
+        "python-remote",
+        "review-mirror"
+      ]
     },
     "ai-agentools": {
       "description": "Isolated AI SDK core + documents + AgenTools ToolPort executor.",
@@ -136,6 +191,53 @@
       "executor": "laravel-ai",
       "test_suites": ["laravel-ai", "sheets", "stand-php", "browser", "python-remote"]
     },
+    "ai-agentools-sheets": {
+      "description": "Isolated AI SDK core + documents + sheets + AgenTools executor + Node runtime.",
+      "composer_packages": [
+        "axiomasoft/vaulter-ai-core",
+        "axiomasoft/vaulter-ai-documents",
+        "axiomasoft/vaulter-ai-sheets",
+        "axiomasoft/vaulter-ai-agentools",
+        "agentools/sdk",
+        "axiomasoft/vaulter",
+        "axiomasoft/vaulter-core",
+        "axiomasoft/vaulter-drive",
+        "axiomasoft/vaulter-documents",
+        "axiomasoft/vaulter-sheets",
+        "axiomasoft/vaulter-media",
+        "axiomasoft/packman",
+        "axiomasoft/packman-plugins",
+        "axiomasoft/packman-schema"
+      ],
+      "forbidden_packages": [
+        "axiomasoft/vaulter-ai-laravel-ai",
+        "handsontable",
+        "hyperformula",
+        "dunglas/mercure",
+        "minio/minio",
+        "libclamav"
+      ],
+      "required_tables": [
+        "v_ai_runs",
+        "v_ai_run_steps",
+        "v_ai_proposals",
+        "v_ai_owner_routes",
+        "v_ai_text_commands",
+        "v_sheets_commands",
+        "v_outbox"
+      ],
+      "images": ["postgres"],
+      "compose_profiles": [],
+      "long_lived_services": [
+        "postgres",
+        "owner-http",
+        "agent-worker",
+        "projection-worker",
+        "scheduler"
+      ],
+      "executor": "agentools",
+      "test_suites": ["agentools", "sheets", "stand-php", "browser", "python-remote"]
+    },
     "ai-collaboration": {
       "description": "Isolated AI SDK core + documents + live collaboration journal + Laravel AI executor.",
       "composer_packages": [
@@ -183,6 +285,165 @@
       ],
       "executor": "laravel-ai",
       "test_suites": ["laravel-ai", "collaboration", "stand-php", "browser", "python-remote"]
+    },
+    "ai-agentools-collaboration": {
+      "description": "Isolated AI SDK core + documents + live collaboration journal + AgenTools executor.",
+      "composer_packages": [
+        "axiomasoft/vaulter-ai-core",
+        "axiomasoft/vaulter-ai-documents",
+        "axiomasoft/vaulter-ai-collaboration",
+        "axiomasoft/vaulter-ai-agentools",
+        "agentools/sdk",
+        "axiomasoft/vaulter",
+        "axiomasoft/vaulter-core",
+        "axiomasoft/vaulter-drive",
+        "axiomasoft/vaulter-documents",
+        "axiomasoft/vaulter-collaboration",
+        "axiomasoft/vaulter-media",
+        "axiomasoft/packman",
+        "axiomasoft/packman-plugins",
+        "axiomasoft/packman-schema"
+      ],
+      "forbidden_packages": [
+        "axiomasoft/vaulter-ai-laravel-ai",
+        "handsontable",
+        "hyperformula",
+        "dunglas/mercure",
+        "minio/minio",
+        "libclamav"
+      ],
+      "required_tables": [
+        "v_ai_runs",
+        "v_ai_run_steps",
+        "v_ai_proposals",
+        "v_ai_owner_routes",
+        "v_ai_text_commands",
+        "v_collaboration_commands",
+        "v_collaboration_heads",
+        "v_outbox"
+      ],
+      "images": ["postgres"],
+      "compose_profiles": [],
+      "long_lived_services": [
+        "postgres",
+        "owner-http",
+        "agent-worker",
+        "projection-worker",
+        "scheduler"
+      ],
+      "executor": "agentools",
+      "test_suites": ["agentools", "collaboration", "stand-php", "browser", "python-remote"]
+    },
+    "ai-collaboration-live": {
+      "description": "Office and two real Hub instances sharing an isolated strict journal.",
+      "composer_packages": [
+        "axiomasoft/vaulter-ai-core",
+        "axiomasoft/vaulter-ai-documents",
+        "axiomasoft/vaulter-ai-collaboration",
+        "axiomasoft/vaulter-ai-laravel-ai",
+        "axiomasoft/vaulter",
+        "axiomasoft/vaulter-core",
+        "axiomasoft/vaulter-drive",
+        "axiomasoft/vaulter-documents",
+        "axiomasoft/vaulter-collaboration",
+        "axiomasoft/vaulter-media",
+        "axiomasoft/packman",
+        "axiomasoft/packman-plugins",
+        "axiomasoft/packman-schema"
+      ],
+      "forbidden_packages": [
+        "axiomasoft/vaulter-ai-agentools",
+        "agentools/sdk",
+        "handsontable",
+        "hyperformula",
+        "dunglas/mercure",
+        "minio/minio",
+        "libclamav"
+      ],
+      "required_tables": [
+        "v_ai_runs",
+        "v_ai_run_steps",
+        "v_ai_proposals",
+        "v_ai_owner_routes",
+        "v_ai_text_commands",
+        "v_collaboration_commands",
+        "v_collaboration_heads",
+        "v_outbox"
+      ],
+      "images": ["postgres", "hub"],
+      "compose_profiles": ["live-hubs"],
+      "long_lived_services": [
+        "postgres",
+        "owner-http",
+        "agent-worker",
+        "projection-worker",
+        "scheduler",
+        "hub-a",
+        "hub-b"
+      ],
+      "executor": "laravel-ai",
+      "test_suites": ["document-live"]
+    },
+    "ai-pilot-review-live": {
+      "description": "Build-gated Editor Pro Review and Office on the live Collaboration stand.",
+      "composer_packages": [
+        "axiomasoft/vaulter-ai-core",
+        "axiomasoft/vaulter-ai-documents",
+        "axiomasoft/vaulter-ai-collaboration",
+        "axiomasoft/vaulter-ai-laravel-ai",
+        "axiomasoft/vaulter-editor-pro-review",
+        "axiomasoft/vaulter",
+        "axiomasoft/vaulter-core",
+        "axiomasoft/vaulter-drive",
+        "axiomasoft/vaulter-documents",
+        "axiomasoft/vaulter-collaboration",
+        "axiomasoft/vaulter-media",
+        "axiomasoft/packman",
+        "axiomasoft/packman-plugins",
+        "axiomasoft/packman-schema"
+      ],
+      "forbidden_packages": [
+        "axiomasoft/vaulter-ai-agentools",
+        "agentools/sdk",
+        "handsontable",
+        "hyperformula",
+        "dunglas/mercure",
+        "minio/minio",
+        "libclamav"
+      ],
+      "required_tables": [
+        "v_ai_runs",
+        "v_ai_run_steps",
+        "v_ai_proposals",
+        "v_ai_owner_routes",
+        "v_ai_text_commands",
+        "v_collaboration_commands",
+        "v_collaboration_heads",
+        "v_outbox",
+        "v_ai_review_projections",
+        "v_review_proposal_mirrors",
+        "v_document_suggestions"
+      ],
+      "images": [
+        "postgres",
+        "hub"
+      ],
+      "compose_profiles": [
+        "live-hubs"
+      ],
+      "long_lived_services": [
+        "postgres",
+        "owner-http",
+        "agent-worker",
+        "projection-worker",
+        "scheduler",
+        "hub-a",
+        "hub-b"
+      ],
+      "executor": "laravel-ai",
+      "test_suites": [
+        "review-build"
+      ]
     }
   }
 }

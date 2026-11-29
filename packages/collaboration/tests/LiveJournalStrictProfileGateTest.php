@@ -16,6 +16,8 @@ use Vaulter\Documents\Facades\Documents;
 class NonStrictLiveJournalTestCase extends LiveJournalTestCase
 {
     protected bool $strictProfile = false;
+
+    protected bool $verifyThroughHubHttp = false;
 }
 
 uses(NonStrictLiveJournalTestCase::class);
@@ -34,4 +36,12 @@ test('requires a strict live journal before offering text writes', function (): 
         ->toBe(['office_read', 'office_status', 'office_verify'])
         ->and($fixture->call(OfficeOperation::Describe, ['command' => ReplaceExact::COMMAND])->errorCode)
         ->toBe(ErrorCode::UnsupportedContent);
+
+    $read = $fixture->call(OfficeOperation::Read, ['selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42']]);
+    expect($read->ok)->toBeTrue()
+        ->and($fixture->call(OfficeOperation::Prepare, [
+            'command' => ReplaceExact::COMMAND,
+            'read_token' => $read->result->read_token,
+            'arguments' => (object) ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+        ])->errorCode)->toBe(ErrorCode::UnsupportedContent);
 });

@@ -5,14 +5,18 @@ declare(strict_types=1);
 use Illuminate\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\Config;
+use Laravel\Ai\ObjectSchema;
 use Laravel\Ai\Tools\Request;
 use Laravel\Ai\Tools\ToolNameResolver;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\LaravelAi\LaravelOfficeExecutor;
 use Vaulter\Ai\LaravelAi\OfficeAgent;
 use Vaulter\Ai\LaravelAi\OfficeTool;
+use Vaulter\Ai\LaravelAi\OfficeToolSchema;
+use Vaulter\Ai\LaravelAi\SchemaCatalogTool;
 use Vaulter\Ai\Tests\Support\LaravelAiTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -211,4 +215,62 @@ test('untrusted user prompt instructions cannot widen ACL or reveal hidden docum
     // Neither document was mutated.
     expect(Documents::in($foreignDrive)->content($hiddenNode)->stateVersion)->toBe(1)
         ->and($fixture->snapshot()->stateVersion)->toBe(1);
+});
+
+test('office prepare schema lists text.insert_block arguments', function (): void {
+    $factory = new JsonSchemaTypeFactory;
+    $fields = OfficeToolSchema::forOperation(OfficeOperation::Prepare, $factory);
+    $json = (new ObjectSchema($fields))->toSchema();
+    $arguments = $json['properties']['arguments'];
+
+    expect($arguments['additionalProperties'])->toBeFalse()
+        ->and($arguments['properties'])->toHaveKeys(['anchor_block_id', 'position', 'block_type', 'text', 'level', 'marks', 'block_id']);
+});
+
+test('OfficeTool and OfficeToolSchema support json-string mode for read and prepare', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    Config::set('vaulter-ai.profiles.json_laravel', [
+        'executor' => 'laravel-ai',
+        'approval' => 'human',
+        'commands' => ['text.replace_exact@1'],
+        'model_tool_schema' => 'json-string',
+    ]);
+    $ctx = new CallContext('61', 'default', $fixture->context->effectiveSubject, 'json_laravel', '1', $fixture->context->driveId, $fixture->context->actor);
+
+    $factory = new JsonSchemaTypeFactory;
+    $readFields = OfficeToolSchema::forOperation(OfficeOperation::Read, $factory, modelToolSchema: 'json-string');
+    $readJson = (new ObjectSchema($readFields))->toSchema();
+    expect(array_keys($readJson['properties']))->toBe(['input_json'])
+        ->and($readJson['required'])->toBe(['input_json']);
+
+    $catalogTool = new SchemaCatalogTool(OfficeOperation::Prepare, [$fixture->node->id], ['text.replace_exact@1'], 'json-string');
+    $catalogJson = (new ObjectSchema($catalogTool->schema($factory)))->toSchema();
+    expect(array_keys($catalogJson['properties']))->toBe(['input_json']);
+
+    $executor = $this->app->make(LaravelOfficeExecutor::class);
+    $agent = $executor->buildAgent($ctx);
+    $tools = [];
+    foreach ($agent->tools() as $tool) {
+        /** @var OfficeTool $tool */
+        $tools[$tool->name()] = $tool;
+    }
+
+    $read = json_decode($tools['office_read']->handle(new Request([
+        'input_json' => json_encode([
+            'resource_id' => $fixture->node->id,
+            'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+        ], JSON_THROW_ON_ERROR),
+    ])), true, 512, JSON_THROW_ON_ERROR);
+    expect($read['ok'])->toBeTrue();
+
+    $prepare = json_decode($tools['office_prepare']->handle(new Request([
+        'input_json' => json_encode([
+            'resource_id' => $fixture->node->id,
+            'command' => 'text.replace_exact@1',
+            'read_token' => $read['result']['read_token'],
+            'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+        ], JSON_THROW_ON_ERROR),
+    ])), true, 512, JSON_THROW_ON_ERROR);
+    expect($prepare['ok'])->toBeTrue()
+        ->and($prepare['result']['proposal_id'])->toBeString();
 });

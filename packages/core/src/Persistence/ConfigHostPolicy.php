@@ -62,6 +62,20 @@ final readonly class ConfigHostPolicy implements HostPolicy
             throw OfficeException::invalidInput('Invalid chat profile budget.');
         }
 
+        $additionalReadSelectors = [];
+        if (is_array($raw['additional_read_selectors'] ?? null)) {
+            foreach ($raw['additional_read_selectors'] as $selector) {
+                if (is_string($selector) && $selector !== '') {
+                    $additionalReadSelectors[] = $selector;
+                }
+            }
+        }
+
+        $modelToolSchema = $raw['model_tool_schema'] ?? 'native';
+        if (! is_string($modelToolSchema) || ! in_array($modelToolSchema, ['native', 'json-string'], true)) {
+            throw OfficeException::invalidInput('Invalid model_tool_schema in host profile.');
+        }
+
         return new HostProfile(
             name: $context->profile,
             executor: $executor,
@@ -73,6 +87,9 @@ final readonly class ConfigHostPolicy implements HostPolicy
             maxCostMicros: $maxCost,
             inputCostMicrosPerMillion: is_int($inputRate) ? $inputRate : 0,
             outputCostMicrosPerMillion: is_int($outputRate) ? $outputRate : 0,
+            requireHostRevision: ($raw['require_host_revision'] ?? false) === true,
+            additionalReadSelectors: array_values(array_unique($additionalReadSelectors)),
+            modelToolSchema: $modelToolSchema,
         );
     }
 

@@ -1,0 +1,45 @@
+{
+  "fixture_version": 1,
+  "title": "Договор поставки",
+  "resource_alias": "contract-17",
+  "document_type": "vaulter/rich-text",
+  "approval_mode": "human",
+  "seed": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "attrs": {"blockId": "p42"},
+        "content": [
+          {"type": "text", "text": "🧾 Срок оплаты — "},
+          {"type": "text", "text": "15", "marks": [{"type": "bold"}]},
+          {"type": "text", "text": " рабочих дней."}
+        ]
+      },
+      {
+        "type": "paragraph",
+        "attrs": {"blockId": "p71"},
+        "content": [{"type": "text", "text": "Реквизиты: счёт А."}]
+      }
+    ]
+  },
+  "requests": {
+    "read": {"version": 1, "operation": "office.read", "input": {"resource_id": "contract-17", "selector": {"kind": "text_block", "block_id": "p42"}}},
+    "prepare": {"version": 1, "operation": "office.prepare", "input": {"resource_id": "contract-17", "command": "text.replace_exact@1", "read_token": "$read_token", "arguments": {"block_id": "p42", "expected": "15", "replacement": "30"}}},
+    "human_decision_body": {"approved": true, "digest": "$proposal_digest", "command_id": "contract-edit-1"},
+    "pilot_decision_headers": {"X-Vaulter-Decision-Replay":"strict-v1"},
+    "decision_replay": {"identical":{"http_status":200,"won":false,"same_command_id":true,"durable_dispatches":1},"changed_approved_or_bound_command_id":{"http_status":409,"code":"idempotency_conflict"},"changed_digest":{"code":"precondition_failed"}},
+    "workspace_lookup": {"method":"GET", "route":"vaulter-ai.workspace.proposals.show", "id":"$proposal_id", "actor":"initiator", "command_id_at":"data.execution.command_id", "receipt_at":"data.execution.receipt_id"},
+    "status": {"version": 1, "operation": "office.status", "input": {"resource_id": "contract-17", "command_id":"$workspace_command_id"}},
+    "verify": {"version": 1, "operation": "office.verify", "input": {"resource_id": "contract-17", "receipt_id": "$receipt", "mode": "at_commit"}}
+  },
+  "target_selector": {"block_id": "p42", "from_utf16": 17, "to_utf16": 19},
+  "cases": [
+    {"id":"neighbor", "modes":["snapshot","strict_journal"], "human_edit":{"block_id":"p71","before":"Реквизиты: счёт А.","after":"Реквизиты: счёт Б."}, "expected":{"target_text":"🧾 Срок оплаты — 30 рабочих дней.","target_marks":["bold"],"neighbor_text":"Реквизиты: счёт Б.","status":"committed","receipts":1,"at_commit":"passed","logical_agent_edits":1}},
+    {"id":"same_target", "modes":["snapshot","strict_journal"], "human_edit":{"block_id":"p42","before":"15","after":"20"}, "expected":{"target_text":"🧾 Срок оплаты — 20 рабочих дней.","target_marks":["bold"],"neighbor_text":"Реквизиты: счёт А.","status":"rejected","reason":"precondition_failed","receipts":0,"logical_agent_edits":0}},
+    {"id":"lost_response", "modes":["snapshot","strict_journal"], "fault":"drop_human_decision_response_and_interrupt_after_owner_commit_before_delivery", "retry":{"actor":"reviewer","same_decision":true,"expected_http":200,"won":false,"read_command_id_from":"data.proposal.execution.command_id"}, "expected":{"target_text":"🧾 Срок оплаты — 30 рабочих дней.","target_marks":["bold"],"neighbor_text":"Реквизиты: счёт А.","status":"committed","receipts":1,"same_receipt_after_retry":true,"logical_agent_edits":1}},
+    {"id":"restore", "modes":["snapshot","strict_journal"], "fault":"restore_seed_checkpoint_after_approval_while_owner_is_paused", "expected":{"target_text":"🧾 Срок оплаты — 15 рабочих дней.","status":"rejected","reason":"generation_changed","receipts":0,"logical_agent_edits":0}},
+    {"id":"revoked", "modes":["snapshot","strict_journal"], "fault":"revoke_before_approval", "variants":[{"revoked":"initiator","calls":["reviewer.decide","initiator.office.status"],"code":"resource_unavailable"},{"revoked":"reviewer","calls":["reviewer.decide"],"code":"resource_unavailable","initiator_proposal":"pending"}], "expected":{"target_text":"🧾 Срок оплаты — 15 рабочих дней.","caller_error":"resource_unavailable","receipts":0,"logical_agent_edits":0}},
+    {"id":"stale_rest", "modes":["snapshot"], "fault":"stale_full_put_after_neighbor_saved", "expected":{"http_status":412,"draft_kept":true,"target_text":"🧾 Срок оплаты — 15 рабочих дней.","neighbor_text":"Реквизиты: счёт Б.","logical_agent_edits":0}}
+  ]
+}

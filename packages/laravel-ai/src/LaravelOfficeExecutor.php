@@ -222,11 +222,11 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             if ($hadCommitStep) {
                 $stepsAfterReconcile = $this->runs->listSteps($context, $runId);
                 $expectedResources = $this->expectedResourcesFromRun($run);
-                $reconciledState = $this->stateReducer->reduce($stepsAfterReconcile, expectedResources: $expectedResources);
-                if ($reconciledState === 'completed') {
+                $reconciledState = $this->stateReducer->reduce($stepsAfterReconcile, expectedResources: $expectedResources, completion: $run->completion);
+                if (in_array($reconciledState, ['completed', 'reconcile'], true)) {
                     $this->verifyUnverifiedCommittedSteps($context, $runId, $stepsAfterReconcile);
                     $stepsAfterReconcile = $this->runs->listSteps($context, $runId);
-                    $reconciledState = $this->stateReducer->reduce($stepsAfterReconcile, expectedResources: $expectedResources);
+                    $reconciledState = $this->stateReducer->reduce($stepsAfterReconcile, expectedResources: $expectedResources, completion: $run->completion);
                 }
 
                 if ($reconciledState !== 'partially_applied' || ! $this->hasUnfinishedOrConflictedResource($stepsAfterReconcile, $expectedResources)) {
@@ -265,7 +265,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
 
             $steps = $this->runs->listSteps($context, $runId);
             $expectedResources = $this->expectedResourcesFromRun($run);
-            $nextState = $this->stateReducer->reduce($steps, expectedResources: $expectedResources);
+            $nextState = $this->stateReducer->reduce($steps, expectedResources: $expectedResources, completion: $run->completion);
             $this->runs->finishRun($context, $runId, $lease, $nextState);
             $this->channelChat?->syncLinkedRunEvents($context, $runId);
 
@@ -296,8 +296,10 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
         }
 
         try {
+            $run = $this->runs->find($context, $runId);
             $steps = $this->runs->listSteps($context, $runId);
-            $nextState = $this->stateReducer->reduce($steps);
+            $expectedResources = $run !== null ? $this->expectedResourcesFromRun($run) : [];
+            $nextState = $this->stateReducer->reduce($steps, expectedResources: $expectedResources, completion: $run?->completion);
             $this->runs->finishRun($context, $runId, $lease, $nextState);
             $this->channelChat?->syncLinkedRunEvents($context, $runId);
 

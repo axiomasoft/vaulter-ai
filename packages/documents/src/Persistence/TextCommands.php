@@ -10,6 +10,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Data\BoundOwnerRoute;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandOutcome;
 use Vaulter\Ai\Core\Data\CommandScope;
@@ -20,6 +21,8 @@ use Vaulter\Ai\Core\Persistence\BinaryExpression;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
+use Vaulter\Ai\Documents\Data\OwnerCommandState;
+use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Database\VaulterDatabase;
 
@@ -35,6 +38,41 @@ final readonly class TextCommands
         private OfficeDatabase $officeDb,
         private Clock $clock,
     ) {}
+
+    public function lookup(BoundOwnerRoute $bound): ?OwnerCommandState
+    {
+        $route = $bound->route;
+        if ($route->ownerKey !== SingleTextOwner::KEY) {
+            return null;
+        }
+        $row = $this->database->connection()->table($this->vaulterDbOptions->table('ai_text_commands'))->useWritePdo()
+            ->where([
+                'tenant_id' => $bound->tenantId,
+                'project_scope' => $bound->projectScope,
+                'effective_subject' => $bound->initiatorSubject,
+                'resource_id' => $route->resourceId,
+                'command_id' => $route->commandId,
+                'proposal_id' => $route->proposalId,
+                'document_id' => $bound->documentId,
+            ])->first(['request_fingerprint', 'state', 'receipt_id', 'source_generation', 'source_position', 'reason', 'decided_at']);
+        if ($row === null || ! hash_equals($route->fingerprint, $this->officeDb->decodeBinary(QueryRecord::raw($row, 'request_fingerprint')))) {
+            return null;
+        }
+        $at = $this->officeDb->parseUtcTimestamp(QueryRecord::raw($row, 'decided_at'));
+        if ($at === null) {
+            return null;
+        }
+        if ($row->state === 'rejected' && $route->receiptId === null) {
+            return new OwnerCommandState('rejected', null, null, ErrorCode::from(QueryRecord::str($row, 'reason')), $at);
+        }
+        $receipt = QueryRecord::nullableString($row, 'receipt_id');
+        if ($row->state !== 'committed' || $receipt === null || ($route->receiptId !== null && $route->receiptId !== $receipt)
+            || QueryRecord::int($row, 'source_generation') !== $bound->generation) {
+            return null;
+        }
+
+        return new OwnerCommandState('committed', $receipt, new Marker($bound->generation, QueryRecord::int($row, 'source_position')), null, $at);
+    }
 
     public function findOutcome(CommandScope $scope): ?CommandOutcome
     {

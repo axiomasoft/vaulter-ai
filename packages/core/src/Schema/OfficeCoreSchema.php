@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Schema;
 
+use Illuminate\Database\Connection;
+use Illuminate\Database\Schema\Blueprint;
+use RuntimeException;
+use Throwable;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 
 /**
@@ -24,6 +28,12 @@ final readonly class OfficeCoreSchema
         'ai_search_pages',
         'ai_read_tokens',
     ];
+
+    private const string READ_TOKENS = 'ai_read_tokens';
+
+    private const string LEGACY_TOKEN_KINDS = "'text_outline','text_block','sheet_catalog','sheet_table'";
+
+    private const string RANGE_TOKEN_KINDS = self::LEGACY_TOKEN_KINDS.",'sheet_range'";
 
     public function __construct(
         private OfficeDatabase $db,
@@ -234,10 +244,184 @@ final readonly class OfficeCoreSchema
         });
     }
 
+    public function allowRangeTokens(): void
+    {
+        $this->migrateRangeTokens(allow: true);
+    }
+
+    public function addHostPolicyRevision(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        foreach ([self::READ_TOKENS, 'ai_proposals'] as $logical) {
+            $table = $this->db->table($logical);
+            if (! $schema->hasColumn($table, 'host_policy_revision')) {
+                $schema->table($table, static function (Blueprint $columns): void {
+                    $columns->text('host_policy_revision')->nullable();
+                });
+            }
+        }
+    }
+
+    public function dropHostPolicyRevision(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        foreach ([self::READ_TOKENS, 'ai_proposals'] as $logical) {
+            $table = $this->db->table($logical);
+            if ($schema->hasColumn($table, 'host_policy_revision')) {
+                $schema->table($table, static function (Blueprint $columns): void {
+                    $columns->dropColumn('host_policy_revision');
+                });
+            }
+        }
+    }
+
+    public function removeRangeTokens(): void
+    {
+        $conn = $this->db->connection();
+        if ($conn->getDriverName() !== 'pgsql' && ! $conn->getSchemaBuilder()->hasTable($this->db->table(self::READ_TOKENS))) {
+            return;
+        }
+        $this->migrateRangeTokens(allow: false);
+    }
+
+    private function migrateRangeTokens(bool $allow): void
+    {
+        $conn = $this->db->connection();
+        $table = $this->q(self::READ_TOKENS);
+        $conn->beginTransaction();
+        try {
+            if ($conn->getDriverName() === 'pgsql') {
+                $conn->statement("LOCK TABLE {$table} IN ACCESS EXCLUSIVE MODE");
+            }
+
+            if (! $allow && $this->db->query(self::READ_TOKENS)->where('selector_kind', 'sheet_range')->exists()) {
+                throw new RuntimeException('Cannot downgrade read tokens while sheet_range tokens exist. Disable issuance and let retention remove expired tokens.');
+            }
+
+            $kinds = $allow ? self::RANGE_TOKEN_KINDS : self::LEGACY_TOKEN_KINDS;
+            match ($conn->getDriverName()) {
+                'pgsql' => $this->changePostgresTokenCheck($conn, $table, $kinds),
+                'sqlite' => $this->rebuildSqliteReadTokens($conn, $table, $kinds),
+                default => throw new RuntimeException('Read token migration requires PostgreSQL or SQLite.'),
+            };
+            $conn->commit();
+        } catch (Throwable $e) {
+            $conn->rollBack();
+            throw $e;
+        }
+    }
+
+    private function changePostgresTokenCheck(Connection $conn, string $table, string $kinds): void
+    {
+        $checks = $conn->select(<<<'SQL'
+            SELECT pg_catalog.quote_ident(c.conname) AS name,
+                   pg_catalog.pg_get_expr(c.conbin, c.conrelid) AS expression
+            FROM pg_catalog.pg_constraint c
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid
+            WHERE c.conrelid = pg_catalog.to_regclass(?)
+              AND c.contype = 'c' AND c.convalidated AND c.conenforced
+              AND a.attname = 'selector_kind' AND c.conkey = ARRAY[a.attnum]
+            SQL, [$table], useReadPdo: false);
+
+        $check = $checks[0] ?? null;
+        if (count($checks) !== 1 || ! is_object($check) || ! is_string($check->name ?? null) || ! is_string($check->expression ?? null)) {
+            throw new RuntimeException('Expected one validated selector_kind CHECK on ai_read_tokens.');
+        }
+
+        // PostgreSQL deparses IN on varchar as ANY over a cast array.
+        preg_match('/\A\(\(selector_kind\)::text = ANY \((?:\(ARRAY\[([^\[\]]+)\]\)::text\[\]|ARRAY\[([^\[\]]+)\])\)\)\z/', $check->expression, $matches, PREG_UNMATCHED_AS_NULL);
+        $choices = preg_replace("/(?<=')::(?:character varying|text)(?=,|$)/", '', $matches[1] ?? $matches[2] ?? '');
+        if ($this->tokenCheckMatches($choices ?? '', $kinds)) {
+            return;
+        }
+
+        $name = $check->name;
+        $conn->statement("ALTER TABLE {$table} DROP CONSTRAINT {$name}, ADD CONSTRAINT {$name} CHECK (selector_kind IN ({$kinds}))");
+    }
+
+    private function rebuildSqliteReadTokens(Connection $conn, string $table, string $kinds): void
+    {
+        $physical = $conn->getTablePrefix().$this->db->table(self::READ_TOKENS);
+        $ddl = $conn->scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", [$physical], useReadPdo: false);
+        $checks = [];
+        if (is_string($ddl)) {
+            preg_match_all('/\bCHECK\s*\(\s*selector_kind\s+IN\s*\(([^()]*)\)\s*\)/i', $ddl, $checks);
+        }
+
+        if ($this->tokenCheckMatches(count($checks[1] ?? []) === 1 ? $checks[1][0] : '', $kinds)) {
+            return;
+        }
+
+        // SQLite recreates the primary-key autoindex. Replay explicit indexes and triggers as defined.
+        $schemaObjects = $conn->select(
+            "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name",
+            [$physical],
+            useReadPdo: false,
+        );
+        $temporary = $this->q('ai_read_tokens_range_upgrade');
+        $columns = 'token_hash, tenant_id, project_scope, effective_subject, resource_id, selector_kind, '
+            .'source_generation, source_position, schema_revision, complete_scope, issued_at, expires_at, '
+            .'key_id, encrypted_selector_dependencies';
+
+        $conn->statement($this->sqliteReadTokens($temporary, $kinds));
+        $copied = $conn->affectingStatement("INSERT INTO {$temporary} ({$columns}) SELECT {$columns} FROM {$table}");
+        if ($copied !== $this->db->query(self::READ_TOKENS)->count()) {
+            throw new RuntimeException('Read token migration copied an unexpected number of rows.');
+        }
+
+        $conn->statement("DROP TABLE {$table}");
+        $conn->statement("ALTER TABLE {$temporary} RENAME TO {$table}");
+        foreach ($schemaObjects as $object) {
+            if (! is_object($object) || ! is_string($object->sql ?? null)) {
+                throw new RuntimeException('Read token migration encountered an invalid SQLite schema object.');
+            }
+
+            $conn->statement($object->sql);
+        }
+    }
+
+    private function tokenCheckMatches(string $current, string $target): bool
+    {
+        $values = array_map(trim(...), explode(',', $current));
+        sort($values);
+        $legacy = explode(',', self::LEGACY_TOKEN_KINDS);
+        $range = explode(',', self::RANGE_TOKEN_KINDS);
+        sort($legacy);
+        sort($range);
+        if ($values !== $legacy && $values !== $range) {
+            throw new RuntimeException('Unexpected selector_kind CHECK on ai_read_tokens.');
+        }
+
+        return $values === ($target === self::RANGE_TOKEN_KINDS ? $range : $legacy);
+    }
+
+    private function sqliteReadTokens(string $table, string $kinds): string
+    {
+        return <<<SQL
+        CREATE TABLE {$table} (
+            token_hash blob PRIMARY KEY CHECK (length(CAST(token_hash AS BLOB)) = 32),
+            tenant_id text NOT NULL CHECK (length(CAST(tenant_id AS BLOB)) BETWEEN 1 AND 255),
+            project_scope text NOT NULL CHECK (length(CAST(project_scope AS BLOB)) BETWEEN 1 AND 255),
+            effective_subject text NOT NULL CHECK (length(CAST(effective_subject AS BLOB)) BETWEEN 1 AND 255),
+            resource_id text NOT NULL CHECK (length(CAST(resource_id AS BLOB)) BETWEEN 1 AND 255),
+            selector_kind text NOT NULL CHECK (selector_kind IN ({$kinds})),
+            source_generation integer NOT NULL CHECK (source_generation BETWEEN 0 AND 9007199254740991),
+            source_position integer NOT NULL CHECK (source_position BETWEEN 0 AND 9007199254740991),
+            schema_revision text NOT NULL CHECK (schema_revision <> ''),
+            complete_scope integer NOT NULL,
+            issued_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            expires_at text NOT NULL CHECK (expires_at > issued_at),
+            key_id text NOT NULL CHECK (key_id <> ''),
+            encrypted_selector_dependencies blob NOT NULL CHECK (length(CAST(encrypted_selector_dependencies AS BLOB)) > 0)
+        )
+        SQL;
+    }
+
     /** @return list<string> */
     private function pgsqlStatements(): array
     {
-        $readTokens = $this->q('ai_read_tokens');
+        $readTokens = $this->q(self::READ_TOKENS);
+        $tokenKinds = self::RANGE_TOKEN_KINDS;
         $searchPages = $this->q('ai_search_pages');
         $searchItems = $this->q('ai_search_items');
         $proposals = $this->q('ai_proposals');
@@ -256,7 +440,7 @@ final readonly class OfficeCoreSchema
                 project_scope varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(project_scope) BETWEEN 1 AND 255),
                 effective_subject varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(effective_subject) BETWEEN 1 AND 255),
                 resource_id varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(resource_id) BETWEEN 1 AND 255),
-                selector_kind varchar(16) NOT NULL CHECK (selector_kind IN ('text_outline','text_block','sheet_catalog','sheet_table')),
+                selector_kind varchar(16) NOT NULL CHECK (selector_kind IN ({$tokenKinds})),
                 source_generation bigint NOT NULL CHECK (source_generation BETWEEN 0 AND 9007199254740991),
                 source_position bigint NOT NULL CHECK (source_position BETWEEN 0 AND 9007199254740991),
                 schema_revision varchar(128) NOT NULL CHECK (schema_revision <> ''),
@@ -372,6 +556,9 @@ final readonly class OfficeCoreSchema
                 source_event_id varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(source_event_id) BETWEEN 1 AND 255),
                 profile_revision varchar(128) NOT NULL CHECK (profile_revision <> ''),
                 state varchar(24) NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','awaiting_approval','partially_applied','completed','rejected','reconcile')),
+                completion_contract varchar(64) NOT NULL DEFAULT 'legacy' CHECK (completion_contract <> ''),
+                completion_target_count integer,
+                completion_target_hash char(64),
                 created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -425,7 +612,7 @@ final readonly class OfficeCoreSchema
     /** @return list<string> */
     private function sqliteStatements(): array
     {
-        $readTokens = $this->q('ai_read_tokens');
+        $readTokens = $this->q(self::READ_TOKENS);
         $searchPages = $this->q('ai_search_pages');
         $searchItems = $this->q('ai_search_items');
         $proposals = $this->q('ai_proposals');
@@ -437,24 +624,7 @@ final readonly class OfficeCoreSchema
         $runSteps = $this->q('ai_run_steps');
 
         return [
-            <<<SQL
-            CREATE TABLE {$readTokens} (
-                token_hash blob PRIMARY KEY CHECK (length(CAST(token_hash AS BLOB)) = 32),
-                tenant_id text NOT NULL CHECK (length(CAST(tenant_id AS BLOB)) BETWEEN 1 AND 255),
-                project_scope text NOT NULL CHECK (length(CAST(project_scope AS BLOB)) BETWEEN 1 AND 255),
-                effective_subject text NOT NULL CHECK (length(CAST(effective_subject AS BLOB)) BETWEEN 1 AND 255),
-                resource_id text NOT NULL CHECK (length(CAST(resource_id AS BLOB)) BETWEEN 1 AND 255),
-                selector_kind text NOT NULL CHECK (selector_kind IN ('text_outline','text_block','sheet_catalog','sheet_table')),
-                source_generation integer NOT NULL CHECK (source_generation BETWEEN 0 AND 9007199254740991),
-                source_position integer NOT NULL CHECK (source_position BETWEEN 0 AND 9007199254740991),
-                schema_revision text NOT NULL CHECK (schema_revision <> ''),
-                complete_scope integer NOT NULL,
-                issued_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                expires_at text NOT NULL CHECK (expires_at > issued_at),
-                key_id text NOT NULL CHECK (key_id <> ''),
-                encrypted_selector_dependencies blob NOT NULL CHECK (length(CAST(encrypted_selector_dependencies AS BLOB)) > 0)
-            )
-            SQL,
+            $this->sqliteReadTokens($readTokens, self::RANGE_TOKEN_KINDS),
             "CREATE INDEX {$this->idx('ai_read_tokens_expiry')} ON {$readTokens} (expires_at)",
             <<<SQL
             CREATE TABLE {$searchPages} (
@@ -560,6 +730,9 @@ final readonly class OfficeCoreSchema
                 source_event_id text NOT NULL CHECK (length(CAST(source_event_id AS BLOB)) BETWEEN 1 AND 255),
                 profile_revision text NOT NULL CHECK (profile_revision <> ''),
                 state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','awaiting_approval','partially_applied','completed','rejected','reconcile')),
+                completion_contract text NOT NULL DEFAULT 'legacy' CHECK (completion_contract <> ''),
+                completion_target_count integer,
+                completion_target_hash text,
                 created_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 next_attempt_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,

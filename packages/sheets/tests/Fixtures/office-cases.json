@@ -1,0 +1,345 @@
+{
+  "bindings": {
+    "101": "test Drive node ID allocated by SheetCommandFixture",
+    "<table_read_token>": "result.read_token from the immediately preceding bounded sheet_table read",
+    "<add_receipt>": "result.receipt_id from approved @2 commit",
+    "<read_token>": "generated result.read_token",
+    "<proposal>": "result.proposal_id",
+    "<digest>": "result.digest"
+  },
+  "read_range_after_add": {
+    "version": 1,
+    "operation": "office.read",
+    "input": {
+      "resource_id": "101",
+      "selector": {
+        "kind": "sheet_range",
+        "sheet_id": "budget",
+        "range": "E2:E3",
+        "fields": [
+          "value",
+          "formula",
+          "literal",
+          "display_text",
+          "number_format",
+          "calc_error",
+          "calculated_position"
+        ]
+      },
+      "limit": 2,
+      "after_receipt": "<add_receipt>"
+    }
+  },
+  "read_result_example": {
+    "version": 1,
+    "operation": "office.read",
+    "ok": true,
+    "result": {
+      "marker": {
+        "generation": 0,
+        "position": 1
+      },
+      "read_token": "<read_token>",
+      "data": {
+        "kind": "sheet_range",
+        "sheet_id": "budget",
+        "range": "E2:E3",
+        "cells": [
+          {
+            "sheet_id": "budget",
+            "a1": "E2",
+            "row": 2,
+            "column": 5,
+            "value": 450,
+            "formula": "=C2+D2",
+            "literal": null,
+            "display_text": "450",
+            "number_format": null,
+            "calc_error": null,
+            "calculated_position": 1
+          },
+          {
+            "sheet_id": "budget",
+            "a1": "E3",
+            "row": 3,
+            "column": 5,
+            "value": 390,
+            "formula": "=C3+D3",
+            "literal": null,
+            "display_text": "390",
+            "number_format": null,
+            "calc_error": null,
+            "calculated_position": 1
+          }
+        ]
+      },
+      "truncated": false,
+      "next_cursor": null
+    }
+  },
+  "table_read_before_add": {
+    "version": 1,
+    "operation": "office.read",
+    "input": {
+      "resource_id": "101",
+      "selector": {
+        "kind": "sheet_table",
+        "sheet_id": "budget",
+        "table_id": "monthly",
+        "columns": [
+          "rent",
+          "utilities",
+          "expenses"
+        ],
+        "row_ids": [
+          "jan",
+          "feb"
+        ]
+      }
+    }
+  },
+  "prepare_add": {
+    "version": 1,
+    "operation": "office.prepare",
+    "input": {
+      "resource_id": "101",
+      "command": "sheet.fill_formula@2",
+      "read_token": "<table_read_token>",
+      "arguments": {
+        "sheet_id": "budget",
+        "table_id": "monthly",
+        "scope": "fixed_members",
+        "destination_column_id": "expenses",
+        "expression": {
+          "op": "add",
+          "left_column_id": "rent",
+          "right_column_id": "utilities"
+        }
+      }
+    }
+  },
+  "table_read_before_subtract": {
+    "version": 1,
+    "operation": "office.read",
+    "input": {
+      "resource_id": "101",
+      "selector": {
+        "kind": "sheet_table",
+        "sheet_id": "budget",
+        "table_id": "monthly",
+        "columns": [
+          "income",
+          "rent",
+          "balance"
+        ],
+        "row_ids": [
+          "jan",
+          "feb"
+        ]
+      }
+    }
+  },
+  "prepare_subtract": {
+    "version": 1,
+    "operation": "office.prepare",
+    "input": {
+      "resource_id": "101",
+      "command": "sheet.fill_formula@1",
+      "read_token": "<table_read_token>",
+      "arguments": {
+        "sheet_id": "budget",
+        "table_id": "monthly",
+        "scope": "fixed_members",
+        "destination_column_id": "balance",
+        "expression": {
+          "op": "subtract",
+          "left_column_id": "income",
+          "right_column_id": "rent"
+        }
+      }
+    }
+  },
+  "commit_add": {
+    "version": 1,
+    "operation": "office.commit",
+    "input": {
+      "resource_id": "101",
+      "proposal_id": "<proposal>",
+      "digest": "<digest>",
+      "command_id": "home-office-costs-add-1"
+    }
+  },
+  "status_add": {
+    "version": 1,
+    "operation": "office.status",
+    "input": {
+      "resource_id": "101",
+      "command_id": "home-office-costs-add-1"
+    }
+  },
+  "verify_at_commit": {
+    "version": 1,
+    "operation": "office.verify",
+    "input": {
+      "resource_id": "101",
+      "receipt_id": "<add_receipt>",
+      "mode": "at_commit"
+    }
+  },
+  "verify_current": {
+    "version": 1,
+    "operation": "office.verify",
+    "input": {
+      "resource_id": "101",
+      "receipt_id": "<add_receipt>",
+      "mode": "current"
+    }
+  },
+  "expected": {
+    "add": {
+      "formulas": [
+        "=C2+D2",
+        "=C3+D3"
+      ],
+      "values": [
+        450,
+        390
+      ],
+      "sum": 840
+    },
+    "subtract": {
+      "formulas": [
+        "=B2-C2",
+        "=B3-C3"
+      ],
+      "values": [
+        600,
+        550
+      ],
+      "sum": 1150
+    },
+    "untouched": {
+      "E4": 77,
+      "F4": 88
+    },
+    "verify_check_names": [
+      "row_ids",
+      "formulas",
+      "calculated_values",
+      "calculated_at",
+      "sum"
+    ]
+  },
+  "range_cases": [
+    {
+      "sheet": "grid",
+      "range": "A1",
+      "limit": 1,
+      "expected": "1 cell"
+    },
+    {
+      "sheet": "grid",
+      "range": "A1:A20",
+      "limit": 20,
+      "expected": "20 cells"
+    },
+    {
+      "sheet": "grid",
+      "range": "A1:A21",
+      "limit": 20,
+      "expected": "limit_exceeded"
+    },
+    {
+      "sheet": "grid",
+      "range": "A1:CV1",
+      "limit": 1,
+      "expected": "100 cells with fields=[value]"
+    },
+    {
+      "sheet": "grid",
+      "range": "A1:CW1",
+      "limit": 1,
+      "expected": "limit_exceeded"
+    },
+    {
+      "sheet": "grid",
+      "range": "B3:A1",
+      "limit": 20,
+      "expected": "invalid_input"
+    },
+    {
+      "sheet": "grid",
+      "range": "A01",
+      "limit": 20,
+      "expected": "invalid_input"
+    },
+    {
+      "sheet": "grid",
+      "range": "A201",
+      "limit": 1,
+      "expected": "resource_unavailable"
+    }
+  ],
+  "describe_add_result": {
+    "version": 1,
+    "operation": "office.describe",
+    "ok": true,
+    "result": {
+      "command": "sheet.fill_formula@2",
+      "effect": "single_resource_write",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "sheet_id",
+          "table_id",
+          "scope",
+          "destination_column_id",
+          "expression"
+        ],
+        "properties": {
+          "sheet_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "table_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scope": {
+            "type": "string",
+            "const": "fixed_members"
+          },
+          "destination_column_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expression": {
+            "type": "object",
+            "required": [
+              "op",
+              "left_column_id",
+              "right_column_id"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "add"
+              },
+              "left_column_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "right_column_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "verification": "formula_and_values"
+    }
+  }
+}

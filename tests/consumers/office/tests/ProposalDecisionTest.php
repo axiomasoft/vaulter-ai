@@ -318,7 +318,7 @@ test('consumer stand web view and P/Q approval handlers enforce race safety, sep
         expect($raceBody['won'])->toBeFalse()
             ->and($raceBody['proposal']['approval']['human_status'])->toBe('approved');
         if ($asyncPg) {
-            expect($raceBody['proposal']['execution']['owner_status'])->toBeIn(['pending_dispatch', 'dispatched', 'committed']);
+            expect($raceBody['proposal']['execution']['owner_status'])->toBeIn(['pending_dispatch', 'running', 'dispatched', 'committed']);
         } else {
             expect($raceBody['proposal']['execution']['owner_status'])->toBe('pending_dispatch');
         }

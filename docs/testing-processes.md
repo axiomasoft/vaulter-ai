@@ -85,3 +85,28 @@ run_id=$(./stack.sh prepare ai-sheets /absolute/path/to/artifacts.json)
 | Прервать owner после записи намерения/файла до enqueue. Отдельно убить `sheets-worker` после получения кандидата до commit. Возобновить процессы и вызвать `php artisan vaulter-sheets:recover` | После окончания прежней аренды новая попытка получает свой токен, открывает прежнюю запись и публикует один эффект. Проверить состояние команды и файла после повтора. При скрытом для субъекта ресурсе сохранённая квитанция или блоб не выдаются |
 | Приостановить projection-worker, выполнить restore, доставить старую job | Предыдущее поколение не меняет новый индекс. После догоняющего чтения список и проверка после квитанции дают корректные значения или предусмотренный отказ об историческом доказательстве |
 | Перезапустить PHP и перейти в другой browser context | Сервер проверяет пользователя заново. При потере прав не выдаются ранее доступные статус и diff. Артефакт аудита содержит времена, ID теста, поколения, позиции, коды ошибок и числа эффектов; секреты и полное содержимое исключаются |
+
+### P2.4 Review build compatibility
+
+`ai-pilot-review-live` installs Review alongside the two real Hubs. Use a fresh Compose run with its own signing keys for room credentials. When adopting the gate on a running deployment, drain the old Hubs and wait for the previous room-token TTL plus clock skew before enabling the pilot.
+
+From the Editor Pro checkout, build the pilot module with a preassigned release ID. For the old artifact use a checkout of `5c0ba4b` with its locked npm dependencies installed.
+
+```bash
+VAULTER_REVIEW_BUILD_ID="review-$(git rev-parse HEAD)-${CI_JOB_ID:-local}" node tests/e2e/build-pilot-review.mjs build/pilot-review
+VAULTER_LEGACY_REVIEW_ROOT="$EDITOR_PRO_5C0BA4B" node tests/e2e/build-pilot-review.mjs build/pilot-review-legacy
+tar -czf "$OFFICE_LEGACY_REVIEW_TGZ" -C build/pilot-review-legacy pilot-review.js pilot-review-build.json
+```
+
+Set `OFFICE_REVIEW_MANIFEST_SIGNING_KEY` to a hex Ed25519 secret key for artifact generation. Supply the corresponding hex `OFFICE_REVIEW_MANIFEST_PUBLIC_KEY` independently to `prepare`. From the Office stand directory, use the built Hub image and the two editor artifacts.
+
+```bash
+artifacts=$(php bin/build-artifacts.php --out="$OFFICE_ARTIFACT_DIR" --hub-image="$OFFICE_HUB_IMAGE" \
+  --review-dir="$EDITOR_PRO_ROOT/build/pilot-review" --legacy-bundle="$OFFICE_LEGACY_REVIEW_TGZ")
+office_run=$(./stack.sh prepare ai-pilot-review-live "$artifacts")
+./stack.sh up "$office_run"
+./stack.sh test "$office_run" review-build --legacy-bundle "$OFFICE_LEGACY_REVIEW_TGZ"
+./stack.sh down "$office_run"
+```
+
+The browser test writes `.fixture/<run-id>/settle-ipc/pilot-review-result.json` with the archive and script digests, installed editor versions, returned capabilities, original/proposed/saved trees, and confirmed update counts. A missing or mismatched legacy archive records `not_run` before the browser starts.

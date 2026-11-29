@@ -14,6 +14,8 @@ use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
+use Vaulter\Ai\Core\Contracts\ProposalTargetVisibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\ResumableOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\RunContextResolver;
@@ -24,6 +26,7 @@ use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Data\OwnerRoute;
 use Vaulter\Ai\Core\Data\ResourceEntry;
+use Vaulter\Ai\Core\Data\RunCompletionContract;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
@@ -115,7 +118,7 @@ final readonly class OfficeWorkspaceService
                 if ($entry === null) {
                     continue;
                 }
-                if (! $isDefaultPolicy && ! $this->approvalPolicy->canView($viewer, $entry, $proposal)) {
+                if (! $this->canViewProposal($viewer, $entry, $proposal, resourceViewChecked: $isDefaultPolicy)) {
                     continue;
                 }
                 $visible[] = $proposal;
@@ -200,7 +203,7 @@ final readonly class OfficeWorkspaceService
         }
 
         $resource = $this->directory->findAccessible($viewer, $proposal->plan->resourceId, 'view');
-        if ($resource === null || ! $this->approvalPolicy->canView($viewer, $resource, $proposal)) {
+        if ($resource === null || ! $this->canViewProposal($viewer, $resource, $proposal)) {
             throw OfficeException::resourceUnavailable();
         }
 
@@ -218,6 +221,7 @@ final readonly class OfficeWorkspaceService
         string $digest,
         bool $approved,
         ?string $preferredCommandId = null,
+        bool $strictReplay = false,
     ): array {
         if (! $this->isLowerUuid($proposalId) || preg_match('/^[0-9a-f]{64}$/', $digest) !== 1) {
             throw OfficeException::invalidInput('proposal_id must be a UUID and digest must be 64 lowercase hex characters.');
@@ -229,7 +233,8 @@ final readonly class OfficeWorkspaceService
         }
 
         $resource = $this->directory->findAccessible($approver, $proposal->plan->resourceId, 'view');
-        if ($resource === null || ! $this->approvalPolicy->canApprove($approver, $resource, $proposal)) {
+        if ($resource === null || ! $this->canViewProposal($approver, $resource, $proposal)
+            || ! $this->approvalPolicy->canApprove($approver, $resource, $proposal)) {
             throw OfficeException::resourceUnavailable();
         }
 
@@ -239,16 +244,11 @@ final readonly class OfficeWorkspaceService
             throw OfficeException::resourceUnavailable();
         }
 
-        $existingRoute = $this->routes->forProposal($initiator, $proposalId);
-        $linkedCommit = $this->runs->findLatestStepForProposalInScope($approver, $proposalId, OfficeOperation::Commit);
-        $commandId = 'cmd-'.$this->db->newUuid();
-        if ($existingRoute !== null) {
-            $commandId = $existingRoute->commandId;
-        } elseif ($linkedCommit !== null && $linkedCommit->commandId !== null) {
-            $commandId = $linkedCommit->commandId;
-        } elseif ($preferredCommandId !== null && $preferredCommandId !== '') {
-            $commandId = $preferredCommandId;
+        $requestedCommandId = $preferredCommandId !== '' ? $preferredCommandId : null;
+        if ($strictReplay && $requestedCommandId !== null && strlen($requestedCommandId) > 255) {
+            throw OfficeException::invalidInput('command_id is too long.');
         }
+        $commandId = $requestedCommandId ?? 'cmd-'.$this->db->newUuid();
 
         $won = $this->resolver->resolve(
             scope: new CommandScope($initiator, $proposal->plan->resourceId, $commandId),
@@ -256,6 +256,9 @@ final readonly class OfficeWorkspaceService
             digest: $digest,
             approver: $approver,
             approved: $approved,
+            workspace: true,
+            requestedCommandId: $requestedCommandId,
+            strictReplay: $strictReplay,
         );
 
         return [
@@ -282,6 +285,17 @@ final readonly class OfficeWorkspaceService
             throw OfficeException::invalidInput('draft_items must not be empty.');
         }
 
+        $expectedResourceIds = [];
+        foreach ($draftItems as $item) {
+            if (is_string($item['resource_id'] ?? null) && $item['resource_id'] !== '') {
+                $expectedResourceIds[] = $item['resource_id'];
+            }
+        }
+        $expectedResourceIds = array_values(array_unique($expectedResourceIds));
+        $completionContract = in_array($channel, ['office-pilot', 'mcp-office'], true)
+            ? RunCompletionContract::REQUIRE_VERIFIED_V1
+            : RunCompletionContract::LEGACY;
+
         $run = $this->runs->createOrFind(
             context: $initiator,
             channel: $channel,
@@ -291,6 +305,8 @@ final readonly class OfficeWorkspaceService
                 'prompt' => $prompt,
                 'draft_items' => $draftItems,
             ],
+            completionContract: $completionContract,
+            expectedResourceIds: $expectedResourceIds,
         );
 
         if ($executeImmediately) {
@@ -350,7 +366,15 @@ final readonly class OfficeWorkspaceService
 
             $item = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
             $resources[] = $item;
-            if (in_array($item['status'], ['completed', 'committed'], true)) {
+            $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
+            $verification = is_array($item['verification'] ?? null) ? $item['verification'] : [];
+            $isConfirmed = $isStrict
+                ? ($item['status'] === 'completed'
+                    && ($verification['status'] ?? null) === 'passed'
+                    && ($verification['mode'] ?? null) === 'at_commit'
+                    && ($verification['outcome'] ?? null) === 'passed')
+                : in_array($item['status'], ['completed', 'committed'], true);
+            if ($isConfirmed) {
                 $confirmedSteps[] = $item;
             } else {
                 $remainingSteps[] = $item;
@@ -508,7 +532,7 @@ final readonly class OfficeWorkspaceService
             foreach ($draftItems as $item) {
                 $expectedResources[] = $item['resource_id'];
             }
-            $nextState = $this->stateReducer->reduce($finalSteps, expectedResources: $expectedResources);
+            $nextState = $this->stateReducer->reduce($finalSteps, expectedResources: $expectedResources, completion: $run->completion);
             $this->runs->finishRun($initiator, $runId, $lease, $nextState);
 
             return $this->showRun($caller, $runId);
@@ -720,12 +744,28 @@ final readonly class OfficeWorkspaceService
     private function hasVerifiedReceipt(array $steps, string $receiptId): bool
     {
         foreach ($steps as $step) {
-            if ($step->operation === OfficeOperation::Verify && $step->receiptId === $receiptId && $step->state === 'verified') {
+            if ($step->operation !== OfficeOperation::Verify || $step->state !== 'verified') {
+                continue;
+            }
+            if (($step->compactResult['ok'] ?? null) !== true) {
+                continue;
+            }
+            $vr = is_array($step->compactResult['result'] ?? null) ? $step->compactResult['result'] : [];
+            if (($vr['mode'] ?? null) === 'at_commit'
+                && ($vr['outcome'] ?? null) === 'passed'
+                && ($vr['receipt_id'] ?? $step->receiptId) === $receiptId) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private function canViewProposal(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal, bool $resourceViewChecked = false): bool
+    {
+        return ($resourceViewChecked || $this->approvalPolicy->canView($viewer, $resource, $proposal))
+            && (! $this->container->bound(ProposalTargetVisibility::class)
+                || $this->container->make(ProposalTargetVisibility::class)->canView($viewer, $resource, $proposal));
     }
 
     /**
@@ -794,10 +834,10 @@ final readonly class OfficeWorkspaceService
 
         $dispatchState = $dispatch !== null ? QueryRecord::str($dispatch, 'state') : null;
 
-        $commandId = null;
+        $commandId = $proposal->decisionCommandId;
         if ($route !== null) {
             $commandId = $route->commandId;
-        } elseif ($linkedCommit !== null) {
+        } elseif ($commandId === null && $linkedCommit !== null) {
             $commandId = $linkedCommit->commandId;
         }
 
@@ -889,7 +929,9 @@ final readonly class OfficeWorkspaceService
             }
         }
 
-        $verification = $this->buildVerificationView($initiator, $plan->resourceId, $receiptId, $ownerKey, $linkedVerify);
+        $verification = $this->buildVerificationView(
+            $initiator, $plan->resourceId, $receiptId, $ownerKey, $linkedVerify, includeChecks: $proposal->hasPayload,
+        );
 
         $expired = new DateTimeImmutable($plan->expiresAt) <= $now;
         $canDecide = $plan->approval === ApprovalMode::Human
@@ -897,6 +939,26 @@ final readonly class OfficeWorkspaceService
             && $proposal->hasPayload
             && ! $expired
             && ($canApproveOverride ?? $this->approvalPolicy->canApprove($viewer, $resource, $proposal));
+
+        $compatibility = [];
+        $reason = null;
+        if ($proposal->hasPayload && $receiptId === null
+            && in_array($proposal->decision, ['pending', 'approved'], true)
+            && $this->container->bound(ProposalTargetCompatibility::class)) {
+            $reason = $initiator === null ? ErrorCode::ResourceUnavailable
+                : $this->container->make(ProposalTargetCompatibility::class)->incompatibility($initiator, $proposal);
+            $compatibility['compatibility'] = [
+                'state' => match ($reason) {
+                    null => 'compatible',
+                    ErrorCode::ProjectionPending, ErrorCode::TemporarilyUnavailable => 'projection_pending',
+                    ErrorCode::ResourceUnavailable, ErrorCode::UnsupportedContent => 'unavailable',
+                    default => 'conflict',
+                },
+                'reason' => $reason?->value,
+                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged], true)
+                    ? 'reread' : null,
+            ];
+        }
 
         return [
             'proposal_id' => $plan->proposalId,
@@ -925,7 +987,7 @@ final readonly class OfficeWorkspaceService
                 'decided_at' => $proposal->decidedAt?->format('Y-m-d\TH:i:s\Z'),
                 'expires_at' => $plan->expiresAt,
                 'expired' => $expired,
-                'can_approve' => $canDecide,
+                'can_approve' => $canDecide && $reason === null,
                 'can_reject' => $canDecide,
             ],
             'execution' => [
@@ -939,6 +1001,7 @@ final readonly class OfficeWorkspaceService
             ],
             'verification' => $verification,
             'run' => $runInfo,
+            ...$compatibility,
         ];
     }
 
@@ -966,7 +1029,10 @@ final readonly class OfficeWorkspaceService
         }
 
         $storedProposal = $proposalId !== null ? $this->proposals->findByIdInScope($viewer, $proposalId) : null;
-        $proposalView = $storedProposal !== null ? $this->formatProposal($viewer, $entry, $storedProposal) : null;
+        $proposalHidden = $storedProposal !== null && ! $this->canViewProposal($viewer, $entry, $storedProposal);
+        $proposalView = $storedProposal !== null && ! $proposalHidden
+            ? $this->formatProposal($viewer, $entry, $storedProposal) : null;
+        $canShowEvidence = ! $proposalHidden && ($proposalId === null || $storedProposal?->hasPayload === true);
 
         $base = null;
         if ($proposalView !== null && is_array($proposalView['base'] ?? null)) {
@@ -983,7 +1049,7 @@ final readonly class OfficeWorkspaceService
                 $latestReadView = [
                     'step_id' => $latestRead->stepId,
                     'marker' => $this->extractMarker($readResult['marker'] ?? null),
-                    'data' => is_array($readResult['data'] ?? null) ? $readResult['data'] : null,
+                    'data' => $canShowEvidence && is_array($readResult['data'] ?? null) ? $readResult['data'] : null,
                 ];
             }
         }
@@ -1006,21 +1072,41 @@ final readonly class OfficeWorkspaceService
                 'rejection_reason' => $latestCommit?->safeError,
             ];
 
+        $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
         $receiptId = is_string($execution['receipt_id'] ?? null) ? $execution['receipt_id'] : null;
         $latestVerify = null;
         if ($receiptId !== null) {
             foreach ($steps as $s) {
-                if ($s->operation === OfficeOperation::Verify && $s->receiptId === $receiptId) {
+                if ($s->operation !== OfficeOperation::Verify || $s->receiptId !== $receiptId) {
+                    continue;
+                }
+                if ($isStrict) {
+                    $vr = $this->stepResultMap($s);
+                    if (($vr['mode'] ?? null) !== 'at_commit') {
+                        continue;
+                    }
+                    if ($s->state === 'verified' && ($s->compactResult['ok'] ?? null) === true && ($vr['outcome'] ?? null) === 'passed') {
+                        $latestVerify = $s;
+                    } elseif ($latestVerify === null) {
+                        $latestVerify = $s;
+                    }
+                } else {
                     $latestVerify = $s;
                 }
             }
         }
 
         $ownerKey = is_string($execution['owner_key'] ?? null) ? $execution['owner_key'] : null;
-        /** @var array<string, mixed> $verification */
-        $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
-            ? $proposalView['verification']
-            : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify);
+        if ($isStrict) {
+            $verification = $latestVerify !== null
+                ? $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false)
+                : ['status' => 'unverified', 'mode' => null, 'outcome' => null, 'marker' => null, 'checks' => null];
+        } else {
+            /** @var array<string, mixed> $verification */
+            $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
+                ? $proposalView['verification']
+                : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false);
+        }
 
         $errorCode = null;
         if (is_string($execution['rejection_reason'] ?? null)) {
@@ -1037,6 +1123,10 @@ final readonly class OfficeWorkspaceService
             ? $proposalView['approval']
             : [];
         $humanDecision = is_string($approvalView['decision'] ?? null) ? $approvalView['decision'] : null;
+        if ($humanDecision === null && $latestPrep !== null && $latestPrep->state !== 'failed'
+            && ($this->stepResultMap($latestPrep)['approval'] ?? null) === 'human') {
+            $humanDecision = 'pending';
+        }
 
         if ($latestPrep !== null && $latestCommit !== null && $latestPrep->stepId > $latestCommit->stepId) {
             if ($latestPrep->state === 'failed') {
@@ -1050,6 +1140,10 @@ final readonly class OfficeWorkspaceService
             }
         }
 
+        $compatibility = $proposalView['compatibility'] ?? null;
+        if (is_array($compatibility) && ($compatibility['next_action'] ?? null) === 'reread' && $errorCode === null) {
+            $errorCode = $compatibility['reason'];
+        }
         $ownerStatus = is_string($execution['owner_status'] ?? null) ? $execution['owner_status'] : 'not_started';
         $verifyStatus = is_string($verification['status'] ?? null) ? $verification['status'] : 'unverified';
         $requiresReread = is_string($errorCode) && in_array($errorCode, self::REREAD_ERROR_CODES, true);
@@ -1100,6 +1194,7 @@ final readonly class OfficeWorkspaceService
         ?string $receiptId,
         ?string $ownerKey,
         ?OfficeRunStep $verifyStep,
+        bool $includeChecks,
     ): array {
         if ($verifyStep !== null) {
             $res = $this->stepResultMap($verifyStep);
@@ -1111,7 +1206,7 @@ final readonly class OfficeWorkspaceService
                     'mode' => is_string($res['mode'] ?? null) ? $res['mode'] : null,
                     'outcome' => $outcome,
                     'marker' => $this->extractMarker($res['marker'] ?? null),
-                    'checks' => $res['checks'] ?? null,
+                    'checks' => $includeChecks ? ($res['checks'] ?? null) : null,
                 ];
             }
         }
@@ -1128,7 +1223,7 @@ final readonly class OfficeWorkspaceService
                         'mode' => is_string($verified->mode ?? null) ? $verified->mode : 'at_commit',
                         'outcome' => $outcome,
                         'marker' => $this->extractMarker($verified->marker ?? null),
-                        'checks' => $verified->checks ?? null,
+                        'checks' => $includeChecks ? ($verified->checks ?? null) : null,
                     ];
                 } catch (OfficeException) {
                     // Evidence unavailable or access revoked -> remain unverified without failing view.
@@ -1184,6 +1279,59 @@ final readonly class OfficeWorkspaceService
      */
     private function deriveRunState(OfficeRun $run, array $resources): string
     {
+        $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
+        if ($isStrict) {
+            if ($run->completion->corrupted) {
+                return 'reconcile';
+            }
+            $hasAwaitingApproval = false;
+            $hasRunning = false;
+            $hasConflictOrFailed = false;
+            $hasUnverifiedWrite = false;
+            $hasPending = false;
+            /** @var list<string> $verifiedIds */
+            $verifiedIds = [];
+            foreach ($resources as $res) {
+                $status = $res['status'] ?? 'pending';
+                if ($status === 'awaiting_approval') {
+                    $hasAwaitingApproval = true;
+                } elseif (in_array($status, ['pending_dispatch', 'running'], true)) {
+                    $hasRunning = true;
+                } elseif (in_array($status, ['conflict', 'failed', 'unavailable'], true)) {
+                    $hasConflictOrFailed = true;
+                } elseif (in_array($status, ['completed', 'committed'], true)) {
+                    $verification = is_array($res['verification'] ?? null) ? $res['verification'] : [];
+                    $atCommitPassed = ($verification['status'] ?? null) === 'passed'
+                        && ($verification['mode'] ?? null) === 'at_commit'
+                        && ($verification['outcome'] ?? null) === 'passed';
+                    if ($atCommitPassed && is_string($res['resource_id'] ?? null)) {
+                        $verifiedIds[] = $res['resource_id'];
+                    } else {
+                        $hasUnverifiedWrite = true;
+                    }
+                } else {
+                    $hasPending = true;
+                }
+            }
+            if ($hasAwaitingApproval) {
+                return 'awaiting_approval';
+            }
+            if (($verifiedIds !== [] || $hasUnverifiedWrite) && $hasConflictOrFailed) {
+                return 'partially_applied';
+            }
+            if ($hasRunning || $hasUnverifiedWrite || $hasPending) {
+                return 'reconcile';
+            }
+            if ($run->completion->matchesTargets($verifiedIds)) {
+                return 'completed';
+            }
+            if ($verifiedIds === [] && $hasConflictOrFailed) {
+                return 'rejected';
+            }
+
+            return 'reconcile';
+        }
+
         if ($resources === []) {
             return $run->state;
         }

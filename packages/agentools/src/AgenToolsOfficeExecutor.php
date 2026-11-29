@@ -138,7 +138,11 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
                         $this->commits?->resumeStep($context, $runId, $step->stepId);
                     }
                 }
-                $state = $this->stateReducer->reduce($this->runs->listSteps($context, $runId), executionFailed: true);
+                $state = $this->stateReducer->reduce(
+                    $this->runs->listSteps($context, $runId),
+                    executionFailed: true,
+                    completion: $run->completion,
+                );
                 $this->runs->finishRun($context, $runId, $lease, $state);
             } catch (Throwable $failure) {
                 $this->runs->releaseLease($context, $runId, $lease, 'reconcile');
@@ -165,10 +169,12 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
                 runId: $runId,
             );
 
+            $run = $this->runs->find($context, $runId);
             $steps = $this->runs->listSteps($context, $runId);
             $nextState = $this->stateReducer->reduce(
                 $steps,
                 executionFailed: $result->outcome !== ScenarioOutcome::Completed,
+                completion: $run?->completion,
             );
             $this->runs->finishRun($context, $runId, $lease, $nextState);
 

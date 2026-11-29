@@ -323,7 +323,7 @@ final readonly class LaravelAiLlmPort implements LlmPort
                 }
             }
 
-            $resolved[] = new SchemaCatalogTool($op, $resourceIds, array_values($commandNames));
+            $resolved[] = new SchemaCatalogTool($op, $resourceIds, array_values($commandNames), $profile->modelToolSchema);
         }
 
         return $resolved;

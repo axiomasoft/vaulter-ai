@@ -77,3 +77,20 @@ test('the same target identity survives only the neighboring golden-vector edit'
     [, $current] = TextReplacement::find($document, $case['args']['blockId']);
     expect(TextReplacement::identity($current) === $identity)->toBe($variant['result'] === 'ok');
 })->with(array_map(static fn (array $variant): array => [$variant], replaceExactVectors()['commit_after']));
+
+test('the pilot hard-break variant refuses text.replace_exact at the same block ID', function (): void {
+    $document = ['type' => 'doc', 'content' => [[
+        'type' => 'paragraph', 'attrs' => ['blockId' => 'p42'], 'content' => [
+            ['type' => 'text', 'text' => '🧾 Срок оплаты — 15'],
+            ['type' => 'hardBreak'],
+            ['type' => 'text', 'text' => 'рабочих дней.'],
+        ],
+    ]]];
+
+    try {
+        replaceExactVector($document, ['blockId' => 'p42', 'expected' => '15рабочих', 'replacement' => '30рабочих']);
+        $this->fail('The vector must be rejected.');
+    } catch (OfficeException $failure) {
+        expect([$failure->errorCode->value, $failure->getMessage()])->toBe(['precondition_failed', 'expected_absent']);
+    }
+});

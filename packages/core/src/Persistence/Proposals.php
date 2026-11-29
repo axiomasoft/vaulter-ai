@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Persistence;
 
+use Closure;
 use DateTimeImmutable;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -23,7 +24,8 @@ final readonly class Proposals
         private Clock $clock,
     ) {}
 
-    public function store(CallContext $context, ReadTokenRecord $token, PreparedPlan $plan, string $policyRevision): void
+    /** @param  (Closure(): void)|null  $afterStore */
+    public function store(CallContext $context, ReadTokenRecord $token, PreparedPlan $plan, string $policyRevision, ?Closure $afterStore = null): void
     {
         $scope = $this->scope($context, $plan->resourceId);
         $now = $this->clock->now();
@@ -40,7 +42,7 @@ final readonly class Proposals
             'preconditions' => $plan->preconditions,
         ], $this->aad($scope, $plan->proposalId, $plan->digest));
 
-        $this->db->transaction(function () use ($scope, $plan, $policyRevision, $token, $readToken, $digest, $now, $expires, $payload): void {
+        $this->db->transaction(function () use ($scope, $plan, $policyRevision, $context, $token, $readToken, $digest, $now, $expires, $payload, $afterStore): void {
             $this->db->query('ai_proposals')->insert($scope + [
                 'proposal_id' => $plan->proposalId,
                 'command_name' => $plan->command,
@@ -48,6 +50,7 @@ final readonly class Proposals
                 'base_generation' => $plan->base->generation,
                 'base_position' => $plan->base->position,
                 'policy_revision' => $policyRevision,
+                'host_policy_revision' => $context->policyRevision,
                 'schema_revision' => $token->schemaRevision,
                 'digest' => $this->db->binaryLiteral($digest),
                 'approval_mode' => $plan->approval->value,
@@ -60,6 +63,7 @@ final readonly class Proposals
                 'key_id' => $payload['key_id'],
                 'encrypted_plan' => $this->db->binaryLiteral($payload['ciphertext']),
             ]);
+            $afterStore?->__invoke();
         }, $context->tenantId);
     }
 
@@ -208,6 +212,7 @@ final readonly class Proposals
         string $approver,
         bool $approved,
         ?DateTimeImmutable $decidedAt = null,
+        ?string $commandId = null,
     ): bool {
         $now = $decidedAt ?? $this->db->clockNow($this->clock);
         $stamp = $this->db->utcTimestamp($now);
@@ -221,6 +226,7 @@ final readonly class Proposals
                 'decision' => $approved ? 'approved' : 'rejected',
                 'approver_subject' => $approver,
                 'decided_at' => $stamp,
+                'decision_command_id' => $commandId,
             ]) === 1;
     }
 
@@ -290,6 +296,9 @@ final readonly class Proposals
             effectiveSubject: $effectiveSubject,
             tenantId: $tenantId,
             projectScope: $projectScope,
+            hostPolicyRevision: QueryRecord::nullableString($row, 'host_policy_revision'),
+            decisionCommandId: QueryRecord::nullableString($row, 'decision_command_id'),
+            readTokenHashHex: bin2hex($this->db->decodeBinary(QueryRecord::raw($row, 'read_token_hash'))),
         );
     }
 

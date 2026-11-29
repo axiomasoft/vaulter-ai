@@ -78,7 +78,7 @@ function buildPackagesManifestPhp(profile) {
     "  'axiomasoft/vaulter-ai-documents' => ['providers' => [\\Vaulter\\Ai\\Documents\\DocumentsAiServiceProvider::class]],",
     "  'nesbot/carbon' => ['providers' => [\\Carbon\\Laravel\\ServiceProvider::class]],",
   ]
-  if (profile === 'ai-agentools') {
+  if (profile.startsWith('ai-agentools')) {
     lines.push("  'axiomasoft/vaulter-ai-agentools' => ['providers' => [\\Vaulter\\Ai\\AgenTools\\AgenToolsServiceProvider::class]],")
   } else {
     lines.push("  'axiomasoft/vaulter-ai-laravel-ai' => ['providers' => [\\Vaulter\\Ai\\LaravelAi\\LaravelAiServiceProvider::class]],")

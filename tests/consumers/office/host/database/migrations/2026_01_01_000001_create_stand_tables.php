@@ -57,6 +57,14 @@ return new class extends Migration
             });
         }
 
+        if (! Schema::hasTable('cache_locks')) {
+            Schema::create('cache_locks', static function (Blueprint $table): void {
+                $table->string('key')->primary();
+                $table->string('owner');
+                $table->bigInteger('expiration')->index();
+            });
+        }
+
         if (! Schema::hasTable('stand_tokens')) {
             Schema::create('stand_tokens', static function (Blueprint $table): void {
                 $table->string('token_hash', 64)->primary();
@@ -126,6 +134,7 @@ return new class extends Migration
         Schema::dropIfExists('stand_channel_sessions');
         Schema::dropIfExists('stand_run_contexts');
         Schema::dropIfExists('stand_tokens');
+        Schema::dropIfExists('cache_locks');
         Schema::dropIfExists('cache');
         Schema::dropIfExists('failed_jobs');
         Schema::dropIfExists('jobs');

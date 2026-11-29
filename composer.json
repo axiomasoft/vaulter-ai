@@ -26,7 +26,8 @@
                     "axiomasoft/vaulter-ai-documents": "1.0.x-dev",
                     "axiomasoft/vaulter-ai-sheets": "1.0.x-dev",
                     "axiomasoft/vaulter-ai-laravel-ai": "1.0.x-dev",
-                    "axiomasoft/vaulter-ai-agentools": "1.0.x-dev"
+                    "axiomasoft/vaulter-ai-agentools": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-mcp": "1.0.x-dev"
                 }
             }
         },
@@ -95,6 +96,7 @@
         "axiomasoft/vaulter-ai-core": "^1.0",
         "axiomasoft/vaulter-ai-documents": "^1.0",
         "axiomasoft/vaulter-ai-laravel-ai": "^1.0",
+        "axiomasoft/vaulter-ai-mcp": "^1.0",
         "axiomasoft/vaulter-ai-sheets": "^1.0"
     },
     "require-dev": {
@@ -118,7 +120,8 @@
             "Vaulter\\Ai\\Documents\\Tests\\": "packages/documents/tests/",
             "Vaulter\\Ai\\Sheets\\Tests\\": "packages/sheets/tests/",
             "Vaulter\\Ai\\LaravelAi\\Tests\\": "packages/laravel-ai/tests/",
-            "Vaulter\\Ai\\AgenTools\\Tests\\": "packages/agentools/tests/"
+            "Vaulter\\Ai\\AgenTools\\Tests\\": "packages/agentools/tests/",
+            "Vaulter\\Ai\\Mcp\\Tests\\": "packages/mcp/tests/"
         }
     },
     "extra": {

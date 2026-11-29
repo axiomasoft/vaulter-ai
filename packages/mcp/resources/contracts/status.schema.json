@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "const": true
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "proposal_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "resource_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "human_status": {
+              "enum": [
+                "pending",
+                "approved",
+                "rejected"
+              ]
+            },
+            "owner_status": {
+              "enum": [
+                "not_started",
+                "pending_dispatch",
+                "running",
+                "committed",
+                "rejected"
+              ]
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "expired": {
+              "type": "boolean"
+            },
+            "command_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "receipt_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "proposal_id",
+            "resource_id",
+            "human_status",
+            "owner_status",
+            "expires_at",
+            "expired",
+            "command_id",
+            "receipt_id"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "owner_status": {
+                    "const": "committed"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "command_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "receipt_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "ok",
+        "result"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "oneOf": [
+            {
+              "const": {
+                "code": "invalid_input",
+                "retryable": false,
+                "next_action": "stop"
+              }
+            },
+            {
+              "const": {
+                "code": "resource_unavailable",
+                "retryable": false,
+                "next_action": "stop"
+              }
+            },
+            {
+              "const": {
+                "code": "temporarily_unavailable",
+                "retryable": true,
+                "next_action": "retry_read"
+              }
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "ok",
+        "error"
+      ]
+    }
+  ]
+}

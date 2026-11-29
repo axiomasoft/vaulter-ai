@@ -264,7 +264,7 @@ jobs:
           npm --prefix packages/vue run build
           (cd "${workspace}/vaulter-sheets" && npm ci --no-audit --no-fund && npm run build --workspace @vaulter/sheets-runtime)
 
-      - name: Run isolated Docker stand matrix (ai-text, ai-sheets, ai-collaboration)
+      - name: Run isolated Docker stand matrix (ai-text, ai-sheets, ai-collaboration, ai-agentools)
         run: bash tests/consumers/office/stack.sh test
 
   vue:

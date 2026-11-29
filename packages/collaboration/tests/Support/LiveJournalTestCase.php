@@ -19,6 +19,7 @@ use Vaulter\Collaboration\Http\Support\HubProtocol;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
 use Vaulter\Collaboration\VaulterCollaborationServiceProvider;
+use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Support\Identity;
 use Vaulter\Testing\Support\SuiteDatabaseConnection;
@@ -31,6 +32,8 @@ abstract class LiveJournalTestCase extends OfficeTestCase
 
     protected bool $strictProfile = true;
 
+    protected bool $verifyThroughHubHttp = true;
+
     private ?Process $hubVerifierProcess = null;
 
     private ?string $hubVerifierUrl = null;
@@ -39,13 +42,15 @@ abstract class LiveJournalTestCase extends OfficeTestCase
 
     private ?int $hubVerifierOwnerPid = null;
 
-    /** @var array<string, array{update: array{update_id: string, payload: string, sha256: string}, evidence: array<string, mixed>}> */
+    /** @var array<string, array{update?: array{update_id: string, payload: string, sha256: string}, evidence?: array<string, mixed>, rejection?: string}> */
     private array $preparedSettlements = [];
 
     protected function setUp(): void
     {
         $this->preparedSettlements = [];
-        $this->startHubVerifierServer();
+        if ($this->verifyThroughHubHttp) {
+            $this->startHubVerifierServer();
+        }
         parent::setUp();
     }
 
@@ -178,10 +183,13 @@ abstract class LiveJournalTestCase extends OfficeTestCase
         $target = $targets[0];
         $documentId = (string) $target['document'];
         $generation = (int) $target['generation'];
-        $docRow = DB::table('v_documents')
-            ->join('v_document_payloads', 'v_document_payloads.document_id', '=', 'v_documents.id')
-            ->where('v_documents.id', Identity::key($documentId) ?? $documentId)
-            ->first(['v_documents.node_id', 'v_documents.state_version', 'v_document_payloads.content']);
+        $options = $this->app->make(DatabaseOptions::class);
+        $documents = $options->table('documents');
+        $payloads = $options->table('document_payloads');
+        $docRow = DB::table($documents)
+            ->join($payloads, $payloads.'.document_id', '=', $documents.'.id')
+            ->where($documents.'.id', Identity::key($documentId) ?? $documentId)
+            ->first([$documents.'.node_id', $documents.'.state_version', $payloads.'.content']);
         $nodeId = $docRow !== null ? Identity::stringify($docRow->node_id) : '';
         expect($nodeId)->not->toBe('');
 
@@ -271,18 +279,22 @@ abstract class LiveJournalTestCase extends OfficeTestCase
                 2,
                 (string) ($cmd['command_id'] ?? $cmdId),
             );
-            $payload = $updateBytes ?? base64_decode((string) $prepared['bytes_base64'], strict: true);
-            if (! is_string($payload) || $payload === '') {
-                throw new RuntimeException('Hub prepareOnCopy failed to emit valid Yjs update bytes.');
+            if (isset($prepared['rejection'])) {
+                $this->preparedSettlements[$cmdId] = ['rejection' => $prepared['rejection']];
+            } else {
+                $payload = $updateBytes ?? base64_decode((string) $prepared['bytes_base64'], strict: true);
+                if (! is_string($payload) || $payload === '') {
+                    throw new RuntimeException('Hub prepareOnCopy failed to emit valid Yjs update bytes.');
+                }
+                $this->preparedSettlements[$cmdId] = [
+                    'update' => [
+                        'update_id' => (string) Str::uuid(),
+                        'payload' => base64_encode($payload),
+                        'sha256' => hash('sha256', $payload),
+                    ],
+                    'evidence' => $prepared['evidence'],
+                ];
             }
-            $this->preparedSettlements[$cmdId] = [
-                'update' => [
-                    'update_id' => (string) Str::uuid(),
-                    'payload' => base64_encode($payload),
-                    'sha256' => hash('sha256', $payload),
-                ],
-                'evidence' => $prepared['evidence'],
-            ];
         }
 
         $settledInput = $this->preparedSettlements[$cmdId];
@@ -294,10 +306,9 @@ abstract class LiveJournalTestCase extends OfficeTestCase
             'owner_id' => $claimed['owner_id'],
             'owner_fence' => $claimed['owner_fence'],
             'base_seq' => $claimed['head_seq'],
-            'kind' => 'commit',
-            'updates' => [$settledInput['update']],
-            'evidence' => $settledInput['evidence'],
-        ]);
+        ] + (isset($settledInput['rejection'])
+            ? ['kind' => 'reject', 'reason' => $settledInput['rejection']]
+            : ['kind' => 'commit', 'updates' => [$settledInput['update']], 'evidence' => $settledInput['evidence']]));
 
         if ($response->isSuccessful()) {
             $this->syncHubVerifierLog($nodeId, $generation);
@@ -346,6 +357,30 @@ abstract class LiveJournalTestCase extends OfficeTestCase
         $this->syncHubVerifierLog($nodeId, $generation);
 
         return $ack->seq;
+    }
+
+    /** @return array<string, mixed> */
+    protected function hubReadJournal(string $nodeId, int $generation): array
+    {
+        $log = $this->app->make(UpdateLog::class)->snapshot($nodeId, $generation);
+        $script = <<<'JS'
+import fs from 'node:fs'
+import * as Y from 'yjs'
+import { TiptapTransformer } from '@hocuspocus/transformer'
+import { FIELD } from './src/schema.js'
+
+const input = JSON.parse(fs.readFileSync(0, 'utf8'))
+const doc = new Y.Doc({ gc: false })
+for (const payload of input.updates) Y.applyUpdate(doc, Buffer.from(payload, 'base64'))
+process.stdout.write(JSON.stringify(TiptapTransformer.fromYdoc(doc, FIELD)))
+doc.destroy()
+JS;
+        $updates = array_column($log->tail, 'payload');
+        if ($log->checkpoint !== null) {
+            array_unshift($updates, base64_encode($log->checkpoint));
+        }
+
+        return $this->runHubNode($script, ['updates' => $updates]);
     }
 
     protected function syncHubVerifierLog(string $nodeId, int $generation, ?int $overrideGeneration = null): void
@@ -399,7 +434,7 @@ JS;
     /**
      * @param  list<string>  $tailPayloads
      * @param  array<string, mixed>  $intent
-     * @return array{bytes_base64: string, evidence: array<string, mixed>}
+     * @return array{bytes_base64: string, evidence: array<string, mixed>}|array{rejection: string}
      */
     private function hubPrepareStrictCommand(?string $checkpointB64, array $tailPayloads, array $intent, int $clientId, string $commandId): array
     {
@@ -409,22 +444,21 @@ import * as Y from 'yjs'
 import { prepareOnCopy } from './src/room-sequencer.js'
 
 const input = JSON.parse(fs.readFileSync(0, 'utf8'))
-for (const cond of input.intent?.preconditions ?? []) {
-  for (const child of cond?.expected_block?.content ?? []) {
-    if (typeof child?.marks === 'string') {
-      child.marks = child.marks === '' ? [] : child.marks.split('\n').map((line) => JSON.parse(line))
-    }
-  }
-}
 const base = new Y.Doc({ gc: false })
 if (input.checkpoint) Y.applyUpdate(base, Buffer.from(input.checkpoint, 'base64'))
 for (const b64 of input.tail) Y.applyUpdate(base, Buffer.from(b64, 'base64'))
-const prepared = prepareOnCopy(base, input.intent, input.clientId, input.commandId, 'vaulter/rich-text')
-base.destroy()
-process.stdout.write(JSON.stringify({
-  bytes_base64: prepared.bytes ? Buffer.from(prepared.bytes).toString('base64') : '',
-  evidence: prepared.evidence,
-}))
+try {
+  const prepared = prepareOnCopy(base, input.intent, input.clientId, input.commandId, 'vaulter/rich-text')
+  process.stdout.write(JSON.stringify({
+    bytes_base64: prepared.bytes ? Buffer.from(prepared.bytes).toString('base64') : '',
+    evidence: prepared.evidence,
+  }))
+} catch (error) {
+  if (error?.code !== 'precondition_failed') throw error
+  process.stdout.write(JSON.stringify({ rejection: error.code }))
+} finally {
+  base.destroy()
+}
 JS;
         $out = $this->runHubNode($js, [
             'checkpoint' => $checkpointB64,
@@ -433,6 +467,10 @@ JS;
             'clientId' => $clientId,
             'commandId' => $commandId,
         ]);
+
+        if (($out['rejection'] ?? null) === 'precondition_failed') {
+            return ['rejection' => 'precondition_failed'];
+        }
 
         return [
             'bytes_base64' => (string) ($out['bytes_base64'] ?? ''),

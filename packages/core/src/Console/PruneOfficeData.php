@@ -39,6 +39,12 @@ final class PruneOfficeData extends Command
 
             $proposals = $db->query('ai_proposals')->where('expires_at', '<=', $stamp);
             $activeDispatches = $db->query('ai_dispatches')->select('proposal_id')->whereIn('state', ['ready', 'leased']);
+            if ($db->connection()->getSchemaBuilder()->hasTable($db->table('ai_review_projections'))) {
+                $needed = $db->query('ai_review_projections')->select('proposal_id')->where(static function (Builder $query): void {
+                    $query->whereIn('phase', ['prepared', 'approved'])->orWhereColumn('delivered_version', '<', 'source_version');
+                });
+                $proposals->whereNotIn('proposal_id', $needed);
+            }
             $proposalIds = (clone $proposals)->select('proposal_id')->whereNotIn('proposal_id', $activeDispatches);
             $payloads = $db->query('ai_proposal_payloads')->whereIn('proposal_id', $proposalIds);
             $total += $this->deleteBatch($payloads, 'proposal_id', 'proposal_id', $limit);
@@ -47,6 +53,13 @@ final class PruneOfficeData extends Command
                 ->whereNotIn('proposal_id', $db->query('ai_tool_calls')->select('proposal_id')->whereNotNull('proposal_id'))
                 ->whereNotIn('proposal_id', $db->query('ai_run_steps')->select('proposal_id')->whereNotNull('proposal_id'));
             $total += $this->deleteBatch($unreferenced, 'proposal_id', 'expires_at', $limit);
+
+            if ($db->connection()->getSchemaBuilder()->hasTable($db->table('ai_review_backfills'))) {
+                // Proposal deletion cascades to projections. Checkpoints have only a logical tenant key.
+                $tenants = $db->query('ai_proposals')->select('tenant_id');
+                $orphaned = $db->query('ai_review_backfills')->whereNotIn('tenant_id', $tenants);
+                $total += $this->deleteBatch($orphaned, 'tenant_id', 'tenant_id', $limit);
+            }
 
             $prefix = $config->get('vaulter.database.table_prefix', 'v_');
             $evidence = is_string($prefix) && preg_match('/\A[a-z][a-z0-9_]*_\z/', $prefix) === 1
