@@ -15,6 +15,7 @@ use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
+use Vaulter\Ai\Core\Contracts\ProposalTargetVisibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\ResumableOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\RunContextResolver;
@@ -116,7 +117,7 @@ final readonly class OfficeWorkspaceService
                 if ($entry === null) {
                     continue;
                 }
-                if (! $isDefaultPolicy && ! $this->approvalPolicy->canView($viewer, $entry, $proposal)) {
+                if (! $this->canViewProposal($viewer, $entry, $proposal, resourceViewChecked: $isDefaultPolicy)) {
                     continue;
                 }
                 $visible[] = $proposal;
@@ -201,35 +202,11 @@ final readonly class OfficeWorkspaceService
         }
 
         $resource = $this->directory->findAccessible($viewer, $proposal->plan->resourceId, 'view');
-        if ($resource === null || ! $this->approvalPolicy->canView($viewer, $resource, $proposal)) {
+        if ($resource === null || ! $this->canViewProposal($viewer, $resource, $proposal)) {
             throw OfficeException::resourceUnavailable();
         }
 
-        /** @var array{execution: array{receipt_id: ?string}, approval: array{can_approve: bool}, ...} $card */
-        $card = $this->formatProposal($viewer, $resource, $proposal);
-        if ($proposal->hasPayload && $card['execution']['receipt_id'] === null
-            && in_array($proposal->decision, ['pending', 'approved'], true)
-            && $this->container->bound(ProposalTargetCompatibility::class)) {
-            $initiator = $this->resolveInitiatorForProposal($viewer, $proposalId, $proposal->effectiveSubject ?? '');
-            $reason = $initiator === null ? ErrorCode::ResourceUnavailable
-                : $this->container->make(ProposalTargetCompatibility::class)->incompatibility($initiator, $proposal);
-            $card['compatibility'] = [
-                'state' => match ($reason) {
-                    null => 'compatible',
-                    ErrorCode::ProjectionPending, ErrorCode::TemporarilyUnavailable => 'projection_pending',
-                    ErrorCode::ResourceUnavailable, ErrorCode::UnsupportedContent => 'unavailable',
-                    default => 'conflict',
-                },
-                'reason' => $reason?->value,
-                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged], true)
-                    ? 'reread' : null,
-            ];
-            if ($reason !== null) {
-                $card['approval']['can_approve'] = false;
-            }
-        }
-
-        return $card;
+        return $this->formatProposal($viewer, $resource, $proposal);
     }
 
     /**
@@ -255,7 +232,8 @@ final readonly class OfficeWorkspaceService
         }
 
         $resource = $this->directory->findAccessible($approver, $proposal->plan->resourceId, 'view');
-        if ($resource === null || ! $this->approvalPolicy->canApprove($approver, $resource, $proposal)) {
+        if ($resource === null || ! $this->canViewProposal($approver, $resource, $proposal)
+            || ! $this->approvalPolicy->canApprove($approver, $resource, $proposal)) {
             throw OfficeException::resourceUnavailable();
         }
 
@@ -752,6 +730,13 @@ final readonly class OfficeWorkspaceService
         return false;
     }
 
+    private function canViewProposal(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal, bool $resourceViewChecked = false): bool
+    {
+        return ($resourceViewChecked || $this->approvalPolicy->canView($viewer, $resource, $proposal))
+            && (! $this->container->bound(ProposalTargetVisibility::class)
+                || $this->container->make(ProposalTargetVisibility::class)->canView($viewer, $resource, $proposal));
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -922,6 +907,26 @@ final readonly class OfficeWorkspaceService
             && ! $expired
             && ($canApproveOverride ?? $this->approvalPolicy->canApprove($viewer, $resource, $proposal));
 
+        $compatibility = [];
+        $reason = null;
+        if ($proposal->hasPayload && $receiptId === null
+            && in_array($proposal->decision, ['pending', 'approved'], true)
+            && $this->container->bound(ProposalTargetCompatibility::class)) {
+            $reason = $initiator === null ? ErrorCode::ResourceUnavailable
+                : $this->container->make(ProposalTargetCompatibility::class)->incompatibility($initiator, $proposal);
+            $compatibility['compatibility'] = [
+                'state' => match ($reason) {
+                    null => 'compatible',
+                    ErrorCode::ProjectionPending, ErrorCode::TemporarilyUnavailable => 'projection_pending',
+                    ErrorCode::ResourceUnavailable, ErrorCode::UnsupportedContent => 'unavailable',
+                    default => 'conflict',
+                },
+                'reason' => $reason?->value,
+                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged], true)
+                    ? 'reread' : null,
+            ];
+        }
+
         return [
             'proposal_id' => $plan->proposalId,
             'digest' => $plan->digest,
@@ -949,7 +954,7 @@ final readonly class OfficeWorkspaceService
                 'decided_at' => $proposal->decidedAt?->format('Y-m-d\TH:i:s\Z'),
                 'expires_at' => $plan->expiresAt,
                 'expired' => $expired,
-                'can_approve' => $canDecide,
+                'can_approve' => $canDecide && $reason === null,
                 'can_reject' => $canDecide,
             ],
             'execution' => [
@@ -963,6 +968,7 @@ final readonly class OfficeWorkspaceService
             ],
             'verification' => $verification,
             'run' => $runInfo,
+            ...$compatibility,
         ];
     }
 
@@ -990,7 +996,10 @@ final readonly class OfficeWorkspaceService
         }
 
         $storedProposal = $proposalId !== null ? $this->proposals->findByIdInScope($viewer, $proposalId) : null;
-        $proposalView = $storedProposal !== null ? $this->formatProposal($viewer, $entry, $storedProposal) : null;
+        $proposalHidden = $storedProposal !== null && ! $this->canViewProposal($viewer, $entry, $storedProposal);
+        $proposalView = $storedProposal !== null && ! $proposalHidden
+            ? $this->formatProposal($viewer, $entry, $storedProposal) : null;
+        $canShowEvidence = ! $proposalHidden && ($storedProposal?->hasPayload ?? true);
 
         $base = null;
         if ($proposalView !== null && is_array($proposalView['base'] ?? null)) {
@@ -1007,7 +1016,7 @@ final readonly class OfficeWorkspaceService
                 $latestReadView = [
                     'step_id' => $latestRead->stepId,
                     'marker' => $this->extractMarker($readResult['marker'] ?? null),
-                    'data' => is_array($readResult['data'] ?? null) ? $readResult['data'] : null,
+                    'data' => $canShowEvidence && is_array($readResult['data'] ?? null) ? $readResult['data'] : null,
                 ];
             }
         }
@@ -1045,6 +1054,9 @@ final readonly class OfficeWorkspaceService
         $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
             ? $proposalView['verification']
             : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify);
+        if (! $canShowEvidence) {
+            $verification['checks'] = null;
+        }
 
         $errorCode = null;
         if (is_string($execution['rejection_reason'] ?? null)) {
@@ -1074,6 +1086,10 @@ final readonly class OfficeWorkspaceService
             }
         }
 
+        $compatibility = $proposalView['compatibility'] ?? null;
+        if (is_array($compatibility) && ($compatibility['next_action'] ?? null) === 'reread' && $errorCode === null) {
+            $errorCode = $compatibility['reason'];
+        }
         $ownerStatus = is_string($execution['owner_status'] ?? null) ? $execution['owner_status'] : 'not_started';
         $verifyStatus = is_string($verification['status'] ?? null) ? $verification['status'] : 'unverified';
         $requiresReread = is_string($errorCode) && in_array($errorCode, self::REREAD_ERROR_CODES, true);

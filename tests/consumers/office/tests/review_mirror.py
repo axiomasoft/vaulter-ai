@@ -36,22 +36,24 @@ def wait_for(callback, predicate):
 
 
 def main():
-    seed = require(200, request('POST', '/_fixture/seed', {'approval': 'human'},
+    seed = require(200, request('POST', '/_fixture/seed', {'approval': 'human', 'protect_p42': True},
                                 **{'X-Fixture-Token': os.environ['OFFICE_REVIEW_FIXTURE_TOKEN']}))
     resource = seed['resource_id']
-    writer = {'Authorization': 'Bearer ' + seed['writer_token']}
     reviewer = {'Authorization': 'Bearer ' + seed['reviewer_token']}
     reader = {'Authorization': 'Bearer ' + seed['reader_token']}
 
-    def office(op, input_):
-        return require(200, request('POST', '/api/vaulter-ai/v1/operations',
-                                    {'version': 1, 'operation': op, 'input': {'resource_id': resource, **input_}}, **writer))['result']
+    run_id = require(202, request('POST', '/_fixture/runs', seed,
+                                  **{'X-Fixture-Token': os.environ['OFFICE_REVIEW_FIXTURE_TOKEN']}))['run_id']
+    run_url = '/office/runs/' + run_id
 
-    read = office('office.read', {'selector': {'kind': 'text_block', 'block_id': 'p42'}})
-    plan = office('office.prepare', {
-        'command': 'text.replace_exact@1', 'read_token': read['read_token'],
-        'arguments': {'block_id': 'p42', 'expected': '15', 'replacement': '30'},
-    })
+    def workspace_run(auth):
+        return require(200, request('GET', run_url, **auth))['data']
+
+    run = wait_for(lambda: workspace_run(reviewer),
+                   lambda data: any(row.get('proposal') for row in data['resources']))
+    [run_resource] = run['resources']
+    plan = run_resource['proposal']
+    assert plan['diff']['expected'] == '15' and plan['diff']['replacement'] == '30', plan
     card_url = '/office/proposals/' + plan['proposal_id']
     review_url = '/api/vaulter/v1/review/documents/' + resource + '/suggestions?proposal_id=' + plan['proposal_id']
 
@@ -61,6 +63,12 @@ def main():
     [prepared] = wait_for(lambda: review_items(reviewer), lambda rows: len(rows) == 1)
     assert prepared['state'] == 'open' and prepared['before'] == '15' and prepared['after'] == '30', prepared
     assert review_items(reader) == []
+    list_url = '/office/proposals?resource_id=' + resource
+    assert require(200, request('GET', list_url, **reader))['data'] == []
+    assert require(404, request('GET', card_url, **reader))['error']['code'] == 'resource_unavailable'
+    [hidden_resource] = workspace_run(reader)['resources']
+    assert hidden_resource['visible'] and hidden_resource['proposal'] is None, hidden_resource
+    assert (hidden_resource.get('latest_read') or {}).get('data') is None, hidden_resource
     card = require(200, request('GET', card_url, **reviewer))['data']
     assert card['compatibility']['state'] == 'compatible', card
     command = card['execution']['command_id'] or 'contract-edit-1'

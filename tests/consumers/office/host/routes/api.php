@@ -91,7 +91,8 @@ Route::post('/_fixture/seed', static function (Request $request): JsonResponse {
     $suffix = bin2hex(random_bytes(4));
     $writer = StandActor::query()->create(['name' => 'Writer', 'email' => "writer-{$suffix}@example.test"]);
     $reviewer = StandActor::query()->create(['name' => 'Reviewer', 'email' => "reviewer-{$suffix}@example.test"]);
-    $reader = StandActor::query()->create(['name' => 'Reader', 'email' => "reader-{$suffix}@example.test"]);
+    $readerPrefix = $request->boolean('protect_p42') ? 'protected-reader' : 'reader';
+    $reader = StandActor::query()->create(['name' => 'Reader', 'email' => "{$readerPrefix}-{$suffix}@example.test"]);
     $foreign = StandActor::query()->create(['name' => 'Foreign', 'email' => "foreign-{$suffix}@example.test"]);
 
     $owner = StandOwner::query()->create(['name' => 'Stand Workspace '.$suffix]);

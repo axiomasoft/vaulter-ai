@@ -14,6 +14,7 @@ use stdClass;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -111,10 +112,29 @@ final readonly class ReviewReconciler
 
                 return;
             }
-            if ($proposal->decision === 'approved' && ($settlement = $this->notifications->settlement($proposal)) !== null) {
-                $this->notifications->recordSettlement($proposal, $settlement, $proposal->decisionCommandId);
+            if ($proposal->decision === 'approved') {
+                $dispatch = $this->db->query('ai_dispatches')->where('proposal_id', $row->proposal_id)->first(['state', 'lease_until']);
+                if (($settlement = $this->notifications->settlement($proposal)) !== null) {
+                    $this->notifications->recordSettlement($proposal, $settlement, $proposal->decisionCommandId);
 
-                return;
+                    return;
+                }
+                $exhausted = ($dispatch->state ?? null) === 'exhausted';
+                $expired = new DateTimeImmutable($proposal->plan->expiresAt) <= $now;
+                $leased = ($dispatch->state ?? null) === 'leased'
+                    && $this->db->parseUtcTimestamp($dispatch->lease_until) > $now;
+                if (($exhausted || $expired) && ! $leased) {
+                    $initiator = ($proposal->plan->preconditions['write_mode'] ?? null) === 'journal'
+                        ? $this->initiator($proposal) : null;
+                    $pending = $this->notifications->pendingOwnerCommand($proposal, $initiator);
+                    if ($pending === false || ($pending === null && $exhausted)) {
+                        $this->notifications->supersede(
+                            $proposal, $now, $expired ? ErrorCode::ProposalExpired->value : 'dispatch_exhausted',
+                        );
+
+                        return;
+                    }
+                }
             }
             $this->current($row)->update(['reconcile_at' => $this->db->utcTimestamp($now->modify('+1 minute'))]);
         }, $row->tenant_id);
@@ -168,7 +188,7 @@ final readonly class ReviewReconciler
                 return;
             }
 
-            $phase = MirrorPhase::from($lease->phase);
+            $phase = $this->mirrorPhase($lease);
             $context = $this->context($proposal, $phase->terminal());
             $event = $this->event($proposal, $lease, $context);
             $result = $event === null ? MirrorResult::WorkspaceOnly : $port->project($event, $context);
@@ -291,7 +311,7 @@ final readonly class ReviewReconciler
             && hash_equals($row->fingerprint, bin2hex(RequestFingerprint::of($plan->command, $plan->proposalId, $plan->digest)));
     }
 
-    private function context(StoredProposal $proposal, bool $terminal): ?DriveContext
+    private function initiator(StoredProposal $proposal): ?CallContext
     {
         if (! $this->container->bound(ApprovedCommandContextResolver::class) || $proposal->tenantId === null) {
             return null;
@@ -299,6 +319,16 @@ final readonly class ReviewReconciler
         $initiator = $this->container->make(ApprovedCommandContextResolver::class)->resolve($proposal->tenantId, $proposal->plan->proposalId);
         if ($initiator === null || $initiator->tenantId !== $proposal->tenantId
             || $initiator->projectScope !== $proposal->projectScope || $initiator->effectiveSubject !== $proposal->effectiveSubject) {
+            return null;
+        }
+
+        return $initiator;
+    }
+
+    private function context(StoredProposal $proposal, bool $terminal): ?DriveContext
+    {
+        $initiator = $this->initiator($proposal);
+        if ($initiator === null) {
             return null;
         }
         $resource = $this->directory->findAccessible($initiator, $proposal->plan->resourceId, 'edit');
@@ -325,11 +355,21 @@ final readonly class ReviewReconciler
     }
 
     /** @param ProjectionRow $row */
+    private function mirrorPhase(stdClass $row): MirrorPhase
+    {
+        if ($row->phase === 'superseded') {
+            return $row->reason === ErrorCode::ProposalExpired->value ? MirrorPhase::Expired : MirrorPhase::Unavailable;
+        }
+
+        return MirrorPhase::from($row->phase);
+    }
+
+    /** @param ProjectionRow $row */
     private function event(StoredProposal $proposal, stdClass $row, ?DriveContext $context): ?OfficeMirrorState
     {
         $plan = $proposal->plan;
         $facts = $plan->preconditions;
-        $phase = MirrorPhase::from($row->phase);
+        $phase = $this->mirrorPhase($row);
         $occurredAt = $this->db->parseUtcTimestamp($row->occurred_at);
         $decidedAt = $this->db->parseUtcTimestamp($row->decided_at);
         if (! is_string($facts['document_id'] ?? null) || ! is_int($facts['schema'] ?? null) || $occurredAt === null
@@ -372,7 +412,7 @@ final readonly class ReviewReconciler
             foreach ($page->items as $key) {
                 $row = $this->initialize($tenant, $key->proposalId);
                 $proposal = $row === null ? null : $this->readProposal($tenant, $key->proposalId, $row);
-                $context = $proposal === null ? null : $this->context($proposal, MirrorPhase::from($row->phase)->terminal());
+                $context = $proposal === null ? null : $this->context($proposal, $this->mirrorPhase($row)->terminal());
                 $event = $proposal === null || $context === null ? null : $this->event($proposal, $row, $context);
                 $result = $event === null ? LegacyAttachResult::ScopeMismatch : $port->attachLegacySuggestion($key, $event);
                 if ($result !== LegacyAttachResult::Attached) {

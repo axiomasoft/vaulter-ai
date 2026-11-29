@@ -18,6 +18,7 @@ use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
@@ -115,6 +116,39 @@ final readonly class OfficeReviewNotifications implements TransactionalProposalS
     public function expire(StoredProposal $proposal, DateTimeImmutable $now): void
     {
         $this->advance($proposal, 'expired', $now, reason: ErrorCode::ProposalExpired->value);
+    }
+
+    public function supersede(StoredProposal $proposal, DateTimeImmutable $now, string $reason): void
+    {
+        $this->advance($proposal, 'superseded', $now, reason: $reason);
+    }
+
+    /** Null means the journal state could not be verified. */
+    public function pendingOwnerCommand(StoredProposal $proposal, ?CallContext $initiator): ?bool
+    {
+        $bound = $this->routes->boundForProposal($proposal);
+        if ($bound === null) {
+            return false;
+        }
+        if ($bound->route->receiptId !== null) {
+            return true;
+        }
+        if (($proposal->plan->preconditions['write_mode'] ?? null) !== 'journal') {
+            return false;
+        }
+        $owner = $this->registry->owner($bound->route->ownerKey);
+        if ($initiator === null || $owner === null) {
+            return null;
+        }
+
+        try {
+            $owner->status(new CommandScope($initiator, $bound->route->resourceId, $bound->route->commandId, $bound->route->fingerprint));
+
+            // A command appeared after the settlement lookup. Let the next sweep reconcile it.
+            return true;
+        } catch (OfficeException $failure) {
+            return $failure->errorCode === ErrorCode::OperationUnknown ? false : null;
+        }
     }
 
     public function eligible(PreparedPlan $plan): bool

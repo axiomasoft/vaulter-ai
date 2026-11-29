@@ -20,7 +20,7 @@ final readonly class StandProposalVisibility implements ProposalVisibilityPolicy
     {
         $actor = $viewer->actor->authorizable();
         if (! $actor instanceof StandActor || (string) $viewer->operation->tenant->id !== '61'
-            || ($blockId === 'p42' && str_starts_with((string) $actor->email, 'reader-'))) {
+            || ($blockId === 'p42' && str_starts_with((string) $actor->email, 'protected-reader-'))) {
             return false;
         }
         $member = DB::table('stand_tokens')->where('user_id', $actor->getKey())->where('tenant_id', '61')

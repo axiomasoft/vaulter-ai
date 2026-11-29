@@ -13,6 +13,7 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
@@ -21,8 +22,12 @@ use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
 use Vaulter\Ai\Documents\Suggestions\ReviewReconciler;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
+use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
 use Vaulter\Documents\Facades\Documents;
+use Vaulter\Drive\Access\Roles\RoleRegistry;
+use Vaulter\Drive\Access\ValueObjects\Subject;
+use Vaulter\Drive\Data\Access\GrantInput;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Review\Contracts\LegacyAttachResult;
 use Vaulter\EditorPro\Review\Contracts\LegacyMirrorKey;
@@ -263,6 +268,112 @@ it('preserves Workspace with an absent or incompatible Review port and backfills
         ->and($this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'))->count())->toBe(2);
 });
 
+function createWorkspaceReviewRun(OfficeWorkspaceService $workspace, TextCommandFixture $fixture): array
+{
+    return $workspace->createDraftRun($fixture->context, 'draft', 'review-workspace', 'Update payment days', [[
+        'resource_id' => $fixture->node->id,
+        'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+        'command' => 'text.replace_exact@1',
+        'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+    ]]);
+}
+
+it('checks the current viewer before exposing a protected proposal in Workspace list, detail or run', function (): void {
+    $fixture = $this->fixture;
+    $reader = TestActor::query()->create(['name' => 'Reader', 'email' => 'reader-mirror@example.test']);
+    $fixture->drive->access()->grant($fixture->drive->root()->id, new GrantInput(Subject::ofModel($reader), RoleRegistry::READER));
+    $viewer = new CallContext('61', 'default', 'user/'.$reader->getKey(), driveId: $fixture->context->driveId, actor: $reader);
+    $workspace = app(OfficeWorkspaceService::class);
+    $run = createWorkspaceReviewRun($workspace, $fixture);
+    $card = $run['resources'][0]['proposal'];
+    $id = $card['proposal_id'];
+    expect($card['diff']['expected'])->toBe('15')->and($card['diff']['replacement'])->toBe('30')
+        ->and($workspace->showProposal($viewer, $id)['diff'])->toBe($card['diff']);
+
+    app()->instance(ProposalVisibilityPolicy::class, new class((string) $reader->getKey()) implements ProposalVisibilityPolicy
+    {
+        public function __construct(private readonly string $deniedActor) {}
+
+        public function canRead(DriveContext $viewer, string $documentId, string $proposalId, string $blockId): bool
+        {
+            return (string) $viewer->actor->ref()->id !== $this->deniedActor || $blockId !== 'p42';
+        }
+    });
+
+    expect($workspace->listProposals($viewer, $fixture->node->id))->toBe([])
+        ->and(fn () => $workspace->showProposal($viewer, $id))->toThrow(OfficeException::class)
+        ->and($workspace->showProposal($fixture->context, $id)['diff'])->toBe($card['diff']);
+    $resource = $workspace->showRun($viewer, $run['run_id'])['resources'][0];
+    expect($resource['visible'])->toBeTrue()
+        ->and($resource['proposal'])->toBeNull()
+        ->and($resource['latest_read']['data'])->toBeNull();
+});
+
+it('shows reread guidance and disables approval in all Workspace cards for a stale target', function (): void {
+    $fixture = $this->fixture;
+    $workspace = app(OfficeWorkspaceService::class);
+    $run = createWorkspaceReviewRun($workspace, $fixture);
+    $initial = $run['resources'][0]['proposal'];
+    expect($initial['approval']['can_approve'])->toBeTrue();
+
+    $fixture->edit('p42', static function (array $children): array {
+        $children[1]['text'] = '20';
+
+        return $children;
+    });
+
+    $resource = $workspace->showRun($fixture->context, $run['run_id'])['resources'][0];
+    $cards = [
+        $workspace->showProposal($fixture->context, $initial['proposal_id']),
+        $workspace->listProposals($fixture->context, $fixture->node->id)[0],
+        $resource['proposal'],
+    ];
+    foreach ($cards as $card) {
+        expect($card['compatibility'])->toBe(['state' => 'conflict', 'reason' => 'precondition_failed', 'next_action' => 'reread'])
+            ->and($card['approval']['can_approve'])->toBeFalse();
+    }
+    expect($resource['requires_reread'])->toBeTrue();
+});
+
+it('supersedes an approved mirror when dispatch is exhausted or commit expires before settlement', function (bool $dispatch, bool $expire): void {
+    $fixture = $this->fixture;
+    $prepared = $fixture->prepare();
+    $workspace = app(OfficeWorkspaceService::class);
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->run('61', 10))->toBe(1)
+        ->and($workspace->decideProposal($fixture->context, $prepared->proposal_id, $prepared->digest, true, 'expired-edit')['won'])->toBeTrue()
+        ->and($reconciler->run('61', 10))->toBe(1);
+    if ($expire) {
+        $this->fixedClock->advanceSeconds(3601);
+    } else {
+        config()->set('vaulter-ai.profiles.documents.approval', 'automatic');
+        $this->fixedClock->advanceSeconds(61);
+    }
+
+    if ($dispatch) {
+        $this->app->call([new DispatchApprovedCommand('61', $prepared->proposal_id), 'handle']);
+        expect($this->db->query('ai_dispatches')->value('state'))->toBe('exhausted');
+    } else {
+        $result = $fixture->call(OfficeOperation::Commit, $fixture->commitInput($prepared, 'expired-edit'));
+        expect($result->errorCode)->toBe(ErrorCode::ProposalExpired);
+    }
+
+    expect($reconciler->run('61', 10))->toBe(1)
+        ->and($reconciler->run('61', 10))->toBe(0)
+        ->and($fixture->snapshot()->stateVersion)->toBe($this->originalVersion);
+    $desired = $this->db->query(OfficeReviewNotifications::TABLE)->first();
+    $suggestion = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'))->first();
+    expect($desired->phase)->toBe('superseded')
+        ->and($desired->reason)->toBe($expire ? 'proposal_expired' : 'dispatch_exhausted')
+        ->and($desired->reconcile_at)->toBeNull()
+        ->and($suggestion->state)->toBe('superseded')
+        ->and($suggestion->receipt_id)->toBeNull();
+})->with([
+    'expired dispatch' => [true, true],
+    'expired direct commit' => [false, true],
+    'exhausted before expiry' => [true, false],
+]);
+
 it('keeps the competing browser edit and closes a stale approved target without a receipt', function (): void {
     $prepared = $this->fixture->prepare();
     $workspace = app(OfficeWorkspaceService::class);
@@ -305,6 +416,10 @@ it('reconciles a settled live-journal command after public access is revoked', f
     expect($workspace->decideProposal($fixture->context, $proposal->proposal_id, $proposal->digest, true, 'live-edit', true)['won'])->toBeTrue();
     $response = $fixture->call(OfficeOperation::Commit, $fixture->commitInput($proposal, 'live-edit'));
     expect($response->result->state)->toBe('running');
+    $this->fixedClock->advanceSeconds(3601);
+    expect($reconciler->run('61', 10))->toBe(1)
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('phase'))->toBe('approved');
+    $this->fixedClock->advanceSeconds(61);
 
     $claimed = $this->hubAcquireAndClaimNext((string) Str::uuid());
     $settled = $this->hubSettleReplacementCommit($claimed)->assertOk();

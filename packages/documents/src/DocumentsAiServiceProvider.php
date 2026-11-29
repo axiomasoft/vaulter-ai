@@ -13,6 +13,7 @@ use Override;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
+use Vaulter\Ai\Core\Contracts\ProposalTargetVisibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
@@ -39,6 +40,7 @@ use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
 use Vaulter\Ai\Documents\Suggestions\ProposalSuggestionBridge;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Ai\Documents\Writing\TextProposalCompatibility;
+use Vaulter\Ai\Documents\Writing\TextProposalVisibility;
 use Vaulter\Documents\Events\Documents\DocumentContentUpdated;
 use Vaulter\Documents\Events\Documents\DocumentCreated;
 use Vaulter\Documents\Events\Revisions\DocumentRestored;
@@ -70,6 +72,7 @@ final class DocumentsAiServiceProvider extends ServiceProvider
             return $app->make(OfficeReviewNotifications::class);
         });
         $this->app->scopedIf(ProposalTargetCompatibility::class, TextProposalCompatibility::class);
+        $this->app->scopedIf(ProposalTargetVisibility::class, TextProposalVisibility::class);
         $this->app->scoped(DocumentScopeResolver::class, DefaultDocumentScopeResolver::class);
 
         $this->app->scoped(AiDocumentsSchema::class);
