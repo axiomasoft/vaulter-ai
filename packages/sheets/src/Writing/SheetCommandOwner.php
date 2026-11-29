@@ -27,6 +27,7 @@ use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
 use Vaulter\Sheets\Data\WorkbookCommand;
 use Vaulter\Sheets\Data\WorkbookProblem;
+use Vaulter\Sheets\Runtime\CanonicalJson;
 
 /**
  * Spreadsheet command owner delegating formula writes, status recovery, and receipt evidence
@@ -822,9 +823,13 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                 continue;
             }
 
-            // The positive bound is exclusive because (float) PHP_INT_MAX rounds up on 64-bit PHP.
-            if (is_float($value) && $value >= (float) PHP_INT_MIN && $value < -(float) PHP_INT_MIN && floor($value) === $value) {
-                $value = (int) $value;
+            $value = WorkbookProblemMapper::normalizeNumericValue($value) ?? $value;
+            if (is_float($value) && abs($value) <= (float) PHP_INT_MAX && floor($value) === $value) {
+                // Match the decimal Sheets writes to JSON before adding in PHP integer precision.
+                $integer = filter_var(CanonicalJson::encode($value), FILTER_VALIDATE_INT);
+                if ($integer !== false) {
+                    $value = $integer;
+                }
             }
 
             // Preserve exact integer totals while the running sum fits in an int.
@@ -837,7 +842,11 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             $sum = $next;
         }
 
-        return WorkbookProblemMapper::normalizeNumericValue(is_int($nativeSum) ? $nativeSum : $sum + $correction)
+        if (is_int($nativeSum)) {
+            return $nativeSum;
+        }
+
+        return WorkbookProblemMapper::normalizeNumericValue($sum + $correction)
             ?? throw OfficeException::unsupportedContent('Formula verification sum must be finite.');
     }
 

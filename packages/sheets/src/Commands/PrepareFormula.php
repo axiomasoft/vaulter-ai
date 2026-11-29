@@ -239,7 +239,14 @@ final readonly class PrepareFormula
                     [$rightColId, $rightContent],
                     [$destColId, $destination],
                 ] as [$columnId, $content]) {
-                    if (! is_array($readContents) || ! array_key_exists($columnId, $readContents) || $readContents[$columnId] !== $content) {
+                    if (! is_array($readContents) || ! array_key_exists($columnId, $readContents)) {
+                        throw OfficeException::preconditionFailed('Selected cell content changed since read.');
+                    }
+                    $readContent = $readContents[$columnId];
+                    if (is_array($readContent) && isset($readContent['number'])) {
+                        $readContent['number'] = WorkbookProblemMapper::normalizeNumericValue($readContent['number']);
+                    }
+                    if ($readContent !== $content) {
                         throw OfficeException::preconditionFailed('Selected cell content changed since read.');
                     }
                 }

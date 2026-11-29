@@ -445,12 +445,12 @@ test('addition distinguishes a spill operand from a literal or formula with the 
     'formula' => [['f' => '=1+2'], null, '=1+2'],
 ])->with(['runtime read' => [false], 'ready projection' => [true]]);
 
-test('both verification modes preserve finite sums with large operands', function (array $rents, array $rowIds, int|float $expectedSum): void {
+test('both verification modes preserve finite sums with large operands', function (array $rents, array $rowIds, int|float $expectedSum, array $utilities = []): void {
     $budget = additionBudget();
     foreach ($rents as $index => $rent) {
         $row = $index + 1;
         $budget['native']['sheets']['budget']['cellData'][$row][2] = ['t' => 2, 'v' => $rent];
-        $budget['native']['sheets']['budget']['cellData'][$row][3] = ['t' => 2, 'v' => 0];
+        $budget['native']['sheets']['budget']['cellData'][$row][3] = ['t' => 2, 'v' => $utilities[$index] ?? 0];
     }
     $fixture = new SheetCommandFixture($this->app, workbook: $budget);
     $fixture->authorizeHttp();
@@ -463,11 +463,22 @@ test('both verification modes preserve finite sums with large operands', functio
     ]);
     expect($commit->ok)->toBeTrue();
 
-    foreach (['at_commit', 'current'] as $mode) {
+    $state = $fixture->snapshot();
+    $projection = $this->app->make(ReadCellProjection::class);
+    $schema = $this->app->make(SchemaHelpers::class);
+    $schema->dbConnection()->table($schema->table('sheets_projection_heads'))->where('document_id', $state->documentId)->delete();
+    expect($projection->ready($state->documentId))->toBeNull();
+
+    foreach (['receipt' => 'at_commit', 'runtime' => 'current', 'projection' => 'current'] as $source => $mode) {
+        if ($source === 'projection') {
+            expect($this->app->make(PublishCellProjection::class)->publish($fixture->node->id, $state->epoch, $state->stateVersion))->toBeTrue()
+                ->and($projection->ready($state->documentId))->not->toBeNull();
+        }
         $this->postJson('/api/vaulter-ai/v1/operations', [
             'version' => 1, 'operation' => OfficeOperation::Verify->value,
             'input' => ['resource_id' => $fixture->node->id, 'receipt_id' => $commit->result->receipt_id, 'mode' => $mode],
         ], ['Authorization' => 'Bearer scenario-test-token'])->assertOk()
+            ->assertJsonPath('result.marker', ['generation' => $state->epoch, 'position' => $state->stateVersion])
             ->assertJsonPath('result.outcome', 'passed')
             ->assertJsonPath('result.checks.4.name', 'sum')
             ->assertJsonPath('result.checks.4.passed', true)
@@ -477,6 +488,40 @@ test('both verification modes preserve finite sums with large operands', functio
     'exact sum within the PHP integer limit' => [[5e18, 1], ['jan', 'feb'], 5000000000000000001],
     'sum above the PHP integer limit' => [[5e18, 5e18], ['jan', 'feb'], 1e19],
     'small term between cancelling large terms' => [[5e18, 1, -5e18], ['jan', 'feb', 'mar'], 1],
+    'canonical decimal differs from the binary integer' => [[2e17, 1], ['jan', 'feb'], 50000000000000031, [-1.4999999999999997e17, 0]],
+]);
+
+test('addition accepts a fresh token for cells above the safe integer limit', function (array $operand, int $expectedSum, ?int $destination = null): void {
+    $budget = additionBudget();
+    $budget['native']['sheets']['budget']['cellData'][1][2] = $operand;
+    $budget['native']['sheets']['budget']['cellData'][1][3] = ['t' => 2, 'v' => 0];
+    if ($destination !== null) {
+        $budget['native']['sheets']['budget']['cellData'][1][4] = ['t' => 2, 'v' => $destination];
+    }
+    $fixture = new SheetCommandFixture($this->app, workbook: $budget);
+    $fixture->authorizeHttp();
+    $call = function (OfficeOperation $operation, array $input) use ($fixture): array {
+        return $this->postJson('/api/vaulter-ai/v1/operations', [
+            'version' => 1, 'operation' => $operation->value,
+            'input' => ['resource_id' => $fixture->node->id] + $input,
+        ], ['Authorization' => 'Bearer scenario-test-token'])->assertOk()->json('result');
+    };
+
+    $read = $call(OfficeOperation::Read, ['selector' => additionSelector(['jan'])]);
+    $prepared = $call(OfficeOperation::Prepare, prepareAdditionInput($read['read_token']));
+    $committed = $call(OfficeOperation::Commit, [
+        'command_id' => 'add-unsafe-integer-operand', 'proposal_id' => $prepared['proposal_id'], 'digest' => $prepared['digest'],
+    ]);
+    expect($committed['state'])->toBe('committed');
+    foreach (['at_commit', 'current'] as $mode) {
+        $verified = $call(OfficeOperation::Verify, ['receipt_id' => $committed['receipt_id'], 'mode' => $mode]);
+        expect($verified['outcome'])->toBe('passed')
+            ->and($verified['checks'][4]['actual'])->toBe($expectedSum);
+    }
+})->with([
+    'literal 2^53' => [['t' => 2, 'v' => 9007199254740992], 9007199254740992],
+    'formula computing a large integer' => [['f' => '=50000000000000000+32'], 50000000000000030],
+    'replacing a large destination literal' => [['t' => 2, 'v' => 400], 400, -9007199254740992],
 ]);
 
 test('addition rejects a non-finite verification sum at prepare even when each result is finite', function (): void {
