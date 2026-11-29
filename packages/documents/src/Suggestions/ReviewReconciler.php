@@ -113,8 +113,10 @@ final readonly class ReviewReconciler
                 return;
             }
             if ($proposal->decision === 'approved') {
-                $dispatch = $this->db->query('ai_dispatches')->where('proposal_id', $row->proposal_id)->first(['state', 'lease_until']);
-                $settlement = $this->notifications->ownerCommand($proposal);
+                $dispatchQuery = $this->db->query('ai_dispatches')->where('proposal_id', $row->proposal_id);
+                $dispatch = (clone $dispatchQuery)->lockForUpdate()->first(['state', 'lease_until']);
+                $lookup = $this->notifications->lookupOwnerCommand($proposal);
+                $settlement = $lookup['settlement'] ?? null;
                 if ($settlement?->settledAt !== null) {
                     $this->notifications->recordSettlement($proposal, $settlement, $proposal->decisionCommandId);
 
@@ -124,7 +126,13 @@ final readonly class ReviewReconciler
                 $expired = new DateTimeImmutable($proposal->plan->expiresAt) <= $now;
                 $leased = ($dispatch->state ?? null) === 'leased'
                     && $this->db->parseUtcTimestamp($dispatch->lease_until) > $now;
-                if ($settlement === null && ($exhausted || $expired) && ! $leased) {
+                if ($lookup !== null && $lookup['receiptId'] === null && $settlement === null && ($exhausted || $expired) && ! $leased) {
+                    $dispatchQuery->whereIn('state', ['ready', 'leased'])->update([
+                        'state' => 'exhausted',
+                        'available_at' => $this->db->utcTimestamp($now),
+                        'lease_token' => null,
+                        'lease_until' => null,
+                    ]);
                     $this->notifications->supersede(
                         $proposal, $now, $expired ? ErrorCode::ProposalExpired->value : 'dispatch_exhausted',
                     );

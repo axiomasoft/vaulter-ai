@@ -89,10 +89,25 @@ final readonly class OfficeReviewNotifications implements ProposalCommitGuard, T
 
     public function ownerCommand(StoredProposal $proposal): ?OwnerCommandState
     {
-        $bound = $this->routes->boundForProposal($proposal);
-        $owner = $bound === null ? null : $this->registry->owner($bound->route->ownerKey);
+        return $this->lookupOwnerCommand($proposal)['settlement'] ?? null;
+    }
 
-        return $owner instanceof OfficeSettlementReader ? $owner->lookup($bound) : null;
+    /**
+     * A null lookup means no authoritative reader was available for the bound route.
+     *
+     * @return array{settlement: ?OwnerCommandState, receiptId: ?string}|null
+     */
+    public function lookupOwnerCommand(StoredProposal $proposal): ?array
+    {
+        $bound = $this->routes->boundForProposal($proposal);
+        if ($bound === null) {
+            return null;
+        }
+        $owner = $this->registry->owner($bound->route->ownerKey);
+
+        return $owner instanceof OfficeSettlementReader
+            ? ['settlement' => $owner->lookup($bound), 'receiptId' => $bound->route->receiptId]
+            : null;
     }
 
     public function recordSettlement(StoredProposal $proposal, OwnerCommandState $settlement, ?string $commandId): void

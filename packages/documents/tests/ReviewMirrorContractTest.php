@@ -19,7 +19,9 @@ use Vaulter\Ai\Core\Persistence\ApprovedDispatches;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
+use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
 use Vaulter\Ai\Documents\Suggestions\ReviewReconciler;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
@@ -455,7 +457,7 @@ it('keeps the competing browser edit and closes a stale approved target without 
         ->and($this->db->query(OfficeReviewNotifications::TABLE)->where('proposal_id', $prepared->proposal_id)->value('phase'))->toBe('conflict');
 });
 
-it('supersedes an expired unregistered live command after public access is revoked', function (): void {
+it('closes dispatch and prunes the expired proposal when access is revoked before the first dispatch', function (): void {
     $fixture = $this->fixture;
     Documents::in($fixture->drive->actingAs($fixture->actor))->collaborationSession($fixture->node);
     $proposal = $fixture->prepare();
@@ -465,14 +467,56 @@ it('supersedes an expired unregistered live command after public access is revok
     expect($workspace->decideProposal($fixture->context, $proposal->proposal_id, $proposal->digest, true, 'missing-live-edit', true)['won'])
         ->toBeTrue()
         ->and($reconciler->run('61', 1))->toBe(1);
+    $dispatch = $this->db->query('ai_dispatches')->where('proposal_id', $proposal->proposal_id);
+    $payload = $this->db->query('ai_proposal_payloads')->where('proposal_id', $proposal->proposal_id);
+    expect($workspace->showProposal($fixture->context, $proposal->proposal_id)['execution']['owner_status'])->toBe('pending_dispatch');
     $fixture->revoke();
+    $this->app->call([new DispatchApprovedCommand('61', $proposal->proposal_id), 'handle']);
+    expect((clone $dispatch)->value('state'))->toBe('ready');
     $this->fixedClock->advanceSeconds(3601);
     expect($fixture->call(OfficeOperation::Status, ['command_id' => 'missing-live-edit'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
         ->and($reconciler->run('61', 10))->toBe(1)
         ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('phase'))->toBe('superseded')
         ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('reason'))->toBe(ErrorCode::ProposalExpired->value)
-        ->and($this->db->query('ai_owner_routes')->value('receipt_id'))->toBeNull();
+        ->and($this->db->query('ai_owner_routes')->value('receipt_id'))->toBeNull()
+        ->and((clone $dispatch)->value('state'))->toBe('exhausted');
+
+    $fixture->drive->access()->grant($fixture->drive->root()->id, new GrantInput(Subject::ofModel($fixture->actor), RoleRegistry::WRITER));
+    expect($workspace->showProposal($fixture->context, $proposal->proposal_id)['execution']['owner_status'])->toBe('rejected')
+        ->and((clone $payload)->exists())->toBeTrue();
+    $this->artisan('office:prune-data')->assertSuccessful();
+    expect($payload->exists())->toBeFalse();
 });
+
+it('retries expired approved proposals until the owner settlement reader is available', function (bool $committed): void {
+    $fixture = $this->fixture;
+    $proposal = $fixture->prepare();
+    $workspace = app(OfficeWorkspaceService::class);
+    $registry = new OfficeRegistry;
+    $notifications = app()->makeWith(OfficeReviewNotifications::class, ['registry' => $registry]);
+    $reconciler = app()->makeWith(ReviewReconciler::class, ['notifications' => $notifications]);
+    expect($reconciler->run('61', 10))->toBe(1)
+        ->and($workspace->decideProposal($fixture->context, $proposal->proposal_id, $proposal->digest, true, 'retry-settlement')['won'])->toBeTrue()
+        ->and($reconciler->run('61', 10))->toBe(1);
+    $receipt = $committed ? commitMirrorOwner($fixture, $proposal) : null;
+
+    $this->fixedClock->advanceSeconds(3601);
+    $projection = $this->db->query(OfficeReviewNotifications::TABLE)->where('proposal_id', $proposal->proposal_id);
+    $dispatch = $this->db->query('ai_dispatches')->where('proposal_id', $proposal->proposal_id);
+    expect($reconciler->run('61', 10))->toBe(0)
+        ->and((clone $projection)->value('phase'))->toBe('approved')
+        ->and($this->db->parseUtcTimestamp((clone $projection)->value('reconcile_at')))->toBeGreaterThan($this->fixedClock->now())
+        ->and((clone $dispatch)->value('state'))->toBe('ready');
+    $this->artisan('office:prune-data')->assertSuccessful();
+    expect($this->db->query('ai_proposal_payloads')->where('proposal_id', $proposal->proposal_id)->exists())->toBeTrue();
+
+    $registry->registerOwner(ReplaceExact::COMMAND, 'snapshot', app(SingleTextOwner::class));
+    expect($reconciler->run('61', 10))->toBe(0);
+    $this->fixedClock->advanceSeconds(61);
+    expect($reconciler->run('61', 10))->toBe(1)
+        ->and((clone $projection)->value('phase'))->toBe($committed ? 'committed' : 'superseded')
+        ->and((clone $projection)->value('receipt_id'))->toBe($receipt);
+})->with(['no owner command' => false, 'settled owner command' => true]);
 
 it('reconciles a settled live-journal command after public access is revoked', function (): void {
     $fixture = $this->fixture;
