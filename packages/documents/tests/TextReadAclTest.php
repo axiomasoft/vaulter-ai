@@ -227,10 +227,13 @@ test('search, outline p42/p71, block segments, and ACL isolation behave identica
     expect($inlineSegs)->toHaveCount(4);
     expect($inlineSegs[0]->text)->toBe('Ссылка один');
     expect($inlineSegs[0]->marks)->toBe(['link']);
+    expect($inlineSegs[0]->href)->toBe('https://a.example');
     expect($inlineSegs[1]->text)->toBe('два');
     expect($inlineSegs[1]->marks)->toBe(['link']);
+    expect($inlineSegs[1]->href)->toBe('https://b.example');
     expect($inlineSegs[2]->text)->toBe("\u{FFFC}");
     expect($inlineSegs[2]->marks)->toBe([]);
+    expect($inlineSegs[2])->not->toHaveProperty('href');
     expect($inlineSegs[3]->text)->toBe('конец');
 
     // 6. Verify reader never mutated stateVersion or contentHash (ETag stability).
