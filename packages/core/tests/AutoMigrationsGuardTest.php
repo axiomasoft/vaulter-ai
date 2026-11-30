@@ -32,7 +32,7 @@ use Vaulter\Drive\VaulterDriveServiceProvider;
 use Vaulter\Media\VaulterMediaServiceProvider;
 use Vaulter\VaulterServiceProvider;
 
-function bootIsolatedAiApp(?bool $autoLoadMigrations = null, ?bool $autoLoadRoutes = null): Application
+function bootIsolatedAiApp(bool|string|null $autoLoadMigrations = null, ?bool $autoLoadRoutes = null): Application
 {
     $basePath = sys_get_temp_dir().'/vaulter-ai-s21-'.bin2hex(random_bytes(4));
     @mkdir($basePath, 0775, true);
@@ -99,14 +99,14 @@ function bootIsolatedAiApp(?bool $autoLoadMigrations = null, ?bool $autoLoadRout
     return $app;
 }
 
-test('S21 guards suppress migration paths and routes when disabled while keeping defaults backwards-compatible', function (): void {
+test('S21 guards suppress migration paths and routes when disabled while keeping defaults backwards-compatible', function (bool|string $autoLoadMigrations): void {
     $previousApp = Facade::getFacadeApplication();
     $previousContainer = Container::getInstance();
     $coreMigDir = realpath(dirname(__DIR__, 1).'/database/migrations');
     $docsMigDir = realpath(dirname(__DIR__, 2).'/documents/database/migrations');
 
     try {
-        $disabledApp = bootIsolatedAiApp(autoLoadMigrations: false, autoLoadRoutes: false);
+        $disabledApp = bootIsolatedAiApp(autoLoadMigrations: $autoLoadMigrations, autoLoadRoutes: false);
         $disabledPaths = array_values(array_filter(array_map('realpath', $disabledApp->make('migrator')->paths())));
         /** @var Router $disabledRouter */
         $disabledRouter = $disabledApp->make('router');
@@ -132,4 +132,7 @@ test('S21 guards suppress migration paths and routes when disabled while keeping
         Facade::setFacadeApplication($previousApp);
         Container::setInstance($previousContainer);
     }
-});
+})->with([
+    'boolean false' => [false],
+    'string false' => ['false'],
+]);
