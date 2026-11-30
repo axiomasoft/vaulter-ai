@@ -11,7 +11,7 @@
         }
     ],
     "require": {
-        "php": ">=8.4 <8.6",
+        "php": ">=8.4 <8.7",
         "axiomasoft/packman-plugins": "^0.1",
         "axiomasoft/vaulter-ai-core": "self.version",
         "axiomasoft/vaulter-core": "self.version",

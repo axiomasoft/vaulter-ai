@@ -6,6 +6,7 @@ return [
     'database' => [
         'connection' => env('VAULTER_AI_DB_CONNECTION'),
         'table_prefix' => env('VAULTER_AI_TABLE_PREFIX', 'v_'),
+        'auto_load_routes' => (bool) env('VAULTER_AI_AUTO_LOAD_ROUTES', true),
     ],
     'route_prefix' => env('VAULTER_AI_ROUTE_PREFIX', 'api/vaulter-ai/v1'),
     'middleware' => ['api'],
@@ -67,5 +68,12 @@ return [
         'max_retries' => 2,
         'retry_backoff_ms' => 100,
         'request_timeout_seconds' => 30,
+        'wakeup_transport' => env('VAULTER_AI_WAKEUP_TRANSPORT'),
+        'wakeup' => [
+            'redis_connection' => env('VAULTER_AI_WAKEUP_REDIS_CONNECTION'),
+            'stream_prefix' => env('VAULTER_AI_WAKEUP_STREAM_PREFIX', 'vaulter:ai:wakeup:'),
+            'stream_maxlen' => (int) env('VAULTER_AI_WAKEUP_STREAM_MAXLEN', 1000),
+            'stream_ttl_seconds' => (int) env('VAULTER_AI_WAKEUP_STREAM_TTL_SECONDS', 3600),
+        ],
     ],
 ];

@@ -74,6 +74,10 @@ test('isolated Composer artifact installs verify core+documents, documents+colla
     mkdir($artifactsDir, 0775, true);
 
     try {
+        $agentoolsSrc = is_dir($parentDir.'/agentools/php')
+            ? $parentDir.'/agentools/php'
+            : (realpath($root.'/vendor/agentools/sdk') ?: $parentDir.'/agentools/php');
+
         // Pack first-party and local SDK ZIP dist archives without symlinks (offline Composer artifact repository).
         $localArchives = [
             [$root.'/packages/core', 'axiomasoft-vaulter-ai-core-1.0.0.zip', '1.0.0'],
@@ -82,16 +86,16 @@ test('isolated Composer artifact installs verify core+documents, documents+colla
             [$root.'/packages/sheets', 'axiomasoft-vaulter-ai-sheets-1.0.0.zip', '1.0.0'],
             [$root.'/packages/laravel-ai', 'axiomasoft-vaulter-ai-laravel-ai-1.0.0.zip', '1.0.0'],
             [$root.'/packages/agentools', 'axiomasoft-vaulter-ai-agentools-1.0.0.zip', '1.0.0'],
-            [$parentDir.'/agentools/php', 'agentools-sdk-1.0.0.zip', '1.0.0'],
+            [$agentoolsSrc, 'agentools-sdk-1.0.0.zip', '1.0.0'],
             [$parentDir.'/vaulter-sheets/packages/sheets', 'axiomasoft-vaulter-sheets-1.0.0.zip', '1.0.0'],
             [$parentDir.'/vaulter/packages/core', 'axiomasoft-vaulter-core-1.0.0.zip', '1.0.0'],
             [$parentDir.'/vaulter/packages/media', 'axiomasoft-vaulter-media-1.0.0.zip', '1.0.0'],
             [$parentDir.'/vaulter/packages/drive', 'axiomasoft-vaulter-drive-1.0.0.zip', '1.0.0'],
             [$parentDir.'/vaulter/packages/documents', 'axiomasoft-vaulter-documents-1.0.0.zip', '1.0.0'],
             [$parentDir.'/vaulter-collaboration/packages/collaboration', 'axiomasoft-vaulter-collaboration-1.0.0.zip', '1.0.0'],
-            [$parentDir.'/packman/packages/core', 'axiomasoft-packman-0.1.1.zip', '0.1.1'],
-            [$parentDir.'/packman/packages/plugins', 'axiomasoft-packman-plugins-0.1.1.zip', '0.1.1'],
-            [$parentDir.'/packman/packages/schema', 'axiomasoft-packman-schema-0.1.1.zip', '0.1.1'],
+            [$parentDir.'/packman/packages/core', 'axiomasoft-packman-0.1.2.zip', '0.1.2'],
+            [$parentDir.'/packman/packages/plugins', 'axiomasoft-packman-plugins-0.1.2.zip', '0.1.2'],
+            [$parentDir.'/packman/packages/schema', 'axiomasoft-packman-schema-0.1.2.zip', '0.1.2'],
         ];
 
         foreach ($localArchives as [$srcDir, $zipName, $ver]) {
