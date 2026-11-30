@@ -32,19 +32,12 @@ final readonly class OfficeCoreSchema
     public function createAll(): void
     {
         $conn = $this->db->connection();
-        $driver = $conn->getDriverName();
-
-        if ($driver === 'pgsql') {
-            foreach ($this->pgsqlStatements() as $statement) {
-                $conn->statement($statement);
-            }
-
-            return;
-        }
-
-        foreach ($this->sqliteStatements() as $statement) {
+        $statements = $conn->getDriverName() === 'pgsql' ? $this->pgsqlStatements() : $this->sqliteStatements();
+        foreach ($statements as $statement) {
             $conn->statement($statement);
         }
+
+        $this->addDispatchTenant();
     }
 
     public function dropAll(): void
@@ -55,6 +48,162 @@ final readonly class OfficeCoreSchema
             $table = $grammar->wrapTable($this->db->table($entity));
             $conn->statement("DROP TABLE IF EXISTS {$table}");
         }
+        if ($conn->getDriverName() === 'pgsql') {
+            $conn->statement("DROP FUNCTION IF EXISTS {$this->idx('ai_dispatches_tenant_guard_fn')}()");
+        }
+    }
+
+    public function addDispatchTenant(): void
+    {
+        $this->db->transaction(function (): void {
+            $connection = $this->db->connection();
+            if ($connection->getSchemaBuilder()->hasColumn($this->db->table('ai_dispatches'), 'tenant_id')) {
+                return;
+            }
+
+            $dispatches = $this->q('ai_dispatches');
+            $ownerRoutes = $this->q('ai_owner_routes');
+            $pgsql = $connection->getDriverName() === 'pgsql';
+
+            if ($pgsql) {
+                $connection->statement(<<<SQL
+                    ALTER TABLE {$dispatches} ADD COLUMN tenant_id varchar(255) COLLATE "C"
+                    CHECK (octet_length(tenant_id) BETWEEN 1 AND 255)
+                    SQL);
+                $this->createPostgresDispatchTenantGuard($dispatches, $ownerRoutes);
+            } else {
+                $connection->statement(<<<SQL
+                    ALTER TABLE {$dispatches} ADD COLUMN tenant_id text
+                    CHECK (length(CAST(tenant_id AS BLOB)) BETWEEN 1 AND 255)
+                    SQL);
+                $this->createSqliteDispatchTenantGuards($dispatches, $ownerRoutes);
+            }
+
+            $connection->statement(<<<SQL
+                UPDATE {$dispatches} AS dispatch
+                SET tenant_id = (SELECT r.tenant_id FROM {$ownerRoutes} r WHERE r.proposal_id = dispatch.proposal_id)
+                WHERE tenant_id IS NULL
+                SQL);
+            if ($pgsql) {
+                $connection->statement("ALTER TABLE {$dispatches} ALTER COLUMN tenant_id SET NOT NULL");
+            }
+            $connection->statement("CREATE INDEX {$this->idx('ai_dispatches_tenant_ready')} ON {$dispatches} (tenant_id, available_at, event_id) WHERE state = 'ready'");
+        });
+    }
+
+    public function dropDispatchTenant(): void
+    {
+        $this->db->transaction(function (): void {
+            $connection = $this->db->connection();
+            if (! $connection->getSchemaBuilder()->hasColumn($this->db->table('ai_dispatches'), 'tenant_id')) {
+                return;
+            }
+
+            $dispatches = $this->q('ai_dispatches');
+            if ($connection->getDriverName() === 'pgsql') {
+                $connection->statement("DROP TRIGGER {$this->idx('ai_dispatches_tenant_guard_trg')} ON {$dispatches}");
+                $connection->statement("DROP FUNCTION {$this->idx('ai_dispatches_tenant_guard_fn')}()");
+            } else {
+                $connection->statement("DROP TRIGGER {$this->idx('ai_dispatches_tenant_insert_guard')}");
+                $connection->statement("DROP TRIGGER {$this->idx('ai_dispatches_tenant_backfill')}");
+                $connection->statement("DROP TRIGGER {$this->idx('ai_dispatches_tenant_update_guard')}");
+            }
+
+            $connection->statement("DROP INDEX {$this->idx('ai_dispatches_tenant_ready')}");
+            $connection->statement("ALTER TABLE {$dispatches} DROP COLUMN tenant_id");
+        });
+    }
+
+    private function createPostgresDispatchTenantGuard(string $dispatches, string $ownerRoutes): void
+    {
+        $connection = $this->db->connection();
+        $connection->statement(strtr(
+            <<<'SQL'
+            CREATE OR REPLACE FUNCTION __GUARD_FN__() RETURNS trigger AS $vaulter_dispatch_guard$
+            DECLARE
+                route_tenant varchar(255);
+            BEGIN
+                SELECT r.tenant_id INTO route_tenant
+                FROM __OWNER_ROUTES__ r
+                WHERE r.proposal_id = NEW.proposal_id;
+
+                IF route_tenant IS NULL OR octet_length(route_tenant) = 0 THEN
+                    RAISE EXCEPTION 'Missing owner route tenant for proposal %', NEW.proposal_id
+                        USING ERRCODE = '23514';
+                END IF;
+
+                IF NEW.tenant_id IS NULL OR octet_length(NEW.tenant_id) = 0 THEN
+                    NEW.tenant_id := route_tenant;
+                ELSIF NEW.tenant_id <> route_tenant THEN
+                    RAISE EXCEPTION 'Dispatch tenant_id % does not match owner route tenant %', NEW.tenant_id, route_tenant
+                        USING ERRCODE = '23514';
+                END IF;
+
+                IF TG_OP = 'UPDATE' AND OLD.tenant_id IS NOT NULL AND OLD.tenant_id IS DISTINCT FROM NEW.tenant_id THEN
+                    RAISE EXCEPTION 'Dispatch tenant_id is immutable'
+                        USING ERRCODE = '23514';
+                END IF;
+
+                RETURN NEW;
+            END;
+            $vaulter_dispatch_guard$ LANGUAGE plpgsql
+            SQL,
+            [
+                '__GUARD_FN__' => $this->idx('ai_dispatches_tenant_guard_fn'),
+                '__OWNER_ROUTES__' => $ownerRoutes,
+            ],
+        ));
+        $connection->statement("CREATE TRIGGER {$this->idx('ai_dispatches_tenant_guard_trg')} BEFORE INSERT OR UPDATE OF tenant_id, proposal_id ON {$dispatches} FOR EACH ROW EXECUTE FUNCTION {$this->idx('ai_dispatches_tenant_guard_fn')}()");
+    }
+
+    private function createSqliteDispatchTenantGuards(string $dispatches, string $ownerRoutes): void
+    {
+        $connection = $this->db->connection();
+        $connection->statement(<<<SQL
+        CREATE TRIGGER {$this->idx('ai_dispatches_tenant_insert_guard')}
+        BEFORE INSERT ON {$dispatches}
+        FOR EACH ROW
+        BEGIN
+            SELECT CASE
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM {$ownerRoutes} r
+                    WHERE r.proposal_id = NEW.proposal_id AND length(CAST(r.tenant_id AS BLOB)) > 0
+                ) THEN RAISE(ABORT, 'Missing owner route tenant for dispatch')
+                WHEN NEW.tenant_id IS NOT NULL AND length(CAST(NEW.tenant_id AS BLOB)) > 0 AND NEW.tenant_id <> (
+                    SELECT r.tenant_id FROM {$ownerRoutes} r WHERE r.proposal_id = NEW.proposal_id
+                ) THEN RAISE(ABORT, 'Dispatch tenant_id does not match owner route')
+            END;
+        END
+        SQL);
+        $connection->statement(<<<SQL
+        CREATE TRIGGER {$this->idx('ai_dispatches_tenant_backfill')}
+        AFTER INSERT ON {$dispatches}
+        FOR EACH ROW
+        WHEN NEW.tenant_id IS NULL OR length(CAST(NEW.tenant_id AS BLOB)) = 0
+        BEGIN
+            UPDATE {$dispatches}
+            SET tenant_id = (
+                SELECT r.tenant_id FROM {$ownerRoutes} r WHERE r.proposal_id = NEW.proposal_id
+            )
+            WHERE event_id = NEW.event_id;
+        END
+        SQL);
+        $connection->statement(<<<SQL
+        CREATE TRIGGER {$this->idx('ai_dispatches_tenant_update_guard')}
+        BEFORE UPDATE OF tenant_id, proposal_id ON {$dispatches}
+        FOR EACH ROW
+        BEGIN
+            SELECT CASE
+                WHEN NEW.tenant_id IS NULL OR length(CAST(NEW.tenant_id AS BLOB)) = 0
+                    THEN RAISE(ABORT, 'Dispatch tenant_id must not be null')
+                WHEN OLD.tenant_id IS NOT NULL AND length(CAST(OLD.tenant_id AS BLOB)) > 0 AND NEW.tenant_id <> OLD.tenant_id
+                    THEN RAISE(ABORT, 'Dispatch tenant_id is immutable')
+                WHEN NEW.tenant_id <> COALESCE((
+                    SELECT r.tenant_id FROM {$ownerRoutes} r WHERE r.proposal_id = NEW.proposal_id
+                ), '') THEN RAISE(ABORT, 'Dispatch tenant_id does not match owner route')
+            END;
+        END
+        SQL);
     }
 
     public function createChatTables(): void

@@ -97,6 +97,7 @@ final readonly class ResolveProposal
                 $this->routes->bindInTransaction($scope, $plan);
                 $this->db->query('ai_dispatches')->insert([
                     'event_id' => $this->db->newUuid(),
+                    'tenant_id' => $initiator->tenantId,
                     'proposal_id' => $proposalId,
                     'available_at' => $this->db->utcTimestamp($now),
                 ]);
