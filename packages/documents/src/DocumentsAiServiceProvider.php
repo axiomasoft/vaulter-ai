@@ -109,7 +109,7 @@ final class DocumentsAiServiceProvider extends ServiceProvider
             __DIR__.'/../config/vaulter-ai-documents.php' => $this->app->configPath('vaulter-ai-documents.php'),
         ], 'vaulter-ai-documents-config');
 
-        if ((bool) $this->app->make(Repository::class)->get('packman.schema.auto_load_migrations', true)) {
+        if ($this->app->make(Repository::class)->get('packman.schema.auto_load_migrations', true) === true) {
             $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         }
 
