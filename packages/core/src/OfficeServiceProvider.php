@@ -78,6 +78,7 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scoped(WireErrorMapper::class);
         $this->app->scoped(OfficeRegistry::class);
 
+        $hadHostTransactionRunner = $this->app->bound(TransactionRunner::class);
         $this->app->scopedIf(DefaultTransactionRunner::class);
         $this->app->scopedIf(TransactionRunner::class, DefaultTransactionRunner::class);
 
@@ -103,9 +104,26 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scopedIf(ConfigProviderSecretStore::class);
         $this->app->scopedIf(DatabaseProviderSecretStore::class);
         $this->app->scopedIf(ProviderSecretStore::class, DatabaseProviderSecretStore::class);
+        $hadHostCommandWriteCapability = $this->app->bound(CommandWriteCapability::class);
         $this->app->scopedIf(RegistryCommandWriteCapability::class);
         $this->app->scopedIf(CommandWriteCapability::class, RegistryCommandWriteCapability::class);
         $this->app->scopedIf(CallContextResolver::class, NullCallContextResolver::class);
+
+        $vendorDefaults = $this->app->bound('vaulter-ai.core.vendor_default_closures')
+            ? $this->app->make('vaulter-ai.core.vendor_default_closures')
+            : [];
+        $vendorDefaults = is_array($vendorDefaults) ? $vendorDefaults : [];
+        $currentBindings = $this->app->getBindings();
+
+        if (! $hadHostTransactionRunner && isset($currentBindings[TransactionRunner::class])) {
+            $vendorDefaults[TransactionRunner::class] = $currentBindings[TransactionRunner::class]['concrete'];
+        }
+
+        if (! $hadHostCommandWriteCapability && isset($currentBindings[CommandWriteCapability::class])) {
+            $vendorDefaults[CommandWriteCapability::class] = $currentBindings[CommandWriteCapability::class]['concrete'];
+        }
+
+        $this->app->instance('vaulter-ai.core.vendor_default_closures', $vendorDefaults);
 
         $this->app->scoped(Search::class);
         $this->app->scoped(Read::class);

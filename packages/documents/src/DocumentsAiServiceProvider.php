@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents;
 
+use Closure;
+use Illuminate\Container\Container as LaravelContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\ServiceProvider;
@@ -143,32 +145,32 @@ final class DocumentsAiServiceProvider extends ServiceProvider
             return;
         }
 
-        if ($this->app->resolved($contract)) {
-            $existing = $this->app->make($contract);
+        $hasInstance = Closure::bind(
+            fn (string $abstract): bool => array_key_exists($abstract, $this->instances),
+            $this->app,
+            LaravelContainer::class,
+        );
+        $readInstance = Closure::bind(
+            fn (string $abstract): mixed => $this->instances[$abstract] ?? null,
+            $this->app,
+            LaravelContainer::class,
+        );
 
-            if ($existing instanceof $coreDefault) {
+        if ($hasInstance($contract)) {
+            if ($readInstance($contract) instanceof $coreDefault) {
                 $this->app->scoped($contract, $documentsDefault);
             }
 
             return;
         }
 
-        $previous = $this->app->getBindings()[$contract]['concrete'] ?? null;
+        $vendorDefaults = $this->app->bound('vaulter-ai.core.vendor_default_closures')
+            ? $this->app->make('vaulter-ai.core.vendor_default_closures')
+            : null;
+        $currentConcrete = $this->app->getBindings()[$contract]['concrete'] ?? null;
 
-        if ($previous === null) {
+        if (is_array($vendorDefaults) && ($vendorDefaults[$contract] ?? null) instanceof Closure && $currentConcrete === $vendorDefaults[$contract]) {
             $this->app->scoped($contract, $documentsDefault);
-
-            return;
         }
-
-        $this->app->scoped($contract, static function (Container $app) use ($previous, $coreDefault, $documentsDefault): object {
-            $candidate = $previous($app, []);
-
-            if ($candidate instanceof $coreDefault) {
-                return $app->make($documentsDefault);
-            }
-
-            return $candidate;
-        });
     }
 }
