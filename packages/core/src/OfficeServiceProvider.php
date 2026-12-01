@@ -73,7 +73,7 @@ final class OfficeServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__.'/../config/vaulter-ai.php', 'vaulter-ai');
 
-        $this->app->scoped(Clock::class, SystemClock::class);
+        $this->app->scopedIf(Clock::class, SystemClock::class);
         $this->app->scoped(WireValidator::class);
         $this->app->scoped(WireErrorMapper::class);
         $this->app->scoped(OfficeRegistry::class);
@@ -98,19 +98,19 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scoped(OwnerRoutes::class);
         $this->app->scoped(Runs::class);
 
-        $this->app->scoped(HostPolicy::class, ConfigHostPolicy::class);
+        $this->app->scopedIf(HostPolicy::class, ConfigHostPolicy::class);
         $this->app->scopedIf(ProposalApprovalPolicy::class, DefaultProposalApprovalPolicy::class);
         $this->app->scopedIf(ConfigProviderSecretStore::class);
         $this->app->scopedIf(DatabaseProviderSecretStore::class);
         $this->app->scopedIf(ProviderSecretStore::class, DatabaseProviderSecretStore::class);
         $this->app->scopedIf(RegistryCommandWriteCapability::class);
         $this->app->scopedIf(CommandWriteCapability::class, RegistryCommandWriteCapability::class);
-        $this->app->scoped(CallContextResolver::class, NullCallContextResolver::class);
+        $this->app->scopedIf(CallContextResolver::class, NullCallContextResolver::class);
 
         $this->app->scoped(Search::class);
         $this->app->scoped(Read::class);
         $this->app->scoped(Describe::class);
-        $this->app->scoped(Office::class, DispatchOfficeOperation::class);
+        $this->app->scopedIf(Office::class, DispatchOfficeOperation::class);
         $this->app->scoped(RunStateReducer::class);
         $this->app->scoped(StepCommitCoordinator::class);
         $this->app->scoped(ProposalDiffBuilder::class);

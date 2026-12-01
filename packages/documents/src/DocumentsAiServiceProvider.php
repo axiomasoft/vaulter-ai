@@ -12,6 +12,7 @@ use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
+use Vaulter\Ai\Core\Persistence\DefaultTransactionRunner;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Documents\Commands\DeleteBlock;
@@ -53,12 +54,16 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->app->scoped(RichTextBlockExtractor::class);
         $this->app->scoped(DefaultDocumentScopeResolver::class);
         $this->app->scoped(ProposalSuggestionBridge::class);
-        $this->app->scoped(ProposalSuggestionPort::class, ProposalSuggestionBridge::class);
-        $this->app->scoped(DocumentScopeResolver::class, DefaultDocumentScopeResolver::class);
+        $this->app->scopedIf(ProposalSuggestionPort::class, ProposalSuggestionBridge::class);
+        $this->app->scopedIf(DocumentScopeResolver::class, DefaultDocumentScopeResolver::class);
 
         $this->app->scoped(AiDocumentsSchema::class);
         $this->app->scoped(VaulterTransactionRunner::class);
-        $this->app->scoped(TransactionRunner::class, VaulterTransactionRunner::class);
+        $this->registerDefaultOrHostAwareBinding(
+            TransactionRunner::class,
+            DefaultTransactionRunner::class,
+            VaulterTransactionRunner::class,
+        );
         $this->app->scoped(TextCommands::class);
         $this->app->scoped(IndexText::class);
         $this->app->scoped(TextProjectionOutboxConsumer::class);
@@ -68,14 +73,18 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->app->scoped(InsertBlock::class);
         $this->app->scoped(DeleteBlock::class);
 
-        $this->app->scoped(ResourceDirectory::class, VaulterResourceDirectory::class);
+        $this->app->scopedIf(ResourceDirectory::class, VaulterResourceDirectory::class);
         $this->app->scoped(DocumentsCommandWriteCapability::class, static fn (Container $app): DocumentsCommandWriteCapability => new DocumentsCommandWriteCapability(
             registry: $app->make(OfficeRegistry::class),
             access: $app->make(TextDocumentAccess::class),
             fallback: $app->make(RegistryCommandWriteCapability::class),
             directory: $app->make(ResourceDirectory::class),
         ));
-        $this->app->scoped(CommandWriteCapability::class, DocumentsCommandWriteCapability::class);
+        $this->registerDefaultOrHostAwareBinding(
+            CommandWriteCapability::class,
+            RegistryCommandWriteCapability::class,
+            DocumentsCommandWriteCapability::class,
+        );
 
         if (class_exists(VaulterPluginRegistrar::class)) {
             VaulterPluginRegistrar::register($this->app, AiDocumentsModule::class, dirname(__DIR__).'/composer.json');
@@ -119,5 +128,47 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         foreach ([DocumentCreated::class, DocumentContentUpdated::class, DocumentRestored::class, NodeRestored::class] as $event) {
             $events->listen($event, IndexText::class);
         }
+    }
+
+    /**
+     * @param  class-string  $contract
+     * @param  class-string  $coreDefault
+     * @param  class-string  $documentsDefault
+     */
+    private function registerDefaultOrHostAwareBinding(string $contract, string $coreDefault, string $documentsDefault): void
+    {
+        if (! $this->app->bound($contract)) {
+            $this->app->scoped($contract, $documentsDefault);
+
+            return;
+        }
+
+        if ($this->app->resolved($contract)) {
+            $existing = $this->app->make($contract);
+
+            if ($existing instanceof $coreDefault) {
+                $this->app->scoped($contract, $documentsDefault);
+            }
+
+            return;
+        }
+
+        $previous = $this->app->getBindings()[$contract]['concrete'] ?? null;
+
+        if ($previous === null) {
+            $this->app->scoped($contract, $documentsDefault);
+
+            return;
+        }
+
+        $this->app->scoped($contract, static function (Container $app) use ($previous, $coreDefault, $documentsDefault): object {
+            $candidate = $previous($app, []);
+
+            if ($candidate instanceof $coreDefault) {
+                return $app->make($documentsDefault);
+            }
+
+            return $candidate;
+        });
     }
 }

@@ -136,3 +136,19 @@ test('S21 guards suppress migration paths and routes when disabled while keeping
     'boolean false' => [false],
     'string false' => ['false'],
 ]);
+
+test('host SPI bindings for HostPolicy, ProposalSuggestionPort and WakeupTransport survive provider registration', function (): void {
+    $previousApp = Facade::getFacadeApplication();
+    $previousContainer = Container::getInstance();
+
+    try {
+        $app = bootIsolatedAiApp(autoLoadMigrations: false, autoLoadRoutes: false);
+        expect($app->bound(\Vaulter\Ai\Core\Contracts\HostPolicy::class))->toBeTrue()
+            ->and($app->bound(\Vaulter\Ai\Core\Contracts\ProposalSuggestionPort::class))->toBeTrue()
+            ->and($app->bound(\Vaulter\Ai\Core\Contracts\WakeupTransport::class))->toBeTrue();
+    } finally {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($previousApp);
+        Container::setInstance($previousContainer);
+    }
+});
