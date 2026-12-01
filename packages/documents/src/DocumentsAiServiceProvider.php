@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents;
 
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\ServiceProvider;
@@ -89,7 +88,8 @@ final class DocumentsAiServiceProvider extends ServiceProvider
             __DIR__.'/../config/vaulter-ai-documents.php' => $this->app->configPath('vaulter-ai-documents.php'),
         ], 'vaulter-ai-documents-config');
 
-        if ($this->app->make(ConfigRepository::class)->get('packman.schema.auto_load_migrations', true) === true) {
+        // S21: Never auto-load vendor migrations by default in host applications.
+        if (config('packman.schema.auto_load_migrations', false) === true) {
             $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         }
 

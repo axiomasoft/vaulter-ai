@@ -139,7 +139,8 @@ final class OfficeServiceProvider extends ServiceProvider
         ], 'vaulter-ai-config');
 
         $config = $this->app->make(ConfigRepository::class);
-        if ($config->get('packman.schema.auto_load_migrations', true) === true) {
+        // S21: Never auto-load vendor migrations by default in host applications.
+        if (config('packman.schema.auto_load_migrations', false) === true) {
             $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         }
         if ((bool) $config->get('vaulter-ai.database.auto_load_routes', true)) {
