@@ -190,8 +190,8 @@ def scan(root: Path) -> list[str]:
             data = None
         if isinstance(data, dict):
             php = (data.get("require") or {}).get("php")
-            if php != ">=8.4 <8.6":
-                hits.append(f"{composer}: require.php must be >=8.4 <8.6, got {php!r}")
+            if php != ">=8.4 <8.7":
+                hits.append(f"{composer}: require.php must be >=8.4 <8.7, got {php!r}")
 
     package = root / "package.json"
     if not package.is_file():
@@ -257,7 +257,7 @@ def require_ok(label: str, root: Path) -> None:
         raise SystemExit("self-test " + label + ": expected clean, got " + "; ".join(hits))
 
 
-def write_base(root: Path, node: str = ">=26.13.1", php: str = ">=8.4 <8.6") -> None:
+def write_base(root: Path, node: str = ">=26.13.1", php: str = ">=8.4 <8.7") -> None:
     root.mkdir()
     (root / "composer.json").write_text(
         json.dumps({"require": {"php": php}}),
@@ -290,7 +290,7 @@ def self_test() -> int:
         bad_pkg = base / "pkg"
         write_base(bad_pkg)
         (bad_pkg / "composer.json").write_text(
-            json.dumps({"require": {"php": ">=8.4 <8.6", "handsontable": "^1.0"}}),
+            json.dumps({"require": {"php": ">=8.4 <8.7", "handsontable": "^1.0"}}),
             encoding="utf-8",
         )
         require_fail("handsontable", bad_pkg)
@@ -346,7 +346,7 @@ def self_test() -> int:
         bad_see = base / "see-license"
         write_base(bad_see)
         (bad_see / "composer.json").write_text(
-            json.dumps({"require": {"php": ">=8.4 <8.6"}, "license": "SEE LICENSE IN LICENSE"}),
+            json.dumps({"require": {"php": ">=8.4 <8.7"}, "license": "SEE LICENSE IN LICENSE"}),
             encoding="utf-8",
         )
         require_fail("SEE LICENSE", bad_see)
