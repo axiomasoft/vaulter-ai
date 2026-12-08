@@ -31,7 +31,7 @@ function dispatchAndMeasureLease(AgenToolsOfficeExecutor $executor, TextCommandF
     $executor->dispatch($fixture->context, $payload + [
         'source_event_id' => 'evt-config-'.bin2hex(random_bytes(4)),
         'scenario' => [
-            'spec_rev' => '2026-09',
+            'spec_rev' => 'v1',
             'scenario_id' => 'office-search-only',
             'steps' => [[
                 'id' => 'search',

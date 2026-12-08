@@ -117,7 +117,7 @@ test('ScenarioRunner drives OfficeToolPort through read->prepare->commit->verify
         ->and($unknownTool->error?->code)->toBe('vaulter.not_found.resource_unavailable');
 
     $scenario = [
-        'spec_rev' => '2026-09',
+        'spec_rev' => 'v1',
         'scenario_id' => 'office-text-replace',
         'steps' => [
             [
@@ -238,7 +238,7 @@ test('AgenToolsOfficeExecutor preserves awaiting_approval and resumes the same r
     });
 
     $scenario = [
-        'spec_rev' => '2026-09',
+        'spec_rev' => 'v1',
         'scenario_id' => 'office-human-approval-resume',
         'steps' => [
             [

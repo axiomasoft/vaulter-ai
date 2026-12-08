@@ -285,7 +285,7 @@ else:
     (host_dir / 'vendor-mirror' / '.keep').write_text('keep\n', encoding='utf-8')
 
 require_map = {
-    'php': '>=8.4 <8.6',
+    'php': '>=8.4 <8.7',
     'laravel/framework': '^13.0',
 }
 for req in required_packages:
