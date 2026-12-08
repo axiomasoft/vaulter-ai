@@ -75,7 +75,7 @@ if (! function_exists('standAgentoolsReplaceScenario')) {
     function standAgentoolsReplaceScenario(): array
     {
         return [
-            'spec_rev' => '2026-09',
+            'spec_rev' => 'v1',
             'scenario_id' => 'stand-agentools-replace',
             'steps' => [
                 ['id' => 'read_block', 'tool' => 'office_read', 'input_map' => ['resource_id' => '$ctx.resource_id', 'selector' => ['kind' => 'text_block', 'block_id' => 'p42']]],

@@ -282,7 +282,7 @@ test('office recovery queues expired leases and resumes a persisted AgenTools sc
     $db = $this->app->make(OfficeDatabase::class);
     $profile = $policy->profile($context);
     $input = ['profile' => $profile->name, 'executor' => 'agentools',
-        'scenario' => ['spec_rev' => '2026-09', 'scenario_id' => 'resume-test', 'steps' => []], 'scenario_context' => []];
+        'scenario' => ['spec_rev' => 'v1', 'scenario_id' => 'resume-test', 'steps' => []], 'scenario_context' => []];
     $expired = $runs->createOrFind($context, 'agentools', 'expired', $profile->revision, $input);
     $live = $runs->createOrFind($context, 'agentools', 'live', $profile->revision, $input);
     $oldLease = $runs->claimLease($context, $expired->runId);
