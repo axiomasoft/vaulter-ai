@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Config;
+use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TestOwner;
@@ -48,4 +51,32 @@ test('filterAccessible resolves the caller drives once per batch, not once per r
 
     expect(array_keys($found))->toBe($ids)
         ->and($driveListings)->toBe(1);
+});
+
+test('DocumentsCommandWriteCapability reads write mode and capability without FOR UPDATE locks', function (): void {
+    Config::set('vaulter-ai-documents.default_tenant_id', '61');
+
+    $actor = TestActor::query()->create(['name' => 'CapNoLock', 'email' => 'cap-nolock@example.test']);
+    $drive = Vaulter::drive(TestOwner::query()->create(['name' => 'Cap Org']))->asSystem('seed');
+    $drive->access()->grant($drive->root()->id, new GrantInput(Subject::ofModel($actor), RoleRegistry::WRITER));
+    $doc = Documents::in($drive)->create('No Lock Doc', 'vaulter/rich-text', [
+        'type' => 'doc',
+        'content' => [['type' => 'paragraph', 'attrs' => ['blockId' => 'p1'], 'content' => [['type' => 'text', 'text' => 'hello']]]],
+    ]);
+
+    $forUpdateCount = 0;
+    $this->app->make(VaulterDatabase::class)->connection()->listen(static function (QueryExecuted $query) use (&$forUpdateCount): void {
+        if (stripos($query->sql, 'for update') !== false) {
+            $forUpdateCount++;
+        }
+    });
+
+    $ctx = new CallContext('61', 'default', 'user/'.$actor->getKey(), 'documents', '1', $drive->snapshot()->id, $actor);
+    $entry = $this->app->make(ResourceDirectory::class)->findAccessible($ctx, $doc->id);
+    $descriptor = $this->app->make(OfficeRegistry::class)->command(ReplaceExact::COMMAND)?->descriptor();
+    expect($entry)->not->toBeNull()->and($descriptor)->not->toBeNull();
+
+    $cap = $this->app->make(CommandWriteCapability::class);
+    expect($cap->canWrite($ctx, $entry, $descriptor))->toBeTrue()
+        ->and($forUpdateCount)->toBe(0);
 });

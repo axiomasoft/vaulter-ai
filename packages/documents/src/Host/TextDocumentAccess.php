@@ -8,6 +8,7 @@ use Illuminate\Contracts\Auth\Access\Authorizable;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Documents\Data\Documents\DocumentMetadata;
 use Vaulter\Documents\Data\Snapshots\DocumentSnapshot;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Documents\Exceptions\DocumentContentDegradedException;
@@ -54,6 +55,15 @@ final readonly class TextDocumentAccess
             throw OfficeException::projectionPending();
         } catch (DocumentTypeUnavailableException|DocumentContentDegradedException) {
             throw OfficeException::unsupportedContent();
+        }
+    }
+
+    public function metadata(CallContext $context, ResourceEntry $resource): DocumentMetadata
+    {
+        try {
+            return $this->documents->in($this->drive($context, $resource))->metadata($resource->resourceId);
+        } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
+            throw OfficeException::resourceUnavailable();
         }
     }
 }

@@ -30,6 +30,7 @@ use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
 
 /** For the host's authenticated approval application. The two contexts are resolved by the host. */
@@ -52,8 +53,9 @@ final readonly class ResolveProposal
         private ?Container $container = null,
         private ?HostPolicy $hostPolicy = null,
         private ?ProposalTargetCompatibility $compatibility = null,
+        private ?OfficeRegistry $registry = null,
     ) {
-        $this->approvalPolicy = $approvalPolicy ?? new DefaultProposalApprovalPolicy($this->directory);
+        $this->approvalPolicy = $approvalPolicy ?? new DefaultProposalApprovalPolicy($this->directory, $this->registry);
     }
 
     /** Returns false for an already decided proposal. A matching approval retry can republish its ready dispatch. */

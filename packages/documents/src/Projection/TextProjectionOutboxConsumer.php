@@ -44,6 +44,7 @@ final readonly class TextProjectionOutboxConsumer implements OutboxConsumer
             DocumentEventType::DocumentCreated,
             DocumentEventType::DocumentUpdated,
             DocumentEventType::DocumentRestored,
+            DocumentEventType::DocumentRevisionCreated,
             DriveEventType::NodeRestored,
         ], true);
     }

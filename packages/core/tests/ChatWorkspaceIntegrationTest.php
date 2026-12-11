@@ -24,6 +24,7 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
+use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 use Vaulter\Ai\Core\Workspace\ChatTurn;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
@@ -384,4 +385,105 @@ test('database provider secret store encrypts per-tenant secrets with key_versio
         ->first();
     expect((int) $rotatedRow?->key_version)->toBe(2)
         ->and($store->resolve('openai', 'tenant-a')->apiKey())->toBe($plaintext);
+});
+
+test('DispatchApprovedCommand notifies ChatEventWakeup for linked chat sessions and ChatTurn backs off by 1s on lease contention', function (): void {
+    $notified = [];
+    $spyWakeup = new class($notified) implements ChatEventWakeup
+    {
+        /** @param list<string> $notified */
+        public function __construct(private array &$notified) {}
+
+        public function notify(string $sessionId): void
+        {
+            $this->notified[] = $sessionId;
+        }
+
+        public function subscribe(string $sessionId): Closure
+        {
+            return static fn (): bool => true;
+        }
+    };
+    $this->app->instance(ChatEventWakeup::class, $spyWakeup);
+
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $reviewer = TestActor::query()->create(['name' => 'Reviewer Wake', 'email' => 'rev-wake@example.test']);
+    $fixture->drive->access()->grant($fixture->drive->root()->id, new GrantInput(Subject::ofModel($reviewer), RoleRegistry::WRITER));
+    $reviewerContext = new CallContext($fixture->context->tenantId, $fixture->context->projectScope, 'user/'.$reviewer->getKey(), driveId: $fixture->context->driveId, actor: $reviewer);
+
+    $this->app->instance(RunContextResolver::class, new class($fixture->context) implements RunContextResolver
+    {
+        public function __construct(private readonly CallContext $ctx) {}
+
+        public function resolve(string $tenantId, string $runId): ?CallContext
+        {
+            return $this->ctx->tenantId === $tenantId ? $this->ctx : null;
+        }
+    });
+    $this->app->instance(ApprovedCommandContextResolver::class, new class($fixture->context) implements ApprovedCommandContextResolver
+    {
+        public function __construct(private readonly CallContext $ctx) {}
+
+        public function resolve(string $tenantId, string $proposalId): ?CallContext
+        {
+            return $this->ctx->tenantId === $tenantId ? $this->ctx : null;
+        }
+    });
+
+    $proposal = $fixture->prepare();
+    $chat = $this->app->make(ChatWorkspace::class);
+    $runs = $this->app->make(Runs::class);
+    $turn = $this->app->make(ChatTurn::class);
+    $session = $chat->open($fixture->context);
+    $runId = $chat->post($fixture->context, $session, 'wakeup-turn', 'Commit paragraph update', [$fixture->node->id]);
+
+    $firstLlm = new class($fixture, $proposal) implements LlmPort
+    {
+        public function __construct(private readonly TextCommandFixture $fixture, private readonly object $proposal) {}
+
+        public function stream(array $messages, array $tools, HostProfile $profile, Closure $cancelled): iterable
+        {
+            $input = json_encode([
+                'resource_id' => $this->fixture->node->id,
+                'proposal_id' => $this->proposal->proposal_id,
+                'digest' => $this->proposal->digest,
+            ], JSON_THROW_ON_ERROR);
+            yield ['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input];
+        }
+    };
+    expect($turn->execute($fixture->context, $runId, $firstLlm))->toBe(30);
+
+    $notified = [];
+    $resumedLlm = new class implements LlmPort
+    {
+        public function stream(array $messages, array $tools, HostProfile $profile, Closure $cancelled): iterable
+        {
+            yield ['type' => 'textDelta', 'text' => 'Completed after approval.'];
+            yield ['type' => 'finish'];
+        }
+    };
+    $this->app->instance(LlmPort::class, $resumedLlm);
+
+    $this->app->make(ResolveProposal::class)->resolve(
+        new CommandScope($fixture->context, $fixture->node->id, 'wake-cmd-1'),
+        $proposal->proposal_id,
+        $proposal->digest,
+        $reviewerContext,
+        true,
+    );
+
+    expect($notified)->toContain($session)
+        ->and($runs->find($fixture->context, $runId)?->state)->toBe('completed');
+
+    // Contention check: holding the lease forces ChatTurn to return 1s backoff and complete once released.
+    Bus::fake([ExecuteChatRun::class]);
+    $session2 = $chat->open($fixture->context);
+    $run2 = $chat->post($fixture->context, $session2, 'contention-turn', 'Quick reply', [$fixture->node->id]);
+    $heldLease = $runs->claimLease($fixture->context, $run2, 30);
+    expect($heldLease)->not->toBeNull();
+    expect($turn->execute($fixture->context, $run2, $resumedLlm))->toBe(1);
+
+    $runs->releaseLease($fixture->context, $run2, (string) $heldLease);
+    expect($turn->execute($fixture->context, $run2, $resumedLlm))->toBeNull()
+        ->and($runs->find($fixture->context, $run2)?->state)->toBe('completed');
 });

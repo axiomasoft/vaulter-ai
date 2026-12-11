@@ -3,17 +3,35 @@
 declare(strict_types=1);
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Bus;
+use Vaulter\Ai\Core\Actions\ResolveProposal;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
+use Vaulter\Ai\Core\Contracts\CommandOwner;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\OfficeCommand;
+use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandDescriptor;
+use Vaulter\Ai\Core\Data\CommandOutcome;
+use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\OfficeRequest;
+use Vaulter\Ai\Core\Data\PreparedPlan;
+use Vaulter\Ai\Core\Data\ReadPage;
+use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
+use Vaulter\Ai\Core\Data\StoredProposal;
+use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
+use Vaulter\Ai\Core\Operations\Commit;
+use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Tests\Support\InMemoryResourceDirectory;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
@@ -77,8 +95,14 @@ test('OfficeCapabilities computes profile and per-resource capabilities with ACL
     expect($editorBook['version'])->toBe(1)
         ->and($editorBook['resource_id'])->toBe('book-17')
         ->and($editorBook['resource_type'])->toBe('sheet')
+        ->and($editorBook['write_mode'])->toBe('snapshot')
+        ->and($editorBook['read_only'])->toBeFalse()
         ->and($editorBook['selectors'])->toBe(['sheet_catalog', 'sheet_table', 'sheet_range'])
         ->and($editorBook['commands'])->toBe(['sheet.fill_formula@1', 'sheet.fill_formula@2'])
+        ->and($editorBook['command_permissions'])->toBe([
+            'sheet.fill_formula@1' => 'edit',
+            'sheet.fill_formula@2' => 'edit',
+        ])
         ->and($editorBook['operations'])->toBe([
             'office.read', 'office.describe', 'office.prepare', 'office.commit', 'office.status', 'office.verify',
         ])
@@ -90,6 +114,9 @@ test('OfficeCapabilities computes profile and per-resource capabilities with ACL
 
     $readerBook = $caps->forResource($reader, 'book-17');
     expect($readerBook['commands'])->toBe([])
+        ->and($readerBook['write_mode'])->toBe('read_only')
+        ->and($readerBook['read_only'])->toBeTrue()
+        ->and($readerBook['command_permissions'])->toBe([])
         ->and($readerBook['operations'])->toBe(['office.read', 'office.status', 'office.verify']);
 
     $editorDoc = $caps->forResource($editor, 'doc-1');
@@ -142,6 +169,13 @@ test('GET /capabilities enforces headers, schema_for filtering, duplicate query 
         ->assertOk();
     expect($commitRes->json('data.input_schema.required'))->toContain('command_id');
 
+    $readerCapRes = $this->withToken('reader-token')
+        ->getJson('/api/vaulter-ai/v1/capabilities?resource_id=book-17')
+        ->assertOk()
+        ->assertJsonPath('data.write_mode', 'read_only')
+        ->assertJsonPath('data.read_only', true);
+    expect((string) $readerCapRes->getContent())->toContain('"command_permissions":{}');
+
     $this->withToken('reader-token')
         ->getJson('/api/vaulter-ai/v1/capabilities?resource_id=book-17&schema_for=office.commit')
         ->assertStatus(404)
@@ -184,4 +218,147 @@ test('office.read refuses sheet_range with unsupported_content when disabled in 
 
     expect($res->ok)->toBeFalse()
         ->and($res->errorCode?->value)->toBe('unsupported_content');
+});
+
+test('Commit and DefaultProposalApprovalPolicy check command requiredPermission so Commenter-only actors succeed without edit grant', function (): void {
+    config()->set('vaulter-ai.profiles.commenter_test', [
+        'executor' => 'laravel-ai',
+        'approval' => 'human',
+        'commands' => ['text.comment_probe@1'],
+        'revision' => 'rev-comment-1',
+    ]);
+
+    $directory = new InMemoryResourceDirectory;
+    $doc = new ResourceEntry('doc-comment-1', ResourceType::Text, 'Contract', 'snapshot');
+    $directory->put('61', 'default', 'user/commenter', $doc, ['view', 'comment']);
+    $directory->put('61', 'default', 'user/reader', $doc, ['view']);
+    app()->instance(ResourceDirectory::class, $directory);
+
+    $registry = new OfficeRegistry;
+    $registry->registerCommand(new class implements OfficeCommand
+    {
+        public function descriptor(): CommandDescriptor
+        {
+            return new CommandDescriptor(
+                command: 'text.comment_probe@1',
+                name: 'text.comment_probe',
+                version: 1,
+                resourceType: ResourceType::Text,
+                effect: 'single_resource_write',
+                inputSchema: (object) ['type' => 'object'],
+                verification: 'comment_persisted',
+                requiredPermission: 'comment',
+            );
+        }
+
+        public function prepare(CallContext $context, ResourceEntry $resource, ReadTokenRecord $token, stdClass $arguments): PreparedPlan
+        {
+            throw new LogicException('Not called in direct commit test');
+        }
+    });
+    $registry->registerOwner('text.comment_probe@1', 'snapshot', new class implements CommandOwner
+    {
+        public function key(): string
+        {
+            return 'test.comment_owner@1';
+        }
+
+        public function supports(string $command, ?string $writeMode = null): bool
+        {
+            return $command === 'text.comment_probe@1';
+        }
+
+        public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome
+        {
+            return new CommandOutcome($scope->commandId, 'committed', 'rcpt-comment-1', new Marker(1, 2));
+        }
+
+        public function status(CommandScope $scope): CommandOutcome
+        {
+            return new CommandOutcome($scope->commandId, 'committed', 'rcpt-comment-1', new Marker(1, 2));
+        }
+
+        public function verify(CallContext $context, string $resourceId, string $receiptId, string $mode): stdClass
+        {
+            return (object) ['outcome' => 'passed'];
+        }
+    });
+    app()->instance(OfficeRegistry::class, $registry);
+    app()->forgetInstance(ProposalApprovalPolicy::class);
+    app()->forgetInstance(ResolveProposal::class);
+    app()->forgetInstance(Commit::class);
+
+    $commenter = new CallContext('61', 'default', 'user/commenter', 'commenter_test', '1');
+    $reader = new CallContext('61', 'default', 'user/reader', 'commenter_test', '1');
+
+    $proposalId = '019a0000-0000-7000-8000-00000000a111';
+    $digest = str_repeat('b', 64);
+    $plan = new PreparedPlan(
+        proposalId: $proposalId,
+        command: 'text.comment_probe@1',
+        resourceId: 'doc-comment-1',
+        base: new Marker(1, 1),
+        approval: ApprovalMode::Human,
+        summary: 'Add comment',
+        targets: ['p1'],
+        expiresAt: '2099-01-01T00:00:00Z',
+        digest: $digest,
+        ownerKey: 'test.comment_owner@1',
+    );
+    $stored = new StoredProposal(
+        plan: $plan,
+        decision: 'approved',
+        policyRevision: 'rev-comment-1',
+        hasPayload: true,
+        tenantId: '61',
+        projectScope: 'default',
+    );
+
+    /** @var ProposalApprovalPolicy $approvalPolicy */
+    $approvalPolicy = app()->make(ProposalApprovalPolicy::class);
+    expect($approvalPolicy->canApprove($commenter, $doc, $stored))->toBeTrue()
+        ->and($approvalPolicy->canApprove($reader, $doc, $stored))->toBeFalse();
+
+    /** @var ReadTokens $tokens */
+    $tokens = app()->make(ReadTokens::class);
+    $rawToken = $tokens->issue(
+        $commenter,
+        'doc-comment-1',
+        new ReadPage(
+            marker: new Marker(1, 1),
+            data: (object) ['kind' => 'text_block', 'block_id' => 'p1'],
+            truncated: false,
+            nextCursor: null,
+            selectorKind: 'text_block',
+            schemaRevision: '1',
+            completeScope: true,
+        ),
+        3600,
+    );
+    $tokenRecord = $tokens->verify($commenter, $rawToken, 'doc-comment-1');
+
+    Bus::fake([DispatchApprovedCommand::class]);
+
+    /** @var Proposals $proposals */
+    $proposals = app()->make(Proposals::class);
+    $proposals->store($commenter, $tokenRecord, $plan, 'rev-comment-1');
+    app()->make(ResolveProposal::class)->resolve(
+        new CommandScope($commenter, 'doc-comment-1', 'dec-cmd-1'),
+        $proposalId,
+        $digest,
+        $commenter,
+        true,
+    );
+
+    /** @var Commit $commit */
+    $commit = app()->make(Commit::class);
+    $resp = $commit->handle($commenter, new OfficeRequest(1, OfficeOperation::Commit, (object) [
+        'resource_id' => 'doc-comment-1',
+        'command_id' => 'dec-cmd-1',
+        'proposal_id' => $proposalId,
+        'digest' => $digest,
+    ]));
+
+    expect($resp->ok)->toBeTrue()
+        ->and($resp->result->receipt_id ?? null)->toBe('rcpt-comment-1');
 });

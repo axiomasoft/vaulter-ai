@@ -42,32 +42,9 @@ final readonly class SearchPages
         int $ttlSeconds,
         ResourceDirectory $directory,
     ): array {
-        $items = [];
-        $hasMore = false;
-        $nextOffset = 0;
-        $batchSize = max($limit * 2, 20);
-        $total = count($sortedCandidates);
-
-        for ($offset = 0; $offset < $total; $offset += $batchSize) {
-            $batch = array_slice($sortedCandidates, $offset, $batchSize);
-            $ids = [];
-            foreach ($batch as $entry) {
-                $ids[] = $entry->resourceId;
-            }
-            $accessible = $directory->filterAccessible($context, $ids, 'view');
-
-            foreach ($batch as $idx => $entry) {
-                if (! isset($accessible[$entry->resourceId])) {
-                    continue;
-                }
-                if (count($items) >= $limit) {
-                    $hasMore = true;
-                    break 2;
-                }
-                $items[] = $entry;
-                $nextOffset = $offset + $idx;
-            }
-        }
+        $items = array_slice($sortedCandidates, 0, $limit);
+        $hasMore = count($sortedCandidates) > $limit;
+        $nextOffset = max(0, count($items) - 1);
 
         if (! $hasMore) {
             return [

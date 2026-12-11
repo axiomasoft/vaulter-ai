@@ -9,15 +9,17 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Data\StoredProposal;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
- * Default policy verifying current view permission to inspect diffs and edit or explicit approval
- * capability to approve/reject proposals within the same tenant and project scope.
+ * Default policy verifying current view permission to inspect diffs and the command's required
+ * permission (defaulting to edit) or explicit approval capability to approve/reject proposals.
  */
 final readonly class DefaultProposalApprovalPolicy implements ProposalApprovalPolicy
 {
     public function __construct(
         private ResourceDirectory $directory,
+        private ?OfficeRegistry $registry = null,
     ) {}
 
     public function canView(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal): bool
@@ -46,7 +48,12 @@ final readonly class DefaultProposalApprovalPolicy implements ProposalApprovalPo
             return true;
         }
 
-        return $this->directory->findAccessible($approver, $resource->resourceId, 'edit') !== null;
+        $permission = $this->registry?->command($proposal->plan->command)?->descriptor()->requiredPermission ?? 'edit';
+        if ($permission === '') {
+            $permission = 'edit';
+        }
+
+        return $this->directory->findAccessible($approver, $resource->resourceId, $permission) !== null;
     }
 
     public function isApprovalStillValidForCommit(CallContext $initiator, ResourceEntry $resource, StoredProposal $proposal): bool

@@ -42,7 +42,7 @@ export interface UseOfficeChatOptions {
   maxReconnectAttempts?: number
 }
 
-export type OfficeChatCompatibleClient = OfficeChatClient & Partial<Pick<OfficeWorkspaceClient, 'getProposal' | 'decideProposal'>>
+export type OfficeChatCompatibleClient = OfficeChatClient & Partial<Pick<OfficeWorkspaceClient, 'getProposal' | 'decideProposal' | 'getCapabilities'>>
 
 function normalizeError(err: unknown): OfficeWorkspaceApiError {
   if (err instanceof OfficeWorkspaceApiError) {
@@ -314,16 +314,22 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     }
   }
 
-  async function refreshSession(targetSessionId?: string, fromStream?: { generation: number; resetCursor?: boolean }): Promise<ChatSessionDetails> {
+  async function refreshSession(
+    targetSessionId?: string,
+    fromStream?: { generation: number; resetCursor?: boolean; preserveErrorOnStart?: boolean },
+  ): Promise<ChatSessionDetails> {
     const id = targetSessionId ?? sessionId.value
     if (!id) {
       throw new OfficeWorkspaceApiError('No chat session id specified.', 400, 'invalid_input', false, 'fail')
     }
     loading.value = true
-    error.value = null
+    if (!fromStream?.preserveErrorOnStart) {
+      error.value = null
+    }
     try {
       const details = await client.getChatSession(id)
       if (!fromStream || fromStream.generation === streamGeneration) {
+        error.value = null
         applySessionSnapshot(details, fromStream?.resetCursor)
       }
       return details
@@ -626,12 +632,21 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
             // refreshSession records the failure for the panel.
           }
         },
+        onClose: () => {
+          needsSnapshot = true
+          if (generation === streamGeneration) {
+            streamConnected.value = false
+          }
+          void refreshSession(id, { generation }).catch(() => undefined)
+        },
         onError: (apiError) => {
           needsSnapshot = true
           streamConnected.value = false
           error.value = apiError
           if (apiError.status === 410 || apiError.status === 404) {
             clearSessionContent()
+          } else if (apiError.retryable) {
+            void refreshSession(id, { generation, preserveErrorOnStart: true }).catch(() => undefined)
           }
         },
       })

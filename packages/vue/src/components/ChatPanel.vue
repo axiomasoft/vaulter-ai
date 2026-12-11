@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import '../style.css'
 import { useOfficeChat, type OfficeChatCompatibleClient } from '../composables/useOfficeChat'
-import type { ChatEditorSelection, ChatPanelMessages, ChatSessionDetails } from '../api/types'
+import type { ChatEditorSelection, ChatPanelMessages, ChatSessionDetails, NavigateRefPayload, ResourceCapabilities } from '../api/types'
 import ProposalCard from './ProposalCard.vue'
 
 const DEFAULT_MESSAGES: ChatPanelMessages = {
@@ -63,6 +63,7 @@ const props = withDefaults(defineProps<{
   client: OfficeChatCompatibleClient
   sessionId?: string | null
   initialSession?: ChatSessionDetails | null
+  resourceCapabilities?: ResourceCapabilities | null
   resourceIds?: string[]
   selection?: ChatEditorSelection | null
   autoConnect?: boolean
@@ -73,6 +74,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   sessionId: null,
   initialSession: null,
+  resourceCapabilities: null,
   resourceIds: () => [],
   selection: null,
   autoConnect: true,
@@ -91,7 +93,25 @@ const emit = defineEmits<{
   sent: [payload: { runId: string; sessionId: string }]
   decided: [payload: { proposalId: string; approved: boolean; won: boolean }]
   error: [message: string]
+  'navigate-ref': [payload: NavigateRefPayload]
 }>()
+
+const loadedCapabilities = ref<ResourceCapabilities | null>(null)
+const effectiveCapabilities = computed<ResourceCapabilities | null>(() => (
+  props.resourceCapabilities ?? loadedCapabilities.value
+))
+
+async function refreshResourceCapabilities(resourceId: string | undefined): Promise<void> {
+  if (props.resourceCapabilities !== null || !resourceId || !props.client.getCapabilities) {
+    loadedCapabilities.value = null
+    return
+  }
+  try {
+    loadedCapabilities.value = await props.client.getCapabilities(resourceId)
+  } catch {
+    loadedCapabilities.value = null
+  }
+}
 
 const draftText = ref('')
 
@@ -152,6 +172,7 @@ watch(() => props.selection, (next) => {
 
 watch(() => props.resourceIds, (next) => {
   setResourceIds(next)
+  void refreshResourceCapabilities(next[0])
 }, { deep: true })
 
 watch(() => props.sessionId, async (nextId, prevId) => {
@@ -178,6 +199,7 @@ const visibleSelection = computed<ChatEditorSelection | null>(() => {
 })
 
 onMounted(async () => {
+  void refreshResourceCapabilities(props.resourceIds[0])
   if (!props.autoConnect) {
     return
   }
@@ -383,6 +405,32 @@ async function handleDecide(payload: { proposalId: string; digest: string; appro
       {{ m.errorPrefix }} (<code>{{ error.code }}</code>): {{ error.message }}
     </div>
 
+    <div
+      v-if="provider && !provider.configured"
+      role="status"
+      class="vai-chat-panel__status-banner vaulter-ai-banner"
+      data-testid="chat-degraded-provider"
+    >
+      AI-провайдер не настроен; чтение и просмотр ресурсов остаются доступны.
+    </div>
+
+    <div
+      v-if="effectiveCapabilities && (effectiveCapabilities.read_only || effectiveCapabilities.write_mode === 'read_only')"
+      role="status"
+      class="vai-chat-panel__status-banner vaulter-ai-banner"
+      data-testid="chat-mode-readonly"
+    >
+      Режим только для чтения (<code>read_only</code>): правки содержимого отключены, доступны чтение и комментарии.
+    </div>
+    <div
+      v-else-if="effectiveCapabilities?.write_mode === 'journal'"
+      role="status"
+      class="vai-chat-panel__status-banner vaulter-ai-banner"
+      data-testid="chat-mode-journal"
+    >
+      Совместный режим (<code>journal</code>): используйте чтение и рецензирование предложений.
+    </div>
+
     <div v-if="hasHiddenContent" class="vai-chat-panel__alert vai-chat-panel__alert--redacted vaulter-ai-banner vaulter-ai-banner--warning" data-testid="chat-redacted-banner">
       {{ m.hiddenNotice }}
     </div>
@@ -493,6 +541,7 @@ async function handleDecide(payload: { proposalId: string; digest: string; appro
           :submitting="submittingProposalIds.includes(proposal.proposal_id)"
           :messages="m.proposalCard"
           @decide="handleDecide"
+          @navigate-ref="emit('navigate-ref', $event)"
         />
       </div>
     </slot>

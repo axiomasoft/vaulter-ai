@@ -22,6 +22,7 @@ use Vaulter\Documents\DocumentsManager;
 use Vaulter\Documents\Events\Documents\DocumentContentUpdated;
 use Vaulter\Documents\Events\Documents\DocumentCreated;
 use Vaulter\Documents\Events\Revisions\DocumentRestored;
+use Vaulter\Documents\Events\Revisions\DocumentRevisionCreated;
 use Vaulter\Documents\Exceptions\DocumentContentDegradedException;
 use Vaulter\Documents\Exceptions\DocumentTypeUnavailableException;
 use Vaulter\Documents\Exceptions\NotADocumentException;
@@ -54,7 +55,7 @@ final readonly class IndexText
         private ConfigRepository $config,
     ) {}
 
-    public function handle(DocumentCreated|DocumentContentUpdated|DocumentRestored|NodeRestored $event): void
+    public function handle(DocumentCreated|DocumentContentUpdated|DocumentRestored|DocumentRevisionCreated|NodeRestored $event): void
     {
         if (! (bool) $this->config->get('vaulter-ai-documents.projection.auto_index', true)) {
             return;
@@ -64,6 +65,7 @@ final readonly class IndexText
             $event instanceof DocumentCreated => $this->handleDocumentCreated($event),
             $event instanceof DocumentContentUpdated => $this->handleDocumentContentUpdated($event),
             $event instanceof DocumentRestored => $this->handleDocumentRestored($event),
+            $event instanceof DocumentRevisionCreated => $this->handleDocumentRevisionCreated($event),
             $event instanceof NodeRestored => $this->handleNodeRestored($event),
         };
     }
@@ -104,6 +106,18 @@ final readonly class IndexText
         );
     }
 
+    public function handleDocumentRevisionCreated(DocumentRevisionCreated $event): void
+    {
+        $scope = $this->scopes->forDriveEvent($event->scope()->tenantId, $event->node->driveId);
+        $this->refreshHeadProvenance(
+            driveId: $event->node->driveId,
+            nodeId: $event->node->id,
+            tenantKey: $scope['tenant_id'],
+            projectScope: $scope['project_scope'],
+            minGeneration: $event->epoch,
+        );
+    }
+
     public function handleNodeRestored(NodeRestored $event): void
     {
         if ($event->node->kind !== NodeKind::Document) {
@@ -136,6 +150,87 @@ final readonly class IndexText
         }
 
         return $this->publishSnapshot($tenantKey, $projectScope, $snapshot, $minGeneration);
+    }
+
+    /**
+     * Refresh projection head provenance (node_id, revision_id, publication_state) after a named
+     * revision checkpoint without re-reading or modifying indexed text blocks when content is unchanged.
+     */
+    public function refreshHeadProvenance(
+        string|int $driveId,
+        string|int $nodeId,
+        int|string $tenantKey,
+        string $projectScope,
+        ?int $minGeneration = null,
+    ): void {
+        $snapshot = Tenancy::without(fn (): ?DocumentSnapshot => $this->loadSnapshot($driveId, $nodeId));
+        if ($snapshot === null) {
+            return;
+        }
+
+        $documentKey = Identity::key($snapshot->documentId);
+        if ($documentKey === null) {
+            return;
+        }
+
+        $headsTable = $this->vaulterDbOptions->table('ai_text_projection_heads');
+        $nodeKey = Identity::key($snapshot->nodeId);
+        $revisionKey = $snapshot->headRevisionId !== null ? Identity::key($snapshot->headRevisionId) : null;
+        $publicationState = (! $snapshot->dirty && $revisionKey !== null) ? 'published' : 'draft';
+
+        $needsFullPublish = $this->database->transaction(function () use (
+            $tenantKey,
+            $projectScope,
+            $snapshot,
+            $documentKey,
+            $minGeneration,
+            $headsTable,
+            $nodeKey,
+            $revisionKey,
+            $publicationState,
+        ): bool {
+            $conn = $this->database->connection();
+            $this->database->advisoryLock("vaulter-ai:text-projection:{$tenantKey}:{$projectScope}:{$snapshot->documentId}");
+
+            $head = $conn->table($headsTable)
+                ->where('tenant_id', $tenantKey)
+                ->where('project_scope', $projectScope)
+                ->where('document_id', $documentKey)
+                ->lockForUpdate()
+                ->first(['source_generation', 'source_position']);
+
+            if ($head === null) {
+                return true;
+            }
+
+            $headGen = QueryRecord::int($head, 'source_generation');
+            $headPos = QueryRecord::int($head, 'source_position');
+            if (($minGeneration !== null && $headGen > $minGeneration) || $headGen > $snapshot->epoch) {
+                return false;
+            }
+            if ($headGen < $snapshot->epoch || $headPos < $snapshot->stateVersion) {
+                return true;
+            }
+            if ($headPos > $snapshot->stateVersion) {
+                return false;
+            }
+
+            $conn->table($headsTable)
+                ->where('tenant_id', $tenantKey)
+                ->where('project_scope', $projectScope)
+                ->where('document_id', $documentKey)
+                ->update([
+                    'node_id' => $nodeKey,
+                    'revision_id' => $revisionKey,
+                    'publication_state' => $publicationState,
+                ]);
+
+            return false;
+        });
+
+        if ($needsFullPublish) {
+            $this->publishSnapshot($tenantKey, $projectScope, $snapshot, $minGeneration);
+        }
     }
 
     public function projectRestoredNode(
@@ -259,12 +354,16 @@ final readonly class IndexText
             $conn = $this->database->connection();
             $this->database->advisoryLock("vaulter-ai:text-projection:{$tenantKey}:{$projectScope}:{$snapshot->documentId}");
 
+            $nodeKey = Identity::key($snapshot->nodeId);
+            $revisionKey = $snapshot->headRevisionId !== null ? Identity::key($snapshot->headRevisionId) : null;
+            $publicationState = (! $snapshot->dirty && $revisionKey !== null) ? 'published' : 'draft';
+
             $head = $conn->table($headsTable)
                 ->where('tenant_id', $tenantKey)
                 ->where('project_scope', $projectScope)
                 ->where('document_id', $documentKey)
                 ->lockForUpdate()
-                ->first(['source_generation', 'source_position', 'build_id', 'projector_version']);
+                ->first(['source_generation', 'source_position', 'build_id', 'projector_version', 'node_id']);
 
             if ($head !== null) {
                 $headGen = QueryRecord::int($head, 'source_generation');
@@ -288,6 +387,7 @@ final readonly class IndexText
                         ! $forceRebuild
                         && $headPos === $snapshot->stateVersion
                         && $headProjVersion >= $projectorVersion
+                        && QueryRecord::raw($head, 'node_id') !== null
                     ) {
                         return null;
                     }
@@ -336,6 +436,9 @@ final readonly class IndexText
                 'document_id' => $documentKey,
             ];
             $values = [
+                'node_id' => $nodeKey,
+                'revision_id' => $revisionKey,
+                'publication_state' => $publicationState,
                 'source_generation' => $snapshot->epoch,
                 'source_position' => $snapshot->stateVersion,
                 'build_id' => $buildId,

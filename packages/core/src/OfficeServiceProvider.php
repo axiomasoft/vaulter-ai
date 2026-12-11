@@ -22,6 +22,8 @@ use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
 use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
+use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
+use Vaulter\Ai\Core\Contracts\SearchCitationProvider;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Contracts\WakeupTransport;
 use Vaulter\Ai\Core\Http\NullCallContextResolver;
@@ -31,6 +33,8 @@ use Vaulter\Ai\Core\Operations\Read;
 use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Operations\Search;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
+use Vaulter\Ai\Core\Persistence\AllowAllPublicationVisibilityPolicy;
+use Vaulter\Ai\Core\Persistence\CompositeSearchCitationProvider;
 use Vaulter\Ai\Core\Persistence\ConfigHostPolicy;
 use Vaulter\Ai\Core\Persistence\ConfigProviderSecretStore;
 use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;
@@ -100,6 +104,17 @@ final class OfficeServiceProvider extends ServiceProvider
 
         $this->app->scoped(HostPolicy::class, ConfigHostPolicy::class);
         $this->app->scopedIf(ProposalApprovalPolicy::class, DefaultProposalApprovalPolicy::class);
+        $this->app->scopedIf(PublicationVisibilityPolicy::class, AllowAllPublicationVisibilityPolicy::class);
+        $this->app->scopedIf(SearchCitationProvider::class, static function (Container $app): SearchCitationProvider {
+            $providers = [];
+            foreach ($app->tagged('office.search_citation_provider') as $provider) {
+                if ($provider instanceof SearchCitationProvider) {
+                    $providers[] = $provider;
+                }
+            }
+
+            return new CompositeSearchCitationProvider($providers);
+        });
         $this->app->scopedIf(ConfigProviderSecretStore::class);
         $this->app->scopedIf(DatabaseProviderSecretStore::class);
         $this->app->scopedIf(ProviderSecretStore::class, DatabaseProviderSecretStore::class);

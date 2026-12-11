@@ -8,6 +8,7 @@ use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
@@ -57,6 +58,7 @@ final readonly class TextReader implements ResourceReader
         private ConfigRepository $config,
         private ?LiveTextJournal $live = null,
         private ?OfficeRegistry $registry = null,
+        private ?PublicationVisibilityPolicy $publicationVisibility = null,
     ) {}
 
     public function resourceType(): ResourceType
@@ -137,7 +139,7 @@ final readonly class TextReader implements ResourceReader
             if ($projection !== null && ($afterReceipt === null || $liveReceipt !== null)) {
                 [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
 
-                return $this->serveFromLiveSnapshot($context, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $liveReceipt, $projection);
+                return $this->serveFromLiveSnapshot($context, $resource, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $liveReceipt, $projection);
             }
             if ($liveReceipt !== null) {
                 throw OfficeException::projectionPending();
@@ -172,7 +174,7 @@ final readonly class TextReader implements ResourceReader
             if ($useLiveFallback) {
                 [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
 
-                return $this->serveFromLiveSnapshot($context, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $requiredMarker);
+                return $this->serveFromLiveSnapshot($context, $resource, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $requiredMarker);
             }
             throw OfficeException::projectionPending();
         }
@@ -181,10 +183,12 @@ final readonly class TextReader implements ResourceReader
             if ($useLiveFallback) {
                 [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
 
-                return $this->serveFromLiveSnapshot($context, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $requiredMarker);
+                return $this->serveFromLiveSnapshot($context, $resource, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $requiredMarker);
             }
             throw OfficeException::projectionPending();
         }
+
+        $this->assertPublicationVisible($context, $resource, $head['publication_state']);
 
         return $this->serveFromProjection($context, $scope['tenant_id'], $scope['project_scope'], $documentKey, $resource, $meta->schemaVersion, $kind, $selector, $limit, $cursor, $requiredMarker);
     }
@@ -353,6 +357,7 @@ final readonly class TextReader implements ResourceReader
      */
     private function serveFromLiveSnapshot(
         CallContext $context,
+        ResourceEntry $resource,
         DocumentSnapshot $snapshot,
         array $blocks,
         string $kind,
@@ -362,6 +367,7 @@ final readonly class TextReader implements ResourceReader
         ?Marker $requiredMarker,
         ?Marker $position = null,
     ): ReadPage {
+        $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
         $marker = $position ?? new Marker($snapshot->epoch, $snapshot->stateVersion);
         $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
         $schemaRevision = (string) $snapshot->schemaVersion;
@@ -657,5 +663,17 @@ final readonly class TextReader implements ResourceReader
         }
 
         return $this->documents->in($drive->actingAs($context->actor))->content($resource->resourceId);
+    }
+
+    private function assertPublicationVisible(CallContext $context, ResourceEntry $resource, string $publicationState): void
+    {
+        if ($this->publicationVisibility !== null && ! $this->publicationVisibility->allows($context, $resource, $publicationState)) {
+            throw OfficeException::resourceUnavailable();
+        }
+    }
+
+    private static function publicationStateForSnapshot(DocumentSnapshot $snapshot): string
+    {
+        return (! $snapshot->dirty && $snapshot->headRevisionId !== null) ? 'published' : 'draft';
     }
 }

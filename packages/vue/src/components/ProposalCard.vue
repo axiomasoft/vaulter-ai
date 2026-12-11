@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import '../style.css'
-import type { ProposalCardMessages, ProposalDetails } from '../api/types'
+import type { NavigateRefPayload, ProposalCardMessages, ProposalDetails } from '../api/types'
 import ProposalDiffView from './ProposalDiffView.vue'
 
 const DEFAULT_MESSAGES: ProposalCardMessages = {
@@ -56,7 +56,60 @@ const m = computed<ProposalCardMessages>(() => ({
 
 const emit = defineEmits<{
   decide: [payload: { proposalId: string; digest: string; approved: boolean }]
+  'navigate-ref': [payload: NavigateRefPayload]
 }>()
+
+const hasReceiptPill = computed(() => Boolean(
+  props.proposal.execution.receipt_id
+  || props.proposal.execution.owner_key
+  || props.proposal.execution.marker,
+))
+
+const receiptMarkerLabel = computed(() => {
+  const marker = props.proposal.execution.marker
+  return marker ? `v${marker.generation}.${marker.position}` : null
+})
+
+const navTarget = computed<NavigateRefPayload | null>(() => {
+  const diff = props.proposal.diff
+  const resourceId = props.proposal.resource.resource_id
+  if (diff?.kind === 'text_replace' || diff?.kind === 'text_comment') {
+    return { resource_id: resourceId, block_id: diff.block_id }
+  }
+  if (diff?.kind === 'sheet_fill_formula') {
+    return {
+      resource_id: resourceId,
+      sheet_ref: {
+        sheet_id: diff.sheet_id,
+        table_id: diff.table_id,
+        column_id: diff.destination_column_id,
+      },
+    }
+  }
+  return null
+})
+
+const navCitation = computed<NavigateRefPayload | null>(() => {
+  const diff = props.proposal.diff
+  if (diff?.kind !== 'text_comment' || !diff.citation) {
+    return null
+  }
+  if (diff.citation.kind === 'sheet_ref') {
+    return {
+      resource_id: diff.citation.resource_id,
+      sheet_ref: {
+        sheet_id: diff.citation.sheet_id,
+        table_id: diff.citation.table_id,
+        row_id: diff.citation.row_id,
+        column_id: diff.citation.column_id,
+      },
+    }
+  }
+  return {
+    resource_id: diff.citation.resource_id,
+    block_id: diff.citation.block_id,
+  }
+})
 
 const humanStatusLabel = computed(() => {
   switch (props.proposal.approval.human_status) {
@@ -180,18 +233,65 @@ function submitDecision(approved: boolean): void {
       <ProposalDiffView :diff="proposal.diff" :summary="proposal.summary" />
     </slot>
 
+    <div
+      v-if="hasReceiptPill"
+      class="vai-proposal-card__receipt-pill"
+      data-testid="proposal-receipt-pill"
+      :data-verification-status="proposal.verification.status"
+    >
+      <span v-if="proposal.execution.receipt_id" data-testid="proposal-receipt-pill-id">
+        {{ m.receiptLabel }} <code>{{ proposal.execution.receipt_id }}</code>
+      </span>
+      <span v-if="proposal.execution.owner_key" data-testid="proposal-receipt-pill-owner">
+        · owner <code>{{ proposal.execution.owner_key }}</code>
+      </span>
+      <span v-if="receiptMarkerLabel" data-testid="proposal-receipt-pill-marker">
+        · <code>{{ receiptMarkerLabel }}</code>
+      </span>
+      <span data-testid="proposal-receipt-pill-verify">
+        · {{ verificationStatusLabel }}
+      </span>
+    </div>
+
+    <div v-if="navTarget || navCitation" class="vai-proposal-card__nav" data-testid="proposal-nav-links">
+      <button
+        v-if="navTarget"
+        type="button"
+        class="vai-btn vai-btn--link"
+        data-testid="proposal-nav-target"
+        data-action="navigate-ref"
+        @click="emit('navigate-ref', navTarget)"
+      >
+        Перейти к цели ({{ navTarget.block_id || navTarget.sheet_ref?.table_id || navTarget.resource_id }})
+      </button>
+      <button
+        v-if="navCitation"
+        type="button"
+        class="vai-btn vai-btn--link"
+        data-testid="proposal-nav-citation"
+        data-action="navigate-citation"
+        @click="emit('navigate-ref', navCitation)"
+      >
+        Перейти к источнику ({{ navCitation.block_id || navCitation.sheet_ref?.table_id || navCitation.resource_id }})
+      </button>
+    </div>
+
     <div v-if="proposal.execution.rejection_reason" class="vai-proposal-card__error vaulter-ai-banner vaulter-ai-banner--error" data-testid="proposal-owner-error">
       {{ m.ownerRejectionLabel }} <code>{{ proposal.execution.rejection_reason }}</code>
     </div>
 
-    <p v-if="proposal.compatibility?.state === 'conflict'" role="status">
+    <p v-if="proposal.compatibility?.state === 'conflict'" role="status" data-testid="proposal-compatibility-hint">
       Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.
+      <template v-if="proposal.compatibility.reason"> ({{ proposal.compatibility.reason }})</template>
+      <template v-if="proposal.compatibility.next_action === 'reread'"> [reread]</template>
     </p>
-    <p v-else-if="proposal.compatibility?.state === 'projection_pending'" role="status">
+    <p v-else-if="proposal.compatibility?.state === 'projection_pending'" role="status" data-testid="proposal-compatibility-hint">
       Ожидается обновление документа.
+      <template v-if="proposal.compatibility.reason"> ({{ proposal.compatibility.reason }})</template>
     </p>
-    <p v-else-if="proposal.compatibility?.state === 'unavailable'" role="status">
+    <p v-else-if="proposal.compatibility?.state === 'unavailable'" role="status" data-testid="proposal-compatibility-hint">
       Цель недоступна.
+      <template v-if="proposal.compatibility.reason"> ({{ proposal.compatibility.reason }})</template>
     </p>
 
     <footer class="vai-proposal-card__actions vaulter-ai-proposal-card__actions">

@@ -3,14 +3,20 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Config;
+use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\NextAction;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Protocol\WireValidator;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Documents\Projection\DefaultDocumentScopeResolver;
+use Vaulter\Ai\Sheets\Commands\FillFormula;
+use Vaulter\Ai\Sheets\Commands\FillFormulaAddition;
 use Vaulter\Ai\Sheets\Host\SheetResourceDirectory;
 use Vaulter\Ai\Sheets\Persistence\SheetsTransactionRunner;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
@@ -24,6 +30,9 @@ use Vaulter\Drive\Access\ValueObjects\Subject;
 use Vaulter\Drive\Data\Access\GrantInput;
 use Vaulter\Drive\Enums\Access\InheritanceRestriction;
 use Vaulter\Drive\Facades\Vaulter;
+use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\Sheets\Contracts\WorkbookOperations;
+use Vaulter\Sheets\Data\WorkbookCommand;
 
 uses(OfficeTestCase::class);
 
@@ -188,4 +197,95 @@ test('spreadsheet search, read, describe, prepare, commit, status, and verify en
         $txRan = true;
     }, tenantId: '61');
     expect($txRan)->toBeTrue();
+});
+
+test('SheetCommandWriteCapability memoizes WorkbookOperations::catalog per context and resource across descriptors', function (): void {
+    $fixture = new SheetCommandFixture($this->app, automatic: true);
+    $realOps = $this->app->make(WorkbookOperations::class);
+    $catalogCalls = 0;
+    $this->app->instance(WorkbookOperations::class, new class($realOps, $catalogCalls) implements WorkbookOperations
+    {
+        public function __construct(
+            private readonly WorkbookOperations $inner,
+            private int &$catalogCalls,
+        ) {}
+
+        public function catalog(DriveContext $context, string $node): array
+        {
+            $this->catalogCalls++;
+
+            return $this->inner->catalog($context, $node);
+        }
+
+        public function readTable(DriveContext $context, string $node, string $table, ?array $columns = null, ?array $rowIds = null): array
+        {
+            return $this->inner->readTable($context, $node, $table, $columns, $rowIds);
+        }
+
+        public function prepareFormula(DriveContext $context, string $node, string $table, string $destination, string $left, string $right, string $scope): array
+        {
+            return $this->inner->prepareFormula($context, $node, $table, $destination, $left, $right, $scope);
+        }
+
+        public function commit(DriveContext $context, string $node, WorkbookCommand $command): array
+        {
+            return $this->inner->commit($context, $node, $command);
+        }
+
+        public function status(DriveContext $context, string $node, string $command): array
+        {
+            return $this->inner->status($context, $node, $command);
+        }
+
+        public function verify(DriveContext $context, string $node, string $command): array
+        {
+            return $this->inner->verify($context, $node, $command);
+        }
+    });
+
+    $entry = $this->app->make(ResourceDirectory::class)->findAccessible($fixture->context, $fixture->node->id, 'view');
+    expect($entry)->not->toBeNull();
+
+    $capability = $this->app->make(CommandWriteCapability::class);
+    $registry = $this->app->make(OfficeRegistry::class);
+    $d1 = $registry->command(FillFormula::COMMAND)?->descriptor();
+    $d2 = $registry->command(FillFormulaAddition::COMMAND)?->descriptor();
+    expect($d1)->not->toBeNull()->and($d2)->not->toBeNull();
+
+    expect($capability->canWrite($fixture->context, $entry, $d1))->toBeTrue();
+    expect($capability->canWrite($fixture->context, $entry, $d2))->toBeBool();
+    expect($capability->canWrite($fixture->context, $entry, $d1))->toBeTrue();
+    expect($catalogCalls)->toBe(1);
+});
+
+test('office.search with search_citations returns authorized sheet_ref column/table matches', function (): void {
+    $fixture = new SheetCommandFixture($this->app, automatic: true);
+    Config::set('vaulter-ai.profiles.sheets.additional_read_selectors', ['search_citations']);
+
+    $payload = json_decode(json_encode($fixture->catalog()['workbook'], JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+    $authorizedSheet = Documents::in($fixture->drive)->create('Расходы План', 'vaulter/spreadsheet', $payload);
+
+    $secretFolder = $fixture->drive->folders()->create('LockedSheets');
+    $fixture->drive->access()->restrictInheritance($secretFolder->id, InheritanceRestriction::Empty);
+    $hiddenSheet = Documents::in($fixture->drive)->create('Расходы Секретные', 'vaulter/spreadsheet', $payload, $secretFolder->id);
+
+    $res = $fixture->call(OfficeOperation::Search, [
+        'query' => 'Расходы',
+        'resource_type' => 'sheet',
+        'limit' => 10,
+    ]);
+
+    expect($res->ok)->toBeTrue();
+    $ids = array_map(static fn (stdClass $i): string => $i->resource_id, $res->result?->items ?? []);
+    expect($ids)->toBe([$authorizedSheet->id])
+        ->and($ids)->not->toContain($hiddenSheet->id);
+
+    $item = $res->result->items[0];
+    expect($item->matches)->toBeArray()
+        ->and($item->matches[0]->kind)->toBe('sheet_ref')
+        ->and($item->matches[0]->sheet_id)->toBeString()
+        ->and($item->matches[0]->table_id)->toBeString();
+
+    $validator = $this->app->make(WireValidator::class)->withFeatures(['search_citations']);
+    expect($validator->isValidMessage($res->toStdClass()))->toBeTrue();
 });

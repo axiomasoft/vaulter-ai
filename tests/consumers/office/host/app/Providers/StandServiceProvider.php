@@ -735,7 +735,7 @@ final class StandServiceProvider extends ServiceProvider
                         return new ToolCall('stand_tc_prepare', 'office_prepare', $isSheet
                             ? [
                                 'resource_id' => (string) $runCtx->resource_id,
-                                'command' => 'sheet.fill_formula@2',
+                                'command' => 'sheet.fill_formula@1',
                                 'read_token' => (string) ($latest(OfficeOperation::Read)['result']['read_token'] ?? ''),
                                 'arguments' => [
                                     'sheet_id' => 'expenses',

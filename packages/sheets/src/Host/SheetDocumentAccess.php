@@ -10,6 +10,8 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Documents\Data\Documents\DocumentMetadata;
+use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Vaulter;
 
@@ -21,6 +23,7 @@ final readonly class SheetDocumentAccess
     public function __construct(
         private Vaulter $vaulter,
         private ResourceDirectory $directory,
+        private ?DocumentsManager $documents = null,
     ) {}
 
     public function resource(CallContext $context, string $resourceId, string $permission = 'view'): ResourceEntry
@@ -55,5 +58,14 @@ final readonly class SheetDocumentAccess
     public function workbooks(CallContext $context, ResourceEntry $resource): DriveWorkbookOperations
     {
         return $this->drive($context, $resource)->extension(DriveWorkbookOperations::class);
+    }
+
+    public function metadata(CallContext $context, ResourceEntry $resource): ?DocumentMetadata
+    {
+        if ($this->documents === null) {
+            return null;
+        }
+
+        return $this->documents->in($this->drive($context, $resource))->metadata($resource->resourceId);
     }
 }

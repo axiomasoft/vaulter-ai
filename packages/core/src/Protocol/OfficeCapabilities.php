@@ -8,6 +8,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ResolvesResourceWriteMode;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
@@ -94,8 +95,11 @@ final readonly class OfficeCapabilities
      *   version: int,
      *   resource_id: string,
      *   resource_type: string,
+     *   write_mode: string,
+     *   read_only: bool,
      *   selectors: list<string>,
      *   commands: list<string>,
+     *   command_permissions: array<string, string>,
      *   operations: list<string>,
      *   limits: array{read_max_rows: int, read_max_bytes: int, range_max_cells: ?int}
      * }
@@ -123,6 +127,7 @@ final readonly class OfficeCapabilities
         }
 
         $commands = [];
+        $commandPermissions = [];
         $permCache = ['view' => true];
         foreach ($this->registry->allowedDescriptors($context, $this->policy, $entry, $this->writeCapability) as $descriptor) {
             $perm = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
@@ -131,9 +136,16 @@ final readonly class OfficeCapabilities
             }
             if ($permCache[$perm]) {
                 $commands[] = $descriptor->command;
+                $commandPermissions[$descriptor->command] = $perm;
             }
         }
         $commands = array_values(array_unique($commands));
+        $readOnly = $commands === [];
+        $rawMode = $entry->writeMode;
+        if ($rawMode === null && $this->writeCapability instanceof ResolvesResourceWriteMode) {
+            $rawMode = $this->writeCapability->writeMode($context, $entry);
+        }
+        $writeMode = $readOnly ? 'read_only' : ($rawMode === 'journal' ? 'journal' : 'snapshot');
 
         $operations = [OfficeOperation::Read->value];
         if ($commands !== []) {
@@ -148,8 +160,11 @@ final readonly class OfficeCapabilities
             'version' => 1,
             'resource_id' => $entry->resourceId,
             'resource_type' => $entry->resourceType->value,
+            'write_mode' => $writeMode,
+            'read_only' => $readOnly,
             'selectors' => $selectors,
             'commands' => $commands,
+            'command_permissions' => $commandPermissions,
             'operations' => $operations,
             'limits' => $this->limits($selectors),
         ];

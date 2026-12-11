@@ -22,6 +22,7 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
 use Vaulter\Ai\Documents\Data\OwnerCommandState;
+use Vaulter\Ai\Documents\Writing\DocumentCommentOwner;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Database\VaulterDatabase;
@@ -42,7 +43,7 @@ final readonly class TextCommands
     public function lookup(BoundOwnerRoute $bound): ?OwnerCommandState
     {
         $route = $bound->route;
-        if ($route->ownerKey !== SingleTextOwner::KEY) {
+        if (! in_array($route->ownerKey, [SingleTextOwner::KEY, DocumentCommentOwner::KEY], true)) {
             return null;
         }
         $row = $this->database->connection()->table($this->vaulterDbOptions->table('ai_text_commands'))->useWritePdo()

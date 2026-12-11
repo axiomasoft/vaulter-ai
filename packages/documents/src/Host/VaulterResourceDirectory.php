@@ -6,6 +6,7 @@ namespace Vaulter\Ai\Documents\Host;
 
 use Generator;
 use Illuminate\Contracts\Auth\Access\Authorizable;
+use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
@@ -38,6 +39,7 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
         private DocumentScopeResolver $scopes,
         private TextProjectionReader $projection,
         private VaulterDatabase $vaulterDb,
+        private ?PublicationVisibilityPolicy $publicationVisibility = null,
     ) {}
 
     /**
@@ -62,95 +64,104 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
 
         foreach ($this->candidateDrives($context, $actor) as $drive) {
             $acting = $drive->actingAs($actor);
+            $scope = $this->scopes->forContext($context, $drive->snapshot()->id);
+
+            /**
+             * @var array<string, array{
+             *   document_id: string|int,
+             *   node_id: string|int|null,
+             *   revision_id: string|int|null,
+             *   publication_state: string,
+             *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
+             * }> $provenanceByNode
+             */
+            $provenanceByNode = [];
+            /**
+             * @var array<string, array{
+             *   document_id: string|int,
+             *   node_id: string|int|null,
+             *   revision_id: string|int|null,
+             *   publication_state: string,
+             *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
+             * }> $legacyByDoc
+             */
+            $legacyByDoc = [];
+
+            if ($trimmed !== '' && $searchTextProjection) {
+                foreach ($this->projection->searchMatchingProvenance(
+                    tenantKey: $scope['tenant_id'],
+                    projectScope: $scope['project_scope'],
+                    query: $trimmed,
+                    limit: null,
+                ) as $hit) {
+                    if ($hit['node_id'] !== null) {
+                        $provenanceByNode[(string) $hit['node_id']] = $hit;
+                    } else {
+                        $legacyByDoc[(string) $hit['document_id']] = $hit;
+                    }
+                }
+            }
 
             // 1. Filename / title matches through Drive public search API.
-            $cursor = null;
-            do {
-                try {
-                    $page = $acting->nodes()->search(
-                        $query,
-                        SearchOptions::make()->perPage(min(200, max(20, $maxCandidates)))->cursor($cursor),
-                    );
-                } catch (\Throwable) {
-                    break;
-                }
+            $this->collectTitleMatches($acting, $context, $scope, $query, $resourceType, $maxCandidates, $provenanceByNode, $found);
+            if (count($found) >= $maxCandidates) {
+                return array_values($found);
+            }
 
-                foreach ($page->items as $node) {
-                    /** @var NodeSnapshot $node */
+            if ($trimmed === '') {
+                continue;
+            }
+
+            // 2. Full-text projection provenance matches resolved directly via node_id (O(1) queries).
+            $pendingNodeIds = [];
+            foreach ($provenanceByNode as $nodeId => $hit) {
+                if (! isset($found[$nodeId])) {
+                    $pendingNodeIds[$nodeId] = $hit;
+                }
+            }
+
+            $needsUnicodeFallback = ! $isPgsql && preg_match('/[^\x00-\x7F]/', $trimmed) === 1;
+
+            if ($pendingNodeIds !== [] && count($pendingNodeIds) <= 8 && ! $needsUnicodeFallback) {
+                foreach ($pendingNodeIds as $nodeId => $hit) {
+                    $node = $this->findAuthorizedNode($acting, $nodeId);
+                    if ($node === null) {
+                        continue;
+                    }
                     $entry = $this->toEntry($node);
-                    if ($entry !== null && ($resourceType === null || $entry->resourceType === $resourceType)) {
-                        $found[$entry->resourceId] = $entry;
-                        if (count($found) >= $maxCandidates) {
-                            return array_values($found);
-                        }
+                    if ($entry === null || ($resourceType !== null && $entry->resourceType !== $resourceType)) {
+                        continue;
+                    }
+                    $enriched = $this->withEntryMetadata($entry, $hit['publication_state'], $hit['matches']);
+                    if (! $this->allowsPublication($context, $enriched, $hit['publication_state'])) {
+                        continue;
+                    }
+                    $found[$enriched->resourceId] = $enriched;
+                    if (count($found) >= $maxCandidates) {
+                        return array_values($found);
                     }
                 }
-                $cursor = $page->nextCursor;
-            } while ($cursor !== null);
+            } elseif ($pendingNodeIds !== [] || $needsUnicodeFallback) {
+                $this->collectFromDriveScan(
+                    acting: $acting,
+                    context: $context,
+                    scope: $scope,
+                    queryLower: $needsUnicodeFallback ? mb_strtolower($trimmed) : null,
+                    resourceType: $resourceType,
+                    maxCandidates: $maxCandidates,
+                    provenanceByNode: $provenanceByNode,
+                    found: $found,
+                );
+                if (count($found) >= $maxCandidates) {
+                    return array_values($found);
+                }
+            }
 
-            // 2. Full-text projection matches (+ Unicode case-insensitive title fallback on non-PG drivers)
-            // over authorized visible documents.
-            if ($trimmed !== '') {
-                $scope = $this->scopes->forContext($context, $drive->snapshot()->id);
-                $matchingDocIds = $searchTextProjection
-                    ? $this->projection->searchMatchingDocumentIds(
-                        $scope['tenant_id'],
-                        $scope['project_scope'],
-                        $trimmed,
-                    )
-                    : [];
-
-                if ($matchingDocIds !== [] || ! $isPgsql) {
-                    $docSet = [];
-                    foreach ($matchingDocIds as $docId) {
-                        $docSet[(string) $docId] = true;
-                    }
-                    $remainingDocs = $docSet;
-                    $queryLower = mb_strtolower($trimmed);
-
-                    foreach ($this->visibleDocuments($acting) as $node) {
-                        if (isset($found[$node->id])) {
-                            continue;
-                        }
-
-                        $entry = $this->toEntry($node);
-                        if ($entry === null || ($resourceType !== null && $entry->resourceType !== $resourceType)) {
-                            continue;
-                        }
-
-                        if (! $isPgsql && str_contains(mb_strtolower($node->name), $queryLower)) {
-                            $found[$entry->resourceId] = $entry;
-                            if (count($found) >= $maxCandidates) {
-                                return array_values($found);
-                            }
-
-                            continue;
-                        }
-
-                        if ($docSet === []) {
-                            continue;
-                        }
-
-                        // Only the document id is needed to match the projection hits; the
-                        // metadata read skips the stored state and the content egress gate.
-                        try {
-                            $metadata = $this->documents->in($acting)->metadata($node->id);
-                        } catch (\Throwable) {
-                            continue;
-                        }
-
-                        $docKey = (string) (Identity::key($metadata->documentId) ?? $metadata->documentId);
-                        if (isset($docSet[$docKey])) {
-                            unset($remainingDocs[$docKey]);
-                            $found[$entry->resourceId] = $entry;
-                            if (count($found) >= $maxCandidates) {
-                                return array_values($found);
-                            }
-                            if ($isPgsql && $remainingDocs === []) {
-                                break;
-                            }
-                        }
-                    }
+            // 3. Rare pre-migration projection heads without node_id only.
+            if ($legacyByDoc !== []) {
+                $this->collectLegacyDocMatches($acting, $context, $resourceType, $maxCandidates, $legacyByDoc, $found);
+                if (count($found) >= $maxCandidates) {
+                    return array_values($found);
                 }
             }
         }
@@ -187,6 +198,10 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
 
         // Resolve the caller's drives once for the whole batch, not once per id.
         $drives = $this->candidateDrives($context, $actor);
+        if ($permission === Ability::View->value && count($resourceIds) > 8) {
+            return $this->batchFindViewAccessible($drives, $actor, $resourceIds);
+        }
+
         $result = [];
         foreach ($resourceIds as $resourceId) {
             $entry = $this->findIn($drives, $actor, $resourceId, $permission);
@@ -196,6 +211,287 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
         }
 
         return $result;
+    }
+
+    /**
+     * @param  list<DriveHandle>  $drives
+     * @param  list<string>  $resourceIds
+     * @return array<string, ResourceEntry>
+     */
+    private function batchFindViewAccessible(array $drives, Authorizable $actor, array $resourceIds): array
+    {
+        $pending = array_flip($resourceIds);
+        $matchedById = [];
+
+        foreach ($drives as $drive) {
+            $acting = $drive->actingAs($actor);
+            $cursor = null;
+            do {
+                try {
+                    $page = $acting->nodes()->search(
+                        '',
+                        SearchOptions::make()->perPage(200)->cursor($cursor),
+                    );
+                } catch (\Throwable) {
+                    break;
+                }
+
+                foreach ($page->items as $node) {
+                    /** @var NodeSnapshot $node */
+                    if (! isset($pending[$node->id])) {
+                        continue;
+                    }
+                    $entry = $this->toEntry($node);
+                    unset($pending[$node->id]);
+                    if ($entry !== null) {
+                        $matchedById[$entry->resourceId] = $entry;
+                    }
+                    if ($pending === []) {
+                        break 2;
+                    }
+                }
+                $cursor = $page->nextCursor;
+            } while ($cursor !== null);
+        }
+
+        $ordered = [];
+        foreach ($resourceIds as $resourceId) {
+            if (isset($matchedById[$resourceId])) {
+                $ordered[$resourceId] = $matchedById[$resourceId];
+            }
+        }
+
+        return $ordered;
+    }
+
+    /**
+     * @param  array{tenant_id: int|string, project_scope: string}  $scope
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, ResourceEntry>  $found
+     */
+    private function collectTitleMatches(
+        DriveHandle $acting,
+        CallContext $context,
+        array $scope,
+        string $query,
+        ?ResourceType $resourceType,
+        int $maxCandidates,
+        array $provenanceByNode,
+        array &$found,
+    ): void {
+        $cursor = null;
+        do {
+            try {
+                $page = $acting->nodes()->search(
+                    $query,
+                    SearchOptions::make()->perPage(min(200, max(20, $maxCandidates)))->cursor($cursor),
+                );
+            } catch (\Throwable) {
+                break;
+            }
+
+            $pageEntries = [];
+            foreach ($page->items as $node) {
+                /** @var NodeSnapshot $node */
+                $entry = $this->toEntry($node);
+                if ($entry !== null && ($resourceType === null || $entry->resourceType === $resourceType)) {
+                    $pageEntries[] = $entry;
+                }
+            }
+
+            $this->appendFilteredEntries($context, $scope, $pageEntries, $provenanceByNode, $maxCandidates, $found);
+            if (count($found) >= $maxCandidates) {
+                return;
+            }
+            $cursor = $page->nextCursor;
+        } while ($cursor !== null);
+    }
+
+    /**
+     * @param  array{tenant_id: int|string, project_scope: string}  $scope
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, ResourceEntry>  $found
+     */
+    private function collectFromDriveScan(
+        DriveHandle $acting,
+        CallContext $context,
+        array $scope,
+        ?string $queryLower,
+        ?ResourceType $resourceType,
+        int $maxCandidates,
+        array $provenanceByNode,
+        array &$found,
+    ): void {
+        $cursor = null;
+        do {
+            try {
+                $page = $acting->nodes()->search(
+                    '',
+                    SearchOptions::make()->perPage(min(200, max(50, $maxCandidates)))->cursor($cursor),
+                );
+            } catch (\Throwable) {
+                break;
+            }
+
+            $candidates = [];
+            foreach ($page->items as $node) {
+                /** @var NodeSnapshot $node */
+                $entry = $this->toEntry($node);
+                if ($entry === null || ($resourceType !== null && $entry->resourceType !== $resourceType)) {
+                    continue;
+                }
+                $isProvenanceHit = isset($provenanceByNode[$entry->resourceId]);
+                $isTitleHit = $queryLower !== null && str_contains(mb_strtolower($entry->title), $queryLower);
+                if ($isProvenanceHit || $isTitleHit) {
+                    $candidates[] = $entry;
+                }
+            }
+
+            $this->appendFilteredEntries($context, $scope, $candidates, $provenanceByNode, $maxCandidates, $found);
+            if (count($found) >= $maxCandidates) {
+                return;
+            }
+            $cursor = $page->nextCursor;
+        } while ($cursor !== null);
+    }
+
+    /**
+     * @param  list<ResourceEntry>  $entries
+     * @param  array{tenant_id: int|string, project_scope: string}  $scope
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, ResourceEntry>  $found
+     */
+    private function appendFilteredEntries(
+        CallContext $context,
+        array $scope,
+        array $entries,
+        array $provenanceByNode,
+        int $maxCandidates,
+        array &$found,
+    ): void {
+        if ($entries === []) {
+            return;
+        }
+
+        $missingTextIds = [];
+        foreach ($entries as $entry) {
+            if ($entry->resourceType === ResourceType::Text && ! isset($provenanceByNode[$entry->resourceId])) {
+                $missingTextIds[] = $entry->resourceId;
+            }
+        }
+
+        $heads = $missingTextIds !== []
+            ? $this->projection->headsByNodeIds($scope['tenant_id'], $scope['project_scope'], $missingTextIds)
+            : [];
+
+        foreach ($entries as $entry) {
+            $prov = $provenanceByNode[$entry->resourceId] ?? null;
+            $pubState = $prov['publication_state'] ?? ($heads[$entry->resourceId]['publication_state'] ?? 'published');
+            $matches = $prov['matches'] ?? [];
+
+            $enriched = $this->withEntryMetadata($entry, $entry->resourceType === ResourceType::Text ? $pubState : null, $matches);
+            if (! $this->allowsPublication($context, $enriched, $pubState)) {
+                continue;
+            }
+
+            $existing = $found[$enriched->resourceId] ?? null;
+            if ($existing !== null && ! isset($existing->metadata['search_matches']) && $matches !== []) {
+                $found[$enriched->resourceId] = $enriched;
+            } elseif ($existing === null) {
+                $found[$enriched->resourceId] = $enriched;
+                if (count($found) >= $maxCandidates) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $legacyByDoc
+     * @param  array<string, ResourceEntry>  $found
+     */
+    private function collectLegacyDocMatches(
+        DriveHandle $acting,
+        CallContext $context,
+        ?ResourceType $resourceType,
+        int $maxCandidates,
+        array $legacyByDoc,
+        array &$found,
+    ): void {
+        $remaining = $legacyByDoc;
+        foreach ($this->visibleDocuments($acting) as $node) {
+            $entry = $this->toEntry($node);
+            if ($entry === null || $entry->resourceType !== ResourceType::Text || ($resourceType !== null && $resourceType !== ResourceType::Text)) {
+                continue;
+            }
+            try {
+                $metadata = $this->documents->in($acting)->metadata($node->id);
+            } catch (\Throwable) {
+                continue;
+            }
+            $docKey = (string) (Identity::key($metadata->documentId) ?? '');
+            if ($docKey !== '' && isset($remaining[$docKey])) {
+                $hit = $remaining[$docKey];
+                unset($remaining[$docKey]);
+                $enriched = $this->withEntryMetadata($entry, $hit['publication_state'], $hit['matches']);
+                if ($this->allowsPublication($context, $enriched, $hit['publication_state'])) {
+                    $found[$enriched->resourceId] = $enriched;
+                    if (count($found) >= $maxCandidates) {
+                        return;
+                    }
+                }
+            }
+            if ($remaining === []) {
+                return;
+            }
+        }
+    }
+
+    private function findAuthorizedNode(DriveHandle $acting, string $nodeId): ?NodeSnapshot
+    {
+        try {
+            return $acting->nodes()->find($nodeId);
+        } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
+            return null;
+        }
+    }
+
+    private function allowsPublication(CallContext $context, ResourceEntry $entry, string $publicationState): bool
+    {
+        if ($this->publicationVisibility === null) {
+            return true;
+        }
+
+        return $this->publicationVisibility->allows($context, $entry, $publicationState);
+    }
+
+    /**
+     * @param  list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>  $matches
+     */
+    private function withEntryMetadata(ResourceEntry $entry, ?string $publicationState, array $matches = []): ResourceEntry
+    {
+        if ($publicationState === null && $matches === []) {
+            return $entry;
+        }
+
+        $metadata = $entry->metadata;
+        if ($publicationState !== null) {
+            $metadata['publication_state'] = $publicationState;
+        }
+        if ($matches !== []) {
+            $metadata['search_matches'] = $matches;
+        }
+
+        return new ResourceEntry(
+            resourceId: $entry->resourceId,
+            resourceType: $entry->resourceType,
+            title: $entry->title,
+            writeMode: $entry->writeMode,
+            schemaRevision: $entry->schemaRevision,
+            driveId: $entry->driveId,
+            sortKey: $entry->sortKey,
+            metadata: $metadata,
+        );
     }
 
     /** @param  list<DriveHandle>  $drives */

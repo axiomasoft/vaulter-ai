@@ -34,7 +34,7 @@ Start with [docs/index.md](docs/index.md):
 [configuration](docs/reference/configuration.md),
 [HTTP API](docs/reference/http-api.md),
 [errors](docs/reference/errors.md),
-[security](docs/security/overview.md).
+[security](docs/security/overview.md). The [virtual office roadmap](OFFICE-ROADMAP.md) covers the next product milestones.
 
 ## Requirements
 

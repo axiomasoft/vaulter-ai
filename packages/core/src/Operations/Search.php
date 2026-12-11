@@ -7,7 +7,9 @@ namespace Vaulter\Ai\Core\Operations;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use JsonException;
 use stdClass;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Contracts\SearchCitationProvider;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
@@ -27,6 +29,8 @@ final readonly class Search
         private ResourceDirectory $directory,
         private SearchPages $pages,
         private ConfigRepository $config,
+        private ?HostPolicy $policy = null,
+        private ?SearchCitationProvider $citationProvider = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -81,6 +85,8 @@ final readonly class Search
         $maxCandidates = $this->intLimit('search_max_candidates', 500);
         $ttlSeconds = $this->intLimit('search_page_ttl_seconds', 900);
 
+        /** @var array<string, ResourceEntry> $candidatesById */
+        $candidatesById = [];
         if ($cursor !== null) {
             $page = $this->pages->readPageByCursor(
                 context: $context,
@@ -101,6 +107,10 @@ final readonly class Search
                 throw OfficeException::limitExceeded('Search matches exceed maximum snapshot candidates; narrow query.');
             }
 
+            foreach ($candidates as $candidate) {
+                $candidatesById[$candidate->resourceId] = $candidate;
+            }
+
             $sorted = $this->sortDeterministically($candidates);
             $page = $this->pages->createAndReadFirstPage(
                 context: $context,
@@ -112,12 +122,42 @@ final readonly class Search
             );
         }
 
+        $profile = $this->policy?->profile($context);
+        $withCitations = $profile !== null && in_array('search_citations', $profile->additionalReadSelectors, true);
+        $providerCitations = $withCitations && $this->citationProvider !== null && $page['items'] !== []
+            ? $this->citationProvider->citationsFor($context, $query, $page['items'])
+            : [];
+
         $items = array_map(
-            static fn (ResourceEntry $entry): stdClass => (object) [
-                'resource_id' => $entry->resourceId,
-                'resource_type' => $entry->resourceType->value,
-                'title' => $entry->title,
-            ],
+            static function (ResourceEntry $entry) use ($withCitations, $candidatesById, $providerCitations): stdClass {
+                $obj = (object) [
+                    'resource_id' => $entry->resourceId,
+                    'resource_type' => $entry->resourceType->value,
+                    'title' => $entry->title,
+                ];
+
+                if ($withCitations) {
+                    $metaMatches = $candidatesById[$entry->resourceId]->metadata['search_matches']
+                        ?? $entry->metadata['search_matches']
+                        ?? [];
+                    $merged = [];
+                    if (is_array($metaMatches)) {
+                        foreach ($metaMatches as $match) {
+                            if (is_array($match)) {
+                                $merged[] = (object) $match;
+                            }
+                        }
+                    }
+                    foreach ($providerCitations[$entry->resourceId] ?? [] as $match) {
+                        $merged[] = (object) $match;
+                    }
+                    if ($merged !== []) {
+                        $obj->matches = array_slice($merged, 0, 10);
+                    }
+                }
+
+                return $obj;
+            },
             $page['items'],
         );
 

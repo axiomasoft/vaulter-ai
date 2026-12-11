@@ -88,6 +88,8 @@ final readonly class OfficeCapabilitiesController
             );
         }
 
+        $data['command_permissions'] = (object) $data['command_permissions'];
+
         return $this->respond(['data' => $data], 200);
     }
 

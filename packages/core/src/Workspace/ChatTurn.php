@@ -54,7 +54,7 @@ final readonly class ChatTurn
         }
         $lease = $this->runs->claimLease($context, $runId, ToolCallLedger::LEASE_SECONDS);
         if ($lease === null) {
-            return 5;
+            return 1;
         }
 
         Context::add([
