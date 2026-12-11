@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Mcp\Tests;
 
+use Illuminate\Support\Facades\Config;
+use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
@@ -72,4 +74,129 @@ test('ToolCatalog returns 3 read tools for C and 7 draft tools for A, hides offi
     expect($wrapRes->json('result.isError'))->toBeTrue()
         ->and($wrapRes->json('result.structuredContent.error.code'))->toBe('invalid_input')
         ->and($wrapRes->json('result.structuredContent.error.next_action'))->toBe('stop');
+});
+
+test('ToolCatalog includes feature-patched definitions in outputSchema alongside inputSchema', function (): void {
+    $fix = new McpTestFixture($this->app);
+    Config::set('vaulter-ai-sheets.range_read.enabled', true);
+    Config::set('vaulter-ai.profiles.sheets_mcp', [
+        'executor' => 'agentools',
+        'commands' => ['text.replace_exact@1', 'sheet.fill_formula@1', 'sheet.fill_formula@2'],
+        'additional_read_selectors' => ['sheet_range'],
+        'approval' => 'human',
+        'revision' => 'rev-sheets-1',
+    ]);
+    $sheetCtx = new CallContext(
+        $fix->office->context->tenantId,
+        $fix->office->context->projectScope,
+        $fix->office->context->effectiveSubject,
+        profile: 'sheets_mcp',
+        driveId: $fix->office->context->driveId,
+        actor: $fix->office->actor,
+    );
+    $fix->registerPrincipal('tok-sheets', 'grant-sheets', $sheetCtx, ['office.read', 'office.draft'], 'user-sheets');
+
+    $listBody = json_encode([
+        'jsonrpc' => '2.0',
+        'id' => 10,
+        'method' => 'tools/list',
+        'params' => ['_meta' => ['io.modelcontextprotocol/protocolVersion' => '2026-07-28', 'io.modelcontextprotocol/clientCapabilities' => new \stdClass]],
+    ], JSON_THROW_ON_ERROR);
+
+    $res = mcpPost($this, $listBody, ['Mcp-Method' => 'tools/list'], token: 'tok-sheets');
+    $res->assertOk();
+
+    $byName = [];
+    foreach ($res->json('result.tools') as $tool) {
+        $byName[$tool['name']] = $tool;
+    }
+
+    expect($byName)->toHaveKeys(['office_describe', 'office_read', 'office_prepare'])
+        ->and($byName['office_read']['inputSchema']['$defs'] ?? [])->toHaveKey('sheetRangeSelector')
+        ->and($byName['office_read']['outputSchema']['$defs'] ?? [])->toHaveKeys(['sheetRangeData', 'rangeCell'])
+        ->and($byName['office_prepare']['inputSchema']['$defs'] ?? [])->toHaveKey('formulaAddExpression')
+        ->and(json_encode($byName['office_describe']['outputSchema'], JSON_THROW_ON_ERROR))
+        ->toContain('sheet.fill_formula@2')
+        ->toContain('formula_and_values');
+});
+
+test('ToolCatalog and CallTool expose search_citations and text.add_comment@1 schemas and execute comment prepare', function (): void {
+    $fix = new McpTestFixture($this->app);
+    Config::set('vaulter-ai.profiles.citations_mcp', [
+        'executor' => 'agentools',
+        'commands' => ['text.replace_exact@1', 'text.add_comment@1'],
+        'additional_read_selectors' => ['search_citations'],
+        'approval' => 'human',
+        'revision' => 'rev-citations-1',
+    ]);
+    $ctx = new CallContext(
+        $fix->office->context->tenantId,
+        $fix->office->context->projectScope,
+        $fix->office->context->effectiveSubject,
+        profile: 'citations_mcp',
+        driveId: $fix->office->context->driveId,
+        actor: $fix->office->actor,
+    );
+    $fix->registerPrincipal('tok-cite', 'grant-cite', $ctx, ['office.read', 'office.draft'], 'user-cite');
+
+    $listRes = mcpPost($this, json_encode([
+        'jsonrpc' => '2.0',
+        'id' => 20,
+        'method' => 'tools/list',
+        'params' => ['_meta' => ['io.modelcontextprotocol/protocolVersion' => '2026-07-28', 'io.modelcontextprotocol/clientCapabilities' => new \stdClass]],
+    ], JSON_THROW_ON_ERROR), ['Mcp-Method' => 'tools/list'], token: 'tok-cite');
+    $listRes->assertOk();
+
+    $byName = [];
+    foreach ($listRes->json('result.tools') as $tool) {
+        $byName[$tool['name']] = $tool;
+    }
+
+    expect($byName['office_search']['outputSchema']['$defs'] ?? [])->toHaveKeys(['searchMatch', 'searchDocumentMatch', 'searchSheetMatch'])
+        ->and(json_encode($byName['office_search']['outputSchema'], JSON_THROW_ON_ERROR))->toContain('"matches"')
+        ->and($byName['office_prepare']['inputSchema']['$defs'] ?? [])->toHaveKeys(['textCommentCitation', 'textAddCommentArguments'])
+        ->and(json_encode($byName['office_describe']['outputSchema'], JSON_THROW_ON_ERROR))->toContain('text.add_comment@1');
+
+    // Read block via MCP to obtain valid read_token, then prepare text.add_comment@1 with document_block citation.
+    $readRes = mcpPost($this, json_encode([
+        'jsonrpc' => '2.0',
+        'id' => 21,
+        'method' => 'tools/call',
+        'params' => [
+            'name' => 'office_read',
+            'arguments' => ['resource_id' => $fix->office->node->id, 'selector' => ['kind' => 'text_block', 'block_id' => 'p42']],
+            '_meta' => ['io.modelcontextprotocol/protocolVersion' => '2026-07-28', 'io.modelcontextprotocol/clientCapabilities' => new \stdClass],
+        ],
+    ], JSON_THROW_ON_ERROR), ['Mcp-Method' => 'tools/call', 'Mcp-Name' => 'office_read'], token: 'tok-cite');
+    $readRes->assertOk();
+    $readToken = $readRes->json('result.structuredContent.result.read_token');
+    expect($readToken)->toBeString();
+
+    $prepRes = mcpPost($this, json_encode([
+        'jsonrpc' => '2.0',
+        'id' => 22,
+        'method' => 'tools/call',
+        'params' => [
+            'name' => 'office_prepare',
+            'arguments' => [
+                'resource_id' => $fix->office->node->id,
+                'command' => 'text.add_comment@1',
+                'read_token' => $readToken,
+                'arguments' => [
+                    'block_id' => 'p42',
+                    'body' => 'Check referenced block via MCP',
+                    'citation' => [
+                        'kind' => 'document_block',
+                        'resource_id' => $fix->office->node->id,
+                        'block_id' => 'p42',
+                    ],
+                ],
+            ],
+            '_meta' => ['io.modelcontextprotocol/protocolVersion' => '2026-07-28', 'io.modelcontextprotocol/clientCapabilities' => new \stdClass],
+        ],
+    ], JSON_THROW_ON_ERROR), ['Mcp-Method' => 'tools/call', 'Mcp-Name' => 'office_prepare'], token: 'tok-cite');
+    $prepRes->assertOk();
+    expect($prepRes->json('result.isError'))->toBeFalse()
+        ->and($prepRes->json('result.structuredContent.ok'))->toBeTrue()
+        ->and($prepRes->json('result.structuredContent.result.proposal_id'))->toBeString();
 });

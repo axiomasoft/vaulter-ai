@@ -12,10 +12,10 @@
     ],
     "require": {
         "php": ">=8.4 <8.7",
-        "axiomasoft/vaulter-ai-core": "self.version",
-        "axiomasoft/vaulter-ai-documents": "self.version",
-        "axiomasoft/vaulter-collaboration": "self.version",
-        "axiomasoft/vaulter-core": "self.version"
+        "axiomasoft/vaulter-ai-core": "^1.0",
+        "axiomasoft/vaulter-ai-documents": "^1.0",
+        "axiomasoft/vaulter-collaboration": "^1.0",
+        "axiomasoft/vaulter-core": "^1.0"
     },
     "autoload": {
         "psr-4": {

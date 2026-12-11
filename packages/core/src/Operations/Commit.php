@@ -108,7 +108,11 @@ final readonly class Commit
 
     private function editableResource(CommandScope $scope, StoredProposal $proposal): ResourceEntry
     {
-        $entry = $this->directory->findAccessible($scope->context, $scope->resourceId, 'edit');
+        $permission = $this->registry->command($proposal->plan->command)?->descriptor()->requiredPermission ?? 'edit';
+        if ($permission === '') {
+            $permission = 'edit';
+        }
+        $entry = $this->directory->findAccessible($scope->context, $scope->resourceId, $permission);
         if ($entry === null || ! $this->policy->allowsCommand($scope->context, $entry, $proposal->plan->command)) {
             throw OfficeException::resourceUnavailable();
         }

@@ -11,6 +11,7 @@ import type {
   PostChatMessageResult,
   ProposalDecisionResult,
   ProposalDetails,
+  ResourceCapabilities,
   ResumeRunOptions,
   RetryChatRunResult,
   RunDetails,
@@ -43,6 +44,8 @@ export class OfficeWorkspaceApiError extends Error {
 export interface OfficeWorkspaceClientOptions {
   baseUrl?: string
   workspacePrefix?: string
+  apiPrefix?: string
+  capabilitiesEndpoint?: string
   headers?: () => Record<string, string> | Promise<Record<string, string>>
   credentials?: RequestCredentials
   fetchImpl?: typeof fetch
@@ -60,6 +63,7 @@ export interface ConnectChatEventsOptions {
   maxReconnectDelayMs?: number
   onEvent: (event: ChatSseEvent) => void
   onReset?: () => void | Promise<void>
+  onClose?: () => void | Promise<void>
   onError?: (error: OfficeWorkspaceApiError) => void
   onOpen?: () => void | Promise<void>
 }
@@ -76,6 +80,7 @@ export interface OfficeWorkspaceClient {
   decideProposal(proposalId: string, input: DecideProposalInput): Promise<ProposalDecisionResult>
   getRun(runId: string): Promise<RunDetails>
   resumeRun(runId: string, options?: ResumeRunOptions): Promise<RunDetails>
+  getCapabilities?(resourceId: string, options?: { schemaFor?: string }): Promise<ResourceCapabilities>
 }
 
 export interface OfficeChatClient {
@@ -209,6 +214,8 @@ function normalizeSegment(value: string, fallback: string): string {
 export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOptions = {}): OfficeWorkspaceChatClient {
   const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '')
   const prefix = normalizeSegment(options.workspacePrefix ?? 'office', 'office')
+  const apiPrefix = normalizeSegment(options.apiPrefix ?? 'api/vaulter-ai/v1', 'api/vaulter-ai/v1')
+  const capabilitiesBase = (options.capabilitiesEndpoint ?? `${baseUrl}/${apiPrefix}/capabilities`).replace(/\/+$/, '')
   const rootPath = `${baseUrl}/${prefix}`
   const credentials = options.credentials ?? 'same-origin'
   const fetchFn = options.fetchImpl ?? globalThis.fetch
@@ -234,7 +241,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     return command
   }
 
-  async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function requestAbsoluteJson<T>(fullUrl: string, init: RequestInit = {}): Promise<T> {
     if (typeof fetchFn !== 'function') {
       throw new OfficeWorkspaceApiError('Fetch API is unavailable in this environment.', 0, 'temporarily_unavailable', true, 'retry')
     }
@@ -252,7 +259,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
       }
     }
 
-    const response = await fetchFn(`${rootPath}${path}`, {
+    const response = await fetchFn(fullUrl, {
       ...init,
       credentials,
       headers: {
@@ -285,6 +292,10 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     }
 
     return (parsed as { data: T }).data
+  }
+
+  async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return requestAbsoluteJson<T>(`${rootPath}${path}`, init)
   }
 
   return {
@@ -328,6 +339,14 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
           ...(resumeOptions.rereadOnly !== undefined ? { reread_only: resumeOptions.rereadOnly } : {}),
         }),
       })
+    },
+
+    async getCapabilities(resourceId: string, capOptions: { schemaFor?: string } = {}): Promise<ResourceCapabilities> {
+      const search = new URLSearchParams({ resource_id: resourceId })
+      if (capOptions.schemaFor) {
+        search.set('schema_for', capOptions.schemaFor)
+      }
+      return requestAbsoluteJson<ResourceCapabilities>(`${capabilitiesBase}?${search.toString()}`, { method: 'GET' })
     },
 
     async createChatSession(input: CreateChatSessionInput = {}): Promise<ChatSessionDetails> {
@@ -547,6 +566,11 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
             }
 
             if (resetTriggered || isClosed) {
+              return
+            }
+
+            await eventOptions.onClose?.()
+            if (isClosed) {
               return
             }
 

@@ -33,8 +33,11 @@ class _DiscoveryServer:
                         "version": 1,
                         "resource_id": rid,
                         "resource_type": "sheet",
+                        "write_mode": "snapshot",
+                        "read_only": False,
                         "selectors": ["sheet_catalog", "sheet_table", "sheet_range"],
                         "commands": ["sheet.fill_formula@1", "sheet.fill_formula@2"],
+                        "command_permissions": {"sheet.fill_formula@1": "edit", "sheet.fill_formula@2": "edit"},
                         "operations": [
                             "office.read",
                             "office.describe",
@@ -66,7 +69,56 @@ class _DiscoveryServer:
                     self._send(401, {}, b"Unauthorized")
 
             def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                decoded = json.loads(raw.decode("utf-8"))
                 server_ref.requests.append(("POST", self.path))
+                op = decoded.get("operation")
+                inp = decoded.get("input", {})
+                if op == "office.prepare":
+                    self._send(200, {}, json.dumps({
+                        "version": 1,
+                        "operation": "office.prepare",
+                        "ok": True,
+                        "result": {
+                            "proposal_id": "prop-cmt-1",
+                            "digest": "c" * 64,
+                            "command": inp.get("command"),
+                            "echo_arguments": inp.get("arguments"),
+                        },
+                    }).encode("utf-8"))
+                    return
+                if op == "office.search":
+                    self._send(200, {}, json.dumps({
+                        "version": 1,
+                        "operation": "office.search",
+                        "ok": True,
+                        "result": {
+                            "items": [
+                                {
+                                    "resource_id": "doc-1",
+                                    "resource_type": "text",
+                                    "title": "Contract",
+                                    "matches": [
+                                        {
+                                            "kind": "document_block",
+                                            "block_id": "p42",
+                                            "snippet": "Matched term",
+                                            "ordinal": 1,
+                                        }
+                                    ],
+                                },
+                                {
+                                    "resource_id": "sheet-1",
+                                    "resource_type": "sheet",
+                                    "title": "Budget",
+                                },
+                            ],
+                            "truncated": False,
+                            "next_cursor": None,
+                        },
+                    }).encode("utf-8"))
+                    return
                 self._send(500, {}, b"{}")
 
             def _send(self, status: int, headers: dict[str, str], body: bytes) -> None:
@@ -104,6 +156,9 @@ class CapabilitiesClientTest(unittest.TestCase):
         self.assertIsNotNone(caps)
         assert caps is not None
         self.assertEqual(caps["resource_id"], "book-17")
+        self.assertEqual(caps["write_mode"], "snapshot")
+        self.assertFalse(caps["read_only"])
+        self.assertEqual(caps["command_permissions"], {"sheet.fill_formula@1": "edit", "sheet.fill_formula@2": "edit"})
         self.assertIn("sheet_range", caps["selectors"])
         self.assertIn("input_schema", caps)
 
@@ -137,6 +192,44 @@ class CapabilitiesClientTest(unittest.TestCase):
             self.assertNotIsInstance(ctx2.exception, OfficeDiscoveryError)
             self.assertEqual(ctx2.exception.status, expected_status)
             self.assertEqual(len(self.server.requests), 1)
+
+    def test_prepare_comment_and_search_citations_sync_and_async(self) -> None:
+        citation = {
+            "kind": "sheet_ref",
+            "resource_id": "sheet-9",
+            "sheet_id": "s1",
+            "table_id": "t1",
+            "row_id": "r1",
+            "column_id": "c1",
+            "revision_marker": {"generation": 1, "position": 2},
+        }
+        prep = self.client.prepare_comment(
+            "doc-1",
+            "rtok-1",
+            "p42",
+            "Review figure",
+            parent_id="c-parent",
+            excerpt="450",
+            citation=citation,
+        )
+        self.assertTrue(prep["ok"])
+        self.assertEqual(prep["result"]["command"], "text.add_comment@1")
+        self.assertEqual(prep["result"]["echo_arguments"]["citation"], citation)
+        self.assertEqual(prep["result"]["echo_arguments"]["parent_id"], "c-parent")
+
+        search_reply = self.client.search("term")
+        citations = OfficeClient.search_citations(search_reply)
+        self.assertEqual(list(citations.keys()), ["doc-1"])
+        self.assertEqual(citations["doc-1"][0]["block_id"], "p42")
+
+        async def _check_async() -> None:
+            aprep = await self.async_client.prepare_comment("doc-1", "rtok-1", "p42", "Async comment")
+            self.assertTrue(aprep["ok"])
+            self.assertEqual(aprep["result"]["command"], "text.add_comment@1")
+            asearch = await self.async_client.search("term")
+            self.assertEqual(AsyncOfficeClient.search_citations(asearch)["doc-1"][0]["block_id"], "p42")
+
+        asyncio.run(_check_async())
 
 
 if __name__ == "__main__":

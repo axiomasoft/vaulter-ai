@@ -57,8 +57,12 @@ final readonly class ToolCatalog
 
         $profile = $this->policy->profile($context);
         $caps = $this->capabilities->forProfile($context);
-        $features = array_values(array_unique(array_merge($caps['selectors'], $caps['commands'])));
-        $validator = new WireValidator;
+        $features = array_values(array_unique(array_merge(
+            $caps['selectors'],
+            $caps['commands'],
+            $profile->additionalReadSelectors,
+        )));
+        $validator = (new WireValidator)->withFeatures($features);
 
         $tools = [];
         foreach (self::READ_TOOLS as $name => $operation) {
@@ -94,8 +98,9 @@ final readonly class ToolCatalog
      */
     private function buildOfficeDescriptor(string $name, OfficeOperation $operation, WireValidator $validator, array $features): stdClass
     {
-        $inputSchema = $validator->operationInputSchema($operation, $features);
-        $outputSchema = $this->buildOfficeOutputSchema($operation, $validator);
+        $patched = $validator->withFeatures($features);
+        $inputSchema = $patched->operationInputSchema($operation, $features);
+        $outputSchema = $this->buildOfficeOutputSchema($operation, $patched);
 
         return (object) [
             'name' => $name,

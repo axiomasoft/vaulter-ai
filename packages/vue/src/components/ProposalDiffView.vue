@@ -8,7 +8,8 @@ const props = defineProps<{
 }>()
 
 const hasSectionPath = computed(() => (
-  props.diff?.kind === 'text_replace' && props.diff.section_path.length > 0
+  (props.diff?.kind === 'text_replace' || props.diff?.kind === 'text_comment')
+  && props.diff.section_path.length > 0
 ))
 
 function segmentStyle(marks: TextSegmentMark[]): Record<string, string> {
@@ -114,6 +115,33 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
               :data-marks="markBadge(seg.marks) || undefined"
             >{{ seg.text }}</span>
           </template>
+        </span>
+      </div>
+    </div>
+
+    <div v-else-if="diff.kind === 'text_comment'" class="vai-diff__comment">
+      <div class="vai-diff__location">
+        <span v-if="hasSectionPath" class="vai-diff__section" data-testid="diff-section">
+          {{ diff.section_path.join(' / ') }}
+        </span>
+        <span class="vai-diff__block" data-testid="diff-block-id">блок {{ diff.block_id }}</span>
+      </div>
+      <div v-if="diff.excerpt" class="vai-diff__row vai-diff__row--before" data-testid="diff-comment-excerpt">
+        <span class="vai-diff__label">Фрагмент:</span>
+        <span>{{ diff.excerpt }}</span>
+      </div>
+      <div class="vai-diff__row vai-diff__row--after" data-testid="diff-comment-body">
+        <span class="vai-diff__label">Комментарий:</span>
+        <span>{{ diff.body }}</span>
+      </div>
+      <div v-if="diff.citation" class="vai-diff__location" data-testid="diff-comment-citation">
+        <span v-if="diff.citation.kind === 'sheet_ref'">
+          Таблица {{ diff.citation.resource_id }} · {{ diff.citation.sheet_id }}/{{ diff.citation.table_id }}
+          [{{ diff.citation.row_id }}, {{ diff.citation.column_id }}]
+          <template v-if="diff.citation.display_value"> = {{ diff.citation.display_value }}</template>
+        </span>
+        <span v-else>
+          Документ {{ diff.citation.resource_id }} · блок {{ diff.citation.block_id }}
         </span>
       </div>
     </div>

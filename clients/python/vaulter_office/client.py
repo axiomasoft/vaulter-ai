@@ -345,6 +345,12 @@ class OfficeClient:
                 raise OfficeProtocolError(status, decoded)
             if not isinstance(data["operations"], list):
                 raise OfficeProtocolError(status, decoded)
+            if "write_mode" in data and not isinstance(data["write_mode"], str):
+                raise OfficeProtocolError(status, decoded)
+            if "read_only" in data and not isinstance(data["read_only"], bool):
+                raise OfficeProtocolError(status, decoded)
+            if "command_permissions" in data and not isinstance(data["command_permissions"], dict):
+                raise OfficeProtocolError(status, decoded)
             if schema_for is not None and (
                 not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"]
             ):
@@ -430,6 +436,51 @@ class OfficeClient:
                 "arguments": arguments,
             },
         )
+
+    def prepare_comment(
+        self,
+        resource_id: str,
+        read_token: str,
+        block_id: str,
+        body: str,
+        *,
+        parent_id: str | None = None,
+        excerpt: str | None = None,
+        citation: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Prepare a `text.add_comment@1` command with optional thread parent, excerpt, and citation."""
+        arguments: dict[str, Any] = {
+            "block_id": block_id,
+            "body": body,
+        }
+        if parent_id is not None:
+            arguments["parent_id"] = parent_id
+        if excerpt is not None:
+            arguments["excerpt"] = excerpt
+        if citation is not None:
+            arguments["citation"] = citation
+        return self.prepare(resource_id, "text.add_comment@1", read_token, arguments)
+
+    @staticmethod
+    def search_citations(reply: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """Extract `search_citations` `matches` per resource_id from an `office.search` response."""
+        result = reply.get("result")
+        if not isinstance(result, dict):
+            return {}
+        items = result.get("items")
+        if not isinstance(items, list):
+            return {}
+        extracted: dict[str, list[dict[str, Any]]] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            resource_id = item.get("resource_id")
+            matches = item.get("matches")
+            if isinstance(resource_id, str) and resource_id != "" and isinstance(matches, list):
+                normalized = [m for m in matches if isinstance(m, dict)]
+                if normalized:
+                    extracted[resource_id] = normalized
+        return extracted
 
     @staticmethod
     def command_id_for(reply: dict[str, Any]) -> str:
@@ -761,6 +812,34 @@ class AsyncOfficeClient:
             read_token,
             arguments,
         )
+
+    async def prepare_comment(
+        self,
+        resource_id: str,
+        read_token: str,
+        block_id: str,
+        body: str,
+        *,
+        parent_id: str | None = None,
+        excerpt: str | None = None,
+        citation: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Async wrapper for `OfficeClient.prepare_comment`."""
+        return await self._call(
+            OfficeClient.prepare_comment,
+            resource_id,
+            read_token,
+            block_id,
+            body,
+            parent_id=parent_id,
+            excerpt=excerpt,
+            citation=citation,
+        )
+
+    @staticmethod
+    def search_citations(reply: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        """Extract `search_citations` `matches` per resource_id from an `office.search` response."""
+        return OfficeClient.search_citations(reply)
 
     async def commit(
         self,

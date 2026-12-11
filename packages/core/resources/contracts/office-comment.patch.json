@@ -1,0 +1,232 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "text.add_comment@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/textCommentSheetRef",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "resource_id",
+        "sheet_id",
+        "table_id",
+        "row_id",
+        "column_id",
+        "revision_marker"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_ref"
+        },
+        "resource_id": {
+          "$ref": "#/$defs/id"
+        },
+        "sheet_id": {
+          "$ref": "#/$defs/id"
+        },
+        "table_id": {
+          "$ref": "#/$defs/id"
+        },
+        "row_id": {
+          "$ref": "#/$defs/id"
+        },
+        "column_id": {
+          "$ref": "#/$defs/id"
+        },
+        "revision_marker": {
+          "$ref": "#/$defs/marker"
+        },
+        "display_value": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/textCommentDocumentBlockRef",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "resource_id",
+        "block_id"
+      ],
+      "properties": {
+        "kind": {
+          "const": "document_block"
+        },
+        "resource_id": {
+          "$ref": "#/$defs/id"
+        },
+        "block_id": {
+          "$ref": "#/$defs/id"
+        },
+        "revision_marker": {
+          "$ref": "#/$defs/marker"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/textCommentCitation",
+    "value": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/textCommentSheetRef"
+        },
+        {
+          "$ref": "#/$defs/textCommentDocumentBlockRef"
+        }
+      ]
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/textAddCommentArguments",
+    "value": {
+      "type": "object",
+      "required": [
+        "block_id",
+        "body"
+      ],
+      "properties": {
+        "block_id": {
+          "$ref": "#/$defs/id"
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "parent_id": {
+          "$ref": "#/$defs/id"
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "citation": {
+          "$ref": "#/$defs/textCommentCitation"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": [
+        "resource_id",
+        "command",
+        "read_token",
+        "arguments"
+      ],
+      "properties": {
+        "resource_id": {
+          "$ref": "#/$defs/id"
+        },
+        "command": {
+          "const": "text.add_comment@1"
+        },
+        "read_token": {
+          "$ref": "#/$defs/id"
+        },
+        "arguments": {
+          "$ref": "#/$defs/textAddCommentArguments"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": [
+        "command",
+        "effect",
+        "input_schema",
+        "verification"
+      ],
+      "properties": {
+        "command": {
+          "const": "text.add_comment@1"
+        },
+        "effect": {
+          "const": "single_resource_write"
+        },
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "type",
+            "required",
+            "properties",
+            "additionalProperties"
+          ],
+          "properties": {
+            "type": {
+              "const": "object"
+            },
+            "additionalProperties": {
+              "const": false
+            },
+            "required": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "block_id",
+                  "body"
+                ]
+              },
+              "uniqueItems": true,
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "properties": {
+              "type": "object",
+              "required": [
+                "block_id",
+                "body"
+              ],
+              "properties": {
+                "block_id": {
+                  "type": "object"
+                },
+                "body": {
+                  "type": "object"
+                },
+                "parent_id": {
+                  "type": "object"
+                },
+                "excerpt": {
+                  "type": "object"
+                },
+                "citation": {
+                  "type": "object"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "verification": {
+          "const": "comment_persisted"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

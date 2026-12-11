@@ -469,3 +469,51 @@ test('sheet addition opts in to closed @2 wire shapes while preserving the froze
     $fixtures->describe_add_result->result->input_schema->properties->expression->properties->op->const = 'subtract';
     expect($addition->isValidMessage($fixtures->describe_add_result))->toBeFalse();
 });
+
+test('search_citations feature patch permits matches on searchResult items without relaxing base schema', function (): void {
+    $base = new WireValidator;
+    $withCitations = $base->withFeatures(['search_citations']);
+
+    $envelope = json_decode(json_encode([
+        'version' => 1,
+        'operation' => 'office.search',
+        'ok' => true,
+        'result' => [
+            'items' => [
+                [
+                    'resource_id' => 'doc-1',
+                    'resource_type' => 'text',
+                    'title' => 'Spec',
+                    'matches' => [
+                        [
+                            'kind' => 'document_block',
+                            'block_id' => 'b-1',
+                            'snippet' => 'Matched text snippet',
+                            'path' => ['Section 1'],
+                            'ordinal' => 2,
+                        ],
+                    ],
+                ],
+                [
+                    'resource_id' => 'sheet-1',
+                    'resource_type' => 'sheet',
+                    'title' => 'Budget',
+                    'matches' => [
+                        [
+                            'kind' => 'sheet_ref',
+                            'sheet_id' => 's1',
+                            'table_id' => 't1',
+                            'column_id' => 'amount',
+                            'snippet' => 'Expenses / Amount',
+                        ],
+                    ],
+                ],
+            ],
+            'truncated' => false,
+            'next_cursor' => null,
+        ],
+    ], JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+
+    expect($base->isValidMessage($envelope))->toBeFalse()
+        ->and($withCitations->isValidMessage($envelope))->toBeTrue();
+});

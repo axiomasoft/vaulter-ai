@@ -1,3 +1,34 @@
+export type ResourceWriteMode = 'snapshot' | 'journal' | 'read_only'
+
+export interface ResourceCapabilities {
+  version: number
+  resource_id: string
+  resource_type: string
+  write_mode?: ResourceWriteMode | string
+  read_only?: boolean
+  selectors: string[]
+  commands: string[]
+  command_permissions?: Record<string, string>
+  operations: string[]
+  limits: {
+    read_max_rows: number
+    read_max_bytes: number
+    range_max_cells: number | null
+  }
+  input_schema?: Record<string, unknown>
+}
+
+export interface NavigateRefPayload {
+  resource_id: string
+  block_id?: string
+  sheet_ref?: {
+    sheet_id: string
+    table_id: string
+    row_id?: string
+    column_id?: string
+  }
+}
+
 export interface OfficeMarker {
   generation: number
   position: number
@@ -45,6 +76,36 @@ export interface SheetFillFormulaDiff {
   inputs: SheetFormulaInputRow[]
 }
 
+export interface SheetCitationRef {
+  kind: 'sheet_ref'
+  resource_id: string
+  sheet_id: string
+  table_id: string
+  row_id: string
+  column_id: string
+  revision_marker: OfficeMarker
+  display_value?: string | null
+}
+
+export interface DocumentBlockCitationRef {
+  kind: 'document_block'
+  resource_id: string
+  block_id: string
+  revision_marker?: OfficeMarker | null
+}
+
+export type CommentCitation = SheetCitationRef | DocumentBlockCitationRef
+
+export interface TextCommentDiff {
+  kind: 'text_comment'
+  block_id: string
+  section_path: string[]
+  body: string
+  parent_id?: string | null
+  excerpt?: string | null
+  citation?: CommentCitation | null
+}
+
 export interface CommandFallbackDiff {
   kind: 'command'
   command: string
@@ -52,7 +113,7 @@ export interface CommandFallbackDiff {
   summary: string
 }
 
-export type ProposalDiff = TextReplaceDiff | SheetFillFormulaDiff | CommandFallbackDiff
+export type ProposalDiff = TextReplaceDiff | TextCommentDiff | SheetFillFormulaDiff | CommandFallbackDiff
 
 export type HumanStatus = 'pending' | 'approved' | 'rejected' | 'automatic'
 

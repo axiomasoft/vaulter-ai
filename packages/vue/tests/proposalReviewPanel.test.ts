@@ -73,6 +73,7 @@ function makeProposal(overrides: Partial<ProposalDetails> = {}): ProposalDetails
       checks: null,
       ...overrides.verification,
     },
+    compatibility: overrides.compatibility,
     run: overrides.run ?? null,
   }
 }
@@ -343,5 +344,73 @@ it('shows the addition template and the expected result for each proposed row', 
   expect(wrapper.findAll('[data-testid="diff-sheet-result"]').map(row => row.text())).toEqual([
     'jan: 400 + 50 = 450',
     'feb: 350 + 40 = 390',
+  ])
+})
+
+it('ProposalCard renders unified receipt pill, emits navigate-ref for target and citation, and displays structured compatibility hints', async () => {
+  const wrapper = mount(ProposalCard, {
+    props: {
+      proposal: makeProposal({
+        command: 'text.add_comment@1',
+        diff: {
+          kind: 'text_comment',
+          block_id: 'p42',
+          section_path: ['Расчёты'],
+          body: 'Согласовать лимит',
+          citation: {
+            kind: 'sheet_ref',
+            resource_id: 'sheet-9',
+            sheet_id: 's1',
+            table_id: 't1',
+            row_id: 'r1',
+            column_id: 'c1',
+            revision_marker: { generation: 1, position: 2 },
+            display_value: '450',
+          },
+        },
+        compatibility: {
+          state: 'conflict',
+          reason: 'base_marker_stale',
+          next_action: 'reread',
+        },
+        execution: {
+          owner_status: 'committed',
+          command_id: 'cmd-77',
+          owner_key: 'documents.comment@1',
+          dispatch_state: 'committed',
+          receipt_id: 'rcpt-77',
+          marker: { generation: 3, position: 11 },
+          rejection_reason: null,
+        },
+        verification: {
+          status: 'passed',
+          mode: 'at_commit',
+          outcome: 'passed',
+          marker: { generation: 3, position: 11 },
+          checks: null,
+        },
+      }),
+    },
+  })
+
+  const pill = wrapper.get('[data-testid="proposal-receipt-pill"]')
+  expect(pill.attributes('data-verification-status')).toBe('passed')
+  expect(pill.text()).toContain('rcpt-77')
+  expect(pill.text()).toContain('documents.comment@1')
+  expect(pill.text()).toContain('v3.11')
+  expect(pill.text()).toContain('Изменение проверено')
+
+  const hint = wrapper.get('[data-testid="proposal-compatibility-hint"]')
+  expect(hint.text()).toContain('base_marker_stale')
+  expect(hint.text()).toContain('reread')
+
+  await wrapper.get('[data-testid="proposal-nav-target"]').trigger('click')
+  await wrapper.get('[data-testid="proposal-nav-citation"]').trigger('click')
+  expect(wrapper.emitted('navigate-ref')).toEqual([
+    [{ resource_id: 'res-doc-1', block_id: 'p42' }],
+    [{
+      resource_id: 'sheet-9',
+      sheet_ref: { sheet_id: 's1', table_id: 't1', row_id: 'r1', column_id: 'c1' },
+    }],
   ])
 })

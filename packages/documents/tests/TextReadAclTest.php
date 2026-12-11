@@ -8,9 +8,11 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
+use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\NextAction;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
@@ -639,4 +641,68 @@ test('TextReader::read skips Documents::content and RichTextBlockExtractor::extr
     expect($res->ok)->toBeTrue()
         ->and($res->result?->data->block_id)->toBe('p-fast')
         ->and($contentQueries)->toBe(0);
+});
+
+test('TextReader enforces PublicationVisibilityPolicy across both projection and live-fallback read paths', function (): void {
+    Config::set('vaulter-ai-documents.default_tenant_id', '61');
+
+    $this->app->scoped(PublicationVisibilityPolicy::class, static fn () => new class implements PublicationVisibilityPolicy
+    {
+        public function allows(CallContext $context, ResourceEntry $resource, string $publicationState): bool
+        {
+            return $publicationState === 'published';
+        }
+    });
+
+    $actor = TestActor::query()->create(['name' => 'Visibility Reader', 'email' => 'visread@example.test']);
+    $owner = TestOwner::query()->create(['name' => 'Org Vis']);
+    $drive = Vaulter::drive($owner)->asSystem('seed');
+    $drive->access()->grant($drive->root()->id, new GrantInput(Subject::ofModel($actor), RoleRegistry::WRITER));
+
+    $doc = Documents::in($drive)->create('Working Draft Doc', 'vaulter/rich-text', [
+        'type' => 'doc',
+        'content' => [[
+            'type' => 'paragraph',
+            'attrs' => ['blockId' => 'p-draft'],
+            'content' => [['type' => 'text', 'text' => 'Initial published content']],
+        ]],
+    ]);
+
+    $office = $this->app->make(Office::class);
+    $ctx = new CallContext('61', 'default', 'user/'.$actor->getKey(), 'documents', '1', $drive->snapshot()->id, $actor);
+
+    // Published document is readable from projection.
+    $okRead = $office->handle($ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => $doc->id,
+        'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p-draft'],
+    ]));
+    expect($okRead->ok)->toBeTrue();
+
+    // Updating working state without checkpoint turns document into a draft.
+    Documents::in($drive)->update($doc->id, [
+        'type' => 'doc',
+        'content' => [[
+            'type' => 'paragraph',
+            'attrs' => ['blockId' => 'p-draft'],
+            'content' => [['type' => 'text', 'text' => 'Unpublished draft revision']],
+        ]],
+    ]);
+
+    $draftProjRead = $office->handle($ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => $doc->id,
+        'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p-draft'],
+    ]));
+    expect($draftProjRead->ok)->toBeFalse()
+        ->and($draftProjRead->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+
+    // Clear projection head and enable live fallback to verify live snapshot enforcement too.
+    $this->app->make(VaulterDatabase::class)->connection()->table('v_ai_text_projection_heads')->delete();
+    Config::set('vaulter-ai-documents.read.live_fallback_on_lag', true);
+
+    $draftLiveRead = $office->handle($ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => $doc->id,
+        'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p-draft'],
+    ]));
+    expect($draftLiveRead->ok)->toBeFalse()
+        ->and($draftLiveRead->errorCode)->toBe(ErrorCode::ResourceUnavailable);
 });

@@ -227,6 +227,8 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
     args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
   })
   const consoleErrorsA = []
+  let writerToken = ''
+  let activeSessionId = ''
   try {
     await waitForReady(baseUrl)
 
@@ -244,6 +246,7 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
     const seed = JSON.parse(seedRaw)
     const isSheetProfile = profile === 'ai-sheets' && Boolean(seed.sheet_resource_id)
     const docId = isSheetProfile ? seed.sheet_resource_id : seed.resource_id
+    writerToken = typeof seed.writer_token === 'string' ? seed.writer_token : ''
 
     const contextA = await browser.newContext()
     const contextB = await browser.newContext()
@@ -291,6 +294,7 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
 
     const initialSessionId = await pageA.locator('[data-testid="office-chat-panel"]').getAttribute('data-session-id')
     assert.ok(initialSessionId && initialSessionId.length > 10, 'Expected ChatPanel to allocate session_id')
+    activeSessionId = initialSessionId
 
     const promptText = isSheetProfile
       ? 'Замени формулу delta в таблице costs'
@@ -386,6 +390,19 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
     }))
   } catch (err) {
     console.error(`Browser E2E failure [${profile}]:`, err)
+    if (baseUrl && writerToken) {
+      const headers = { Authorization: `Bearer ${writerToken}`, Accept: 'application/json' }
+      try {
+        if (activeSessionId) {
+          const sRes = await fetch(`${baseUrl}/api/vaulter-ai/v1/chat/sessions/${encodeURIComponent(activeSessionId)}`, { headers })
+          console.error(`Diagnostics /chat/sessions/${activeSessionId} (${sRes.status}):`, await sRes.text())
+        }
+        const pRes = await fetch(`${baseUrl}/api/vaulter-ai/v1/proposals`, { headers })
+        console.error(`Diagnostics /proposals (${pRes.status}):`, await pRes.text())
+      } catch (diagErr) {
+        console.error('Failed to collect E2E diagnostics:', diagErr)
+      }
+    }
     if (consoleErrorsA.length > 0) {
       console.error('Console/page errors:', consoleErrorsA.join('\n'))
     }

@@ -26,6 +26,7 @@ use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
+use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 
 final class DispatchApprovedCommand implements ShouldQueue
 {
@@ -50,6 +51,7 @@ final class DispatchApprovedCommand implements ShouldQueue
         ?OfficeDatabase $db = null,
         ?Dispatcher $bus = null,
         ?ChannelChatBridge $channelBridge = null,
+        ?ChatEventWakeup $wakeup = null,
     ): void {
         $context = $resolver?->resolve($this->tenantId, $this->proposalId);
         if ($context === null || $context->tenantId !== $this->tenantId) {
@@ -136,7 +138,7 @@ final class DispatchApprovedCommand implements ShouldQueue
                 }
             }
             if ($settled) {
-                $this->dispatchLinkedChatRuns($context, $db, $bus);
+                $this->dispatchLinkedChatRuns($context, $db, $bus, $wakeup);
                 $this->syncExternalLinkedChats($context, $runs, $db, $channelBridge);
             }
         } catch (OfficeException $failure) {
@@ -157,7 +159,7 @@ final class DispatchApprovedCommand implements ShouldQueue
                 );
             }
             if ($finished) {
-                $this->dispatchLinkedChatRuns($context, $db, $bus);
+                $this->dispatchLinkedChatRuns($context, $db, $bus, $wakeup);
                 $this->syncExternalLinkedChats($context, $runs, $db, $channelBridge);
             }
         } catch (Throwable $failure) {
@@ -167,13 +169,17 @@ final class DispatchApprovedCommand implements ShouldQueue
         }
     }
 
-    private function dispatchLinkedChatRuns(CallContext $context, ?OfficeDatabase $db, ?Dispatcher $bus): void
-    {
-        if ($db === null || $bus === null) {
+    private function dispatchLinkedChatRuns(
+        CallContext $context,
+        ?OfficeDatabase $db,
+        ?Dispatcher $bus,
+        ?ChatEventWakeup $wakeup = null,
+    ): void {
+        if ($db === null || ($bus === null && $wakeup === null)) {
             return;
         }
 
-        $chatRunIds = $db->transaction(function () use ($db, $context): array {
+        [$chatRunIds, $sessionIds] = $db->transaction(function () use ($db, $context): array {
             $callsTable = $db->table('ai_tool_calls');
             $runsTable = $db->table('ai_runs');
             $rows = $db->connection()->table($callsTable)
@@ -194,11 +200,28 @@ final class DispatchApprovedCommand implements ShouldQueue
                 }
             }
 
-            return $ids;
+            $sessions = [];
+            if ($ids !== []) {
+                foreach ($db->query('ai_chat_messages')->whereIn('run_id', $ids)->distinct()->pluck('session_id') as $sid) {
+                    if (is_string($sid) && $sid !== '') {
+                        $sessions[] = $sid;
+                    }
+                }
+            }
+
+            return [$ids, array_values(array_unique($sessions))];
         }, $context->tenantId);
 
-        foreach ($chatRunIds as $chatRunId) {
-            $bus->dispatch(new ExecuteChatRun($context->tenantId, $chatRunId));
+        if ($bus !== null) {
+            foreach ($chatRunIds as $chatRunId) {
+                $bus->dispatch(new ExecuteChatRun($context->tenantId, $chatRunId));
+            }
+        }
+
+        if ($wakeup !== null) {
+            foreach ($sessionIds as $sessionId) {
+                $wakeup->notify($sessionId);
+            }
         }
     }
 

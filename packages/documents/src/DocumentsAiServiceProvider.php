@@ -19,6 +19,7 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Documents\Commands\DeleteBlock;
 use Vaulter\Ai\Documents\Commands\InsertBlock;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
@@ -39,12 +40,14 @@ use Vaulter\Ai\Documents\Read\TextReader;
 use Vaulter\Ai\Documents\Schema\AiDocumentsSchema;
 use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
 use Vaulter\Ai\Documents\Suggestions\ProposalSuggestionBridge;
+use Vaulter\Ai\Documents\Writing\DocumentCommentOwner;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Ai\Documents\Writing\TextProposalCompatibility;
 use Vaulter\Ai\Documents\Writing\TextProposalVisibility;
 use Vaulter\Documents\Events\Documents\DocumentContentUpdated;
 use Vaulter\Documents\Events\Documents\DocumentCreated;
 use Vaulter\Documents\Events\Revisions\DocumentRestored;
+use Vaulter\Documents\Events\Revisions\DocumentRevisionCreated;
 use Vaulter\Drive\Events\Nodes\NodeRestored;
 use Vaulter\Laravel\VaulterPluginRegistrar;
 
@@ -85,6 +88,8 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->app->scoped(TextProjectionOutboxConsumer::class);
         $this->app->scoped(TextProjectionReader::class);
         $this->app->scoped(TextReader::class);
+        $this->app->scoped(AddComment::class);
+        $this->app->scoped(DocumentCommentOwner::class);
         $this->app->scoped(ReplaceExact::class);
         $this->app->scoped(InsertBlock::class);
         $this->app->scoped(DeleteBlock::class);
@@ -126,13 +131,17 @@ final class DocumentsAiServiceProvider extends ServiceProvider
 
         $this->callAfterResolving(OfficeRegistry::class, static function (OfficeRegistry $registry, Container $app): void {
             $singleTextOwner = $app->make(SingleTextOwner::class);
+            $commentOwner = $app->make(DocumentCommentOwner::class);
             $registry->registerReader($app->make(TextReader::class));
             $registry->registerCommand($app->make(ReplaceExact::class));
             $registry->registerCommand($app->make(InsertBlock::class));
             $registry->registerCommand($app->make(DeleteBlock::class));
+            $registry->registerCommand($app->make(AddComment::class));
             $registry->registerOwner(ReplaceExact::COMMAND, 'snapshot', $singleTextOwner);
             $registry->registerOwner(InsertBlock::COMMAND, 'snapshot', $singleTextOwner);
             $registry->registerOwner(DeleteBlock::COMMAND, 'snapshot', $singleTextOwner);
+            $registry->registerOwner(AddComment::COMMAND, 'snapshot', $commentOwner);
+            $registry->registerOwner(AddComment::COMMAND, 'journal', $commentOwner);
         });
 
         $this->registerProjectionListeners();
@@ -141,7 +150,7 @@ final class DocumentsAiServiceProvider extends ServiceProvider
     private function registerProjectionListeners(): void
     {
         $events = $this->app->make(Dispatcher::class);
-        foreach ([DocumentCreated::class, DocumentContentUpdated::class, DocumentRestored::class, NodeRestored::class] as $event) {
+        foreach ([DocumentCreated::class, DocumentContentUpdated::class, DocumentRestored::class, DocumentRevisionCreated::class, NodeRestored::class] as $event) {
             $events->listen($event, IndexText::class);
         }
     }

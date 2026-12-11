@@ -24,6 +24,10 @@ final readonly class ProposalDiffBuilder
         $plan = $proposal->plan;
         $pre = $plan->preconditions;
 
+        if ($plan->command === 'text.add_comment@1' || (isset($pre['block_id'], $pre['body']) && ! isset($pre['expected']))) {
+            return $this->buildTextCommentDiff($plan->targets, $pre);
+        }
+
         if ($plan->command === 'text.replace_exact@1' || isset($pre['block_id'], $pre['expected'], $pre['replacement'])) {
             return $this->buildTextDiff($plan->targets, $pre);
         }
@@ -78,6 +82,35 @@ final readonly class ProposalDiffBuilder
             'start_utf16' => $startUtf16,
             'before_segments' => $beforeSegments,
             'after_segments' => $afterSegments,
+        ];
+    }
+
+    /**
+     * @param  list<string>  $targets
+     * @param  array<string, mixed>  $pre
+     * @return array<string, mixed>
+     */
+    private function buildTextCommentDiff(array $targets, array $pre): array
+    {
+        $blockId = is_string($pre['block_id'] ?? null) ? $pre['block_id'] : ($targets[0] ?? '');
+        $body = is_string($pre['body'] ?? null) ? $pre['body'] : '';
+        $sectionPath = [];
+        if (is_array($pre['section_path'] ?? null)) {
+            foreach ($pre['section_path'] as $heading) {
+                if (is_string($heading) && $heading !== '') {
+                    $sectionPath[] = $heading;
+                }
+            }
+        }
+
+        return [
+            'kind' => 'text_comment',
+            'block_id' => $blockId,
+            'section_path' => $sectionPath,
+            'body' => $body,
+            'parent_id' => is_string($pre['parent_id'] ?? null) ? $pre['parent_id'] : null,
+            'excerpt' => is_string($pre['excerpt'] ?? null) ? $pre['excerpt'] : null,
+            'citation' => is_array($pre['citation'] ?? null) ? $pre['citation'] : null,
         ];
     }
 

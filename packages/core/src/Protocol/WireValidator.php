@@ -25,11 +25,23 @@ final class WireValidator
      */
     public const int MAX_HTTP_BODY_BYTES = 1_048_576;
 
+    private const array FEATURE_PATCHES = [
+        'sheet_range' => 'office-range.patch.json',
+        'sheet_addition' => 'office-add.patch.json',
+        'sheet.fill_formula@2' => 'office-add.patch.json',
+        'text_comments' => 'office-comment.patch.json',
+        'text.add_comment@1' => 'office-comment.patch.json',
+        'search_citations' => 'office-search-citations.patch.json',
+    ];
+
     private readonly ?string $schemaPath;
 
     private readonly bool $sheetRange;
 
     private readonly bool $sheetAddition;
+
+    /** @var list<string> */
+    private readonly array $features;
 
     private readonly stdClass $schema;
 
@@ -39,23 +51,36 @@ final class WireValidator
 
     private ?self $withSheetAdditionCache = null;
 
-    public function __construct(?string $schemaPath = null, bool $sheetRange = false, bool $sheetAddition = false)
-    {
+    /** @var array<string, self> */
+    private array $featureCache = [];
+
+    /** @param list<string> $features */
+    public function __construct(
+        ?string $schemaPath = null,
+        bool $sheetRange = false,
+        bool $sheetAddition = false,
+        array $features = [],
+    ) {
         $this->schemaPath = $schemaPath;
-        $this->sheetRange = $sheetRange;
-        $this->sheetAddition = $sheetAddition;
+        $normalized = self::normalizeFeatures($sheetRange, $sheetAddition, $features);
+        $this->features = $normalized;
+        $this->sheetRange = in_array('sheet_range', $normalized, true);
+        $this->sheetAddition = in_array('sheet_addition', $normalized, true);
+
         $path = $schemaPath ?? dirname(__DIR__, 2).'/resources/contracts/office-v1.schema.json';
         $decoded = self::readJson($path);
         if (! $decoded instanceof stdClass) {
             throw new RuntimeException("Office schema root at [{$path}] must be a JSON object.");
         }
 
-        if ($sheetRange) {
-            self::applyAdditions($decoded, 'office-range.patch.json');
-        }
-
-        if ($sheetAddition) {
-            self::applyAdditions($decoded, 'office-add.patch.json');
+        $appliedPatches = [];
+        foreach ($normalized as $feature) {
+            $patchFile = self::FEATURE_PATCHES[$feature] ?? null;
+            if ($patchFile === null || isset($appliedPatches[$patchFile])) {
+                continue;
+            }
+            $appliedPatches[$patchFile] = true;
+            self::applyAdditions($decoded, $patchFile);
         }
 
         $this->schema = $decoded;
@@ -73,7 +98,7 @@ final class WireValidator
             return $this;
         }
 
-        return $this->withSheetRangeCache ??= new self($this->schemaPath, sheetRange: true, sheetAddition: $this->sheetAddition);
+        return $this->withSheetRangeCache ??= $this->withFeatures(['sheet_range']);
     }
 
     public function withSheetAddition(): self
@@ -82,7 +107,52 @@ final class WireValidator
             return $this;
         }
 
-        return $this->withSheetAdditionCache ??= new self($this->schemaPath, sheetRange: $this->sheetRange, sheetAddition: true);
+        return $this->withSheetAdditionCache ??= $this->withFeatures(['sheet_addition']);
+    }
+
+    /** @param list<string> $features */
+    public function withFeatures(array $features): self
+    {
+        $combined = self::normalizeFeatures($this->sheetRange, $this->sheetAddition, [...$this->features, ...$features]);
+        if ($combined === $this->features) {
+            return $this;
+        }
+
+        $key = implode("\0", $combined);
+
+        return $this->featureCache[$key] ??= new self($this->schemaPath, features: $combined);
+    }
+
+    /**
+     * @param  list<string>  $features
+     * @return list<string>
+     */
+    private static function normalizeFeatures(bool $sheetRange, bool $sheetAddition, array $features): array
+    {
+        $canonical = [];
+        if ($sheetRange) {
+            $canonical['sheet_range'] = true;
+        }
+        if ($sheetAddition) {
+            $canonical['sheet_addition'] = true;
+        }
+        foreach ($features as $feature) {
+            if ($feature === '') {
+                continue;
+            }
+            $name = match ($feature) {
+                'sheet.fill_formula@2' => 'sheet_addition',
+                'text.add_comment@1' => 'text_comments',
+                default => $feature,
+            };
+            if (isset(self::FEATURE_PATCHES[$name])) {
+                $canonical[$name] = true;
+            }
+        }
+        $list = array_keys($canonical);
+        sort($list, SORT_STRING);
+
+        return $list;
     }
 
     private static function readJson(string $path): mixed
@@ -187,13 +257,7 @@ final class WireValidator
         array $features = [],
         bool $toolAssignsCommandId = false,
     ): stdClass {
-        $validator = $this;
-        if (in_array('sheet_range', $features, true)) {
-            $validator = $validator->withSheetRange();
-        }
-        if (in_array('sheet.fill_formula@2', $features, true)) {
-            $validator = $validator->withSheetAddition();
-        }
+        $validator = $this->withFeatures($features);
 
         $name = substr($operation->value, strlen('office.')).'Input';
         $definitions = $validator->schema->{'$defs'} ?? null;
@@ -360,9 +424,15 @@ final class WireValidator
     {
         $input = $envelope->input ?? null;
         $operation = $envelope->operation ?? null;
-        if ($input instanceof stdClass && ($input->command ?? null) === 'sheet.fill_formula@2'
+        if ($input instanceof stdClass
             && ($operation === OfficeOperation::Describe->value || $operation === OfficeOperation::Prepare->value)) {
-            return $this->withSheetAddition();
+            $command = $input->command ?? null;
+            if ($command === 'sheet.fill_formula@2') {
+                return $this->withSheetAddition();
+            }
+            if ($command === 'text.add_comment@1') {
+                return $this->withFeatures(['text_comments']);
+            }
         }
         if ($operation !== OfficeOperation::Read->value) {
             return $this;

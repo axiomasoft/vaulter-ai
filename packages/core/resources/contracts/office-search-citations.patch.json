@@ -1,0 +1,99 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/searchDocumentMatch",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "block_id",
+        "snippet"
+      ],
+      "properties": {
+        "kind": {
+          "const": "document_block"
+        },
+        "block_id": {
+          "$ref": "#/$defs/id"
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "maxItems": 16
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchSheetMatch",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "sheet_id",
+        "table_id",
+        "snippet"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sheet_ref"
+        },
+        "sheet_id": {
+          "$ref": "#/$defs/id"
+        },
+        "table_id": {
+          "$ref": "#/$defs/id"
+        },
+        "column_id": {
+          "$ref": "#/$defs/id"
+        },
+        "row_id": {
+          "$ref": "#/$defs/id"
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchMatch",
+    "value": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/searchDocumentMatch"
+        },
+        {
+          "$ref": "#/$defs/searchSheetMatch"
+        }
+      ]
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchResult/properties/items/items/properties/matches",
+    "value": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "$ref": "#/$defs/searchMatch"
+      }
+    }
+  }
+]

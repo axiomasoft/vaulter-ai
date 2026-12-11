@@ -31,7 +31,7 @@ final readonly class TextProjectionReader
     ) {}
 
     /**
-     * @return array{generation: int, position: int, build_id: string, projector_version: int}|null
+     * @return array{generation: int, position: int, build_id: string, projector_version: int, node_id: string|int|null, revision_id: string|int|null, publication_state: string}|null
      */
     public function head(int|string $tenantKey, string $projectScope, string|int $documentId): ?array
     {
@@ -40,17 +40,88 @@ final readonly class TextProjectionReader
             ->where('tenant_id', $tenantKey)
             ->where('project_scope', $projectScope)
             ->where('document_id', $documentId)
-            ->first(['source_generation', 'source_position', 'build_id', 'projector_version']);
+            ->first([
+                'source_generation',
+                'source_position',
+                'build_id',
+                'projector_version',
+                'node_id',
+                'revision_id',
+                'publication_state',
+            ]);
 
-        if ($row === null) {
-            return null;
+        return $row === null ? null : $this->normalizeHeadRow($row);
+    }
+
+    /**
+     * @return array{generation: int, position: int, build_id: string, projector_version: int, node_id: string|int|null, revision_id: string|int|null, publication_state: string}|null
+     */
+    public function headByNodeId(int|string $tenantKey, string $projectScope, string|int $nodeId): ?array
+    {
+        return $this->headsByNodeIds($tenantKey, $projectScope, [$nodeId])[(string) $nodeId] ?? null;
+    }
+
+    /**
+     * Batch-load projection head metadata by node_id.
+     *
+     * @param  list<string|int>  $nodeIds
+     * @return array<string, array{generation: int, position: int, build_id: string, projector_version: int, node_id: string|int|null, revision_id: string|int|null, publication_state: string}>
+     */
+    public function headsByNodeIds(int|string $tenantKey, string $projectScope, array $nodeIds): array
+    {
+        $filtered = array_values(array_unique(array_filter(
+            $nodeIds,
+            static fn (string|int $id): bool => $id !== '',
+        )));
+        if ($filtered === []) {
+            return [];
         }
+
+        $rows = $this->database->connection()
+            ->table($this->vaulterDbOptions->table('ai_text_projection_heads'))
+            ->where('tenant_id', $tenantKey)
+            ->where('project_scope', $projectScope)
+            ->whereIn('node_id', $filtered)
+            ->orderByDesc('source_generation')
+            ->orderByDesc('source_position')
+            ->get([
+                'source_generation',
+                'source_position',
+                'build_id',
+                'projector_version',
+                'node_id',
+                'revision_id',
+                'publication_state',
+            ]);
+
+        $heads = [];
+        foreach ($rows as $row) {
+            $normalized = $this->normalizeHeadRow($row);
+            if ($normalized['node_id'] !== null) {
+                $heads[(string) $normalized['node_id']] ??= $normalized;
+            }
+        }
+
+        return $heads;
+    }
+
+    /**
+     * @return array{generation: int, position: int, build_id: string, projector_version: int, node_id: string|int|null, revision_id: string|int|null, publication_state: string}
+     */
+    private function normalizeHeadRow(object $row): array
+    {
+        $nodeRaw = QueryRecord::raw($row, 'node_id');
+        $revRaw = QueryRecord::raw($row, 'revision_id');
+        $publicationState = QueryRecord::str($row, 'publication_state', 'published');
 
         return [
             'generation' => QueryRecord::int($row, 'source_generation'),
             'position' => QueryRecord::int($row, 'source_position'),
             'build_id' => QueryRecord::str($row, 'build_id'),
             'projector_version' => QueryRecord::int($row, 'projector_version'),
+            'node_id' => is_int($nodeRaw) || is_string($nodeRaw) ? $nodeRaw : null,
+            'revision_id' => is_int($revRaw) || is_string($revRaw) ? $revRaw : null,
+            'publication_state' => $publicationState !== '' ? $publicationState : 'published',
         ];
     }
 
@@ -255,8 +326,45 @@ final readonly class TextProjectionReader
         string $query,
         ?int $limit = null,
     ): array {
+        $hits = $this->searchMatchingProvenance(
+            tenantKey: $tenantKey,
+            projectScope: $projectScope,
+            query: $query,
+            limit: $limit,
+            maxMatchesPerDoc: 1,
+        );
+
+        return array_map(
+            static fn (array $hit): string|int => $hit['document_id'],
+            $hits,
+        );
+    }
+
+    /**
+     * Search projection blocks matching the query within scope and return provenance + top block citations.
+     *
+     * @return list<array{
+     *   document_id: string|int,
+     *   node_id: string|int|null,
+     *   revision_id: string|int|null,
+     *   publication_state: string,
+     *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
+     * }>
+     */
+    public function searchMatchingProvenance(
+        int|string $tenantKey,
+        string $projectScope,
+        string $query,
+        ?int $limit = null,
+        int $maxMatchesPerDoc = 3,
+    ): array {
         $trimmed = trim($query);
         if ($trimmed === '') {
+            return [];
+        }
+
+        $terms = $this->tokenize($trimmed);
+        if ($terms === []) {
             return [];
         }
 
@@ -273,55 +381,90 @@ final readonly class TextProjectionReader
                     ->on('b.build_id', '=', 'h.build_id');
             })
             ->where('h.tenant_id', $tenantKey)
-            ->where('h.project_scope', $projectScope);
+            ->where('h.project_scope', $projectScope)
+            ->orderBy('h.document_id')
+            ->orderBy('b.ordinal');
 
-        if ($this->database->driver() === 'pgsql') {
-            $terms = $this->tokenize($trimmed);
-            if ($terms === []) {
-                return [];
-            }
+        $columns = [
+            'h.document_id',
+            'h.node_id',
+            'h.revision_id',
+            'h.publication_state',
+            'b.block_id',
+            'b.ordinal',
+            'b.heading_path',
+            'b.formatted_node',
+            'b.search_text',
+        ];
 
-            $pgQuery = $builder
-                ->whereRaw("to_tsvector('simple'::regconfig, b.search_text) @@ plainto_tsquery('simple'::regconfig, ?)", [$trimmed])
-                ->select('h.document_id')
-                ->distinct();
-
+        $isPgsql = $this->database->driver() === 'pgsql';
+        if ($isPgsql) {
+            $builder->whereRaw("to_tsvector('simple'::regconfig, b.search_text) @@ plainto_tsquery('simple'::regconfig, ?)", [$trimmed]);
             if ($limit !== null) {
-                $pgQuery->limit($limit);
+                $builder->limit(max(1, $limit) * max(1, $maxMatchesPerDoc) * 4);
             }
-
-            $plucked = $pgQuery->pluck('h.document_id')->all();
-
-            $ids = [];
-            foreach ($plucked as $docId) {
-                if (is_int($docId) || is_string($docId)) {
-                    $ids[] = $docId;
-                }
-            }
-
-            return $ids;
         }
 
-        $terms = $this->tokenize($trimmed);
-        if ($terms === []) {
-            return [];
-        }
+        $rows = $builder->get($columns);
 
-        $rows = $builder->get(['h.document_id', 'b.search_text']);
-        $matched = [];
+        /**
+         * @var array<string, array{
+         *   document_id: string|int,
+         *   node_id: string|int|null,
+         *   revision_id: string|int|null,
+         *   publication_state: string,
+         *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
+         * }> $grouped
+         */
+        $grouped = [];
+        $cap = max(1, $maxMatchesPerDoc);
+
         foreach ($rows as $row) {
-            if ($this->matchesAllTerms(mb_strtolower(QueryRecord::str($row, 'search_text')), $terms)) {
-                $docId = QueryRecord::raw($row, 'document_id');
-                if (is_int($docId) || is_string($docId)) {
-                    $matched[(string) $docId] = $docId;
-                }
-                if ($limit !== null && count($matched) >= $limit) {
-                    break;
-                }
+            if (! $isPgsql && ! $this->matchesAllTerms(mb_strtolower(QueryRecord::str($row, 'search_text')), $terms)) {
+                continue;
             }
+
+            $docRaw = QueryRecord::raw($row, 'document_id');
+            if (! is_int($docRaw) && ! is_string($docRaw)) {
+                continue;
+            }
+            $docKey = (string) $docRaw;
+
+            if (! isset($grouped[$docKey])) {
+                if ($limit !== null && count($grouped) >= $limit) {
+                    continue;
+                }
+                $nodeRaw = QueryRecord::raw($row, 'node_id');
+                $revRaw = QueryRecord::raw($row, 'revision_id');
+                $pubState = QueryRecord::str($row, 'publication_state', 'published');
+
+                $grouped[$docKey] = [
+                    'document_id' => $docRaw,
+                    'node_id' => is_int($nodeRaw) || is_string($nodeRaw) ? $nodeRaw : null,
+                    'revision_id' => is_int($revRaw) || is_string($revRaw) ? $revRaw : null,
+                    'publication_state' => $pubState !== '' ? $pubState : 'published',
+                    'matches' => [],
+                ];
+            }
+
+            if (count($grouped[$docKey]['matches']) >= $cap) {
+                continue;
+            }
+
+            $formatted = $this->formatOutlineEntry($row, $trimmed);
+            $match = [
+                'kind' => 'document_block',
+                'block_id' => $formatted['block_id'],
+                'snippet' => $formatted['snippet'],
+                'ordinal' => $formatted['ordinal'],
+            ];
+            if ($formatted['path'] !== []) {
+                $match['path'] = $formatted['path'];
+            }
+            $grouped[$docKey]['matches'][] = $match;
         }
 
-        return array_values($matched);
+        return array_values($grouped);
     }
 
     /**

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Ai\AiServiceProvider;
 use Packman\Extensions\Concerns\Composition\ContributesToSlots;
@@ -15,21 +16,28 @@ use Vaulter\Ai\Collaboration\CollaborationAiServiceProvider;
 use Vaulter\Ai\Collaboration\Tests\Support\LiveJournalTestCase;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatTools;
+use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
+use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\LaravelAi\LaravelAiServiceProvider;
 use Vaulter\Ai\LaravelAi\LaravelOfficeExecutor;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
 use Vaulter\Documents\Contracts\CollaborationProtocolDriver;
 use Vaulter\Documents\Data\Collaboration\CollaborationGrant;
 use Vaulter\Documents\Data\Collaboration\CollaborationMode;
 use Vaulter\Documents\Data\Collaboration\CollaborationSession;
 use Vaulter\Documents\Facades\Documents;
+use Vaulter\Drive\Access\Roles\RoleRegistry;
+use Vaulter\Drive\Access\ValueObjects\Subject;
+use Vaulter\Drive\Data\Access\GrantInput;
 use Vaulter\Laravel\VaulterPluginRegistrar;
 
 final class LiveJournalGateDriver implements CollaborationProtocolDriver
@@ -172,4 +180,58 @@ test('live journal mode without the collaboration adapter excludes write tools a
     ]));
     expect($prepare->ok)->toBeFalse()
         ->and($prepare->errorCode)->toBe(ErrorCode::UnsupportedContent);
+});
+
+test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in live journal mode', function (): void {
+    Config::set('vaulter-ai.profiles.journal_comment_profile', [
+        'executor' => 'agentools',
+        'commands' => ['text.replace_exact@1', AddComment::COMMAND],
+        'approval' => 'human',
+        'revision' => 'rev-jc-1',
+    ]);
+
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $session = Documents::in($fixture->drive->actingAs($fixture->actor))->collaborationSession($fixture->node);
+    expect($session->mode)->toBe(CollaborationMode::Write);
+
+    $commenter = TestActor::query()->create(['name' => 'Journal Commenter', 'email' => 'j-commenter@example.test']);
+    $fixture->drive->access()->grant($fixture->drive->root()->id, new GrantInput(Subject::ofModel($commenter), RoleRegistry::COMMENTER));
+    $commenterCtx = new CallContext(
+        '61', 'default', 'user/'.$commenter->getKey(), 'journal_comment_profile',
+        driveId: $fixture->drive->snapshot()->id, actor: $commenter,
+    );
+
+    $office = $this->app->make(Office::class);
+    $read = $office->handle($commenterCtx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => $fixture->node->id,
+        'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
+    ]));
+    expect($read->ok)->toBeTrue();
+
+    $prepare = $office->handle($commenterCtx, new OfficeRequest(1, OfficeOperation::Prepare, (object) [
+        'resource_id' => $fixture->node->id,
+        'command' => AddComment::COMMAND,
+        'read_token' => $read->result->read_token,
+        'arguments' => (object) ['block_id' => 'p42', 'body' => 'Live journal comment body'],
+    ]));
+    expect($prepare->ok)->toBeTrue($prepare->errorCode?->value ?? '');
+
+    $workspace = $this->app->make(OfficeWorkspaceService::class);
+    $workspace->decideProposal($commenterCtx, $prepare->result->proposal_id, $prepare->result->digest, true, 'dec-journal-comment-1');
+
+    $commit = $office->handle($commenterCtx, new OfficeRequest(1, OfficeOperation::Commit, (object) [
+        'resource_id' => $fixture->node->id,
+        'proposal_id' => $prepare->result->proposal_id,
+        'digest' => $prepare->result->digest,
+        'command_id' => 'dec-journal-comment-1',
+    ]));
+    expect($commit->ok)->toBeTrue();
+
+    $verify = $office->handle($commenterCtx, new OfficeRequest(1, OfficeOperation::Verify, (object) [
+        'resource_id' => $fixture->node->id,
+        'receipt_id' => $commit->result->receipt_id,
+        'mode' => 'current',
+    ]));
+    expect($verify->ok)->toBeTrue()
+        ->and($verify->result->outcome ?? null)->toBe('passed');
 });

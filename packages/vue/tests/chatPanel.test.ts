@@ -648,4 +648,191 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
     expect(review.get('[data-testid="proposals-empty"]').text()).toBe('No pending proposals.')
     review.unmount()
   })
+
+  it('refreshes the chat session immediately on SSE EOF before reconnect backoff', async () => {
+    const sessionId = '019a0000-0000-7000-8000-00000000c099'
+    let sessionFetches = 0
+    let eventStreams = 0
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.endsWith(`/office/chat/sessions/${sessionId}`)) {
+        sessionFetches += 1
+        return new Response(JSON.stringify({
+          data: {
+            session_id: sessionId,
+            state: 'active',
+            profile_revision: 'rev-1',
+            last_seq: sessionFetches >= 1 ? 1 : 0,
+            provider: { configured: true, connection: 'office_model', driver: 'openai', model: 'gpt-4o-mini', hint: 'office_model' },
+            runs: [{ run_id: 'r-eof', state: sessionFetches >= 1 ? 'completed' : 'running', channel: 'chat', created_at: '2026-11-24T12:00:00Z', updated_at: '2026-11-24T12:00:01Z' }],
+            tool_calls: [],
+            messages: sessionFetches >= 1
+              ? [{ message_id: 'm-eof', role: 'assistant', content: 'Recovered via EOF refresh', created_at: '2026-11-24T12:00:02Z' }]
+              : [],
+          },
+        }))
+      }
+      if (url.includes(`/office/chat/sessions/${sessionId}/events`)) {
+        eventStreams += 1
+        return new Response(encodeSse([': idle\n\n']), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const client = createOfficeWorkspaceClient({ baseUrl: 'https://host.example', fetchImpl: fetchMock as typeof fetch })
+    const wrapper = mount(ChatPanel, {
+      props: {
+        client,
+        autoLoadSessions: false,
+        baseReconnectDelayMs: 60000,
+        maxReconnectAttempts: 1,
+        initialSession: {
+          session_id: sessionId,
+          state: 'active',
+          profile_revision: 'rev-1',
+          last_seq: 0,
+          provider: { configured: true, connection: 'office_model', driver: 'openai', model: 'gpt-4o-mini', hint: 'office_model' },
+          runs: [{ run_id: 'r-eof', state: 'running', channel: 'chat', created_at: '2026-11-24T12:00:00Z', updated_at: '2026-11-24T12:00:01Z' }],
+          tool_calls: [],
+          messages: [],
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(eventStreams).toBe(1)
+    expect(sessionFetches).toBeGreaterThanOrEqual(1)
+    expect(wrapper.text()).toContain('Recovered via EOF refresh')
+    wrapper.unmount()
+  })
+
+  it('renders non-error status banners for unconfigured provider, read_only, and journal write modes via capabilities and forwards navigate-ref', async () => {
+    const requestedCaps: string[] = []
+    let writeMode: 'read_only' | 'journal' = 'read_only'
+    const proposal = {
+      proposal_id: '019a0000-0000-7000-8000-000000000099',
+      digest: 'b'.repeat(64),
+      initiator: 'user/1',
+      tenant_id: '61',
+      project_scope: 'default',
+      resource: { resource_id: 'doc-1', resource_type: 'text', title: 'Договор' },
+      command: 'text.add_comment@1',
+      base: { generation: 1, position: 1 },
+      targets: ['p42'],
+      summary: 'Comment on p42',
+      diff: { kind: 'text_comment' as const, block_id: 'p42', section_path: [], body: 'Проверить' },
+      approval: {
+        mode: 'human',
+        decision: 'pending',
+        human_status: 'pending',
+        reviewer: null,
+        decided_at: null,
+        expires_at: '2026-12-31T00:00:00Z',
+        expired: false,
+        can_approve: false,
+        can_reject: false,
+      },
+      execution: {
+        owner_status: 'not_started',
+        command_id: null,
+        owner_key: null,
+        dispatch_state: null,
+        receipt_id: null,
+        marker: null,
+        rejection_reason: null,
+      },
+      verification: { status: 'unverified', mode: null, outcome: null, marker: null, checks: null },
+      run: null,
+    }
+
+    const baseClient = {
+      ...createOfficeWorkspaceClient({ baseUrl: 'https://host.example', fetchImpl: vi.fn() as unknown as typeof fetch }),
+      async getProposal() {
+        return proposal
+      },
+      async getCapabilities(resourceId: string) {
+        requestedCaps.push(resourceId)
+        return {
+          version: 1,
+          resource_id: resourceId,
+          resource_type: 'text',
+          write_mode: writeMode,
+          read_only: writeMode === 'read_only',
+          selectors: ['text_outline', 'text_block'],
+          commands: writeMode === 'read_only' ? ['text.add_comment@1'] : [],
+          command_permissions: { 'text.add_comment@1': 'comment' },
+          operations: ['office.search', 'office.read'],
+          limits: { read_max_rows: 20, read_max_bytes: 16384, range_max_cells: null },
+        }
+      },
+    }
+
+    const sessionId = 'chat-mode-1'
+    const wrapper = mount(ChatPanel, {
+      props: {
+        client: baseClient,
+        autoConnect: false,
+        autoLoadSessions: false,
+        resourceIds: ['doc-1'],
+        initialSession: {
+          session_id: sessionId,
+          state: 'active',
+          profile_revision: 'rev-1',
+          last_seq: 0,
+          provider: { configured: false, connection: '', driver: null, model: null, hint: null },
+          runs: [{
+            run_id: 'r-1',
+            state: 'waiting_approval',
+            channel: 'chat',
+            created_at: '2026-11-24T12:00:00Z',
+            updated_at: '2026-11-24T12:00:01Z',
+          }],
+          tool_calls: [{
+            call_id: 'c-1',
+            run_id: 'r-1',
+            tool: 'office_prepare',
+            tool_version: '1',
+            step_id: 1,
+            state: 'awaiting_approval',
+            resource_id: 'doc-1',
+            proposal_id: proposal.proposal_id,
+            command_id: null,
+            receipt_id: null,
+          }],
+          messages: [],
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(requestedCaps).toEqual(['doc-1'])
+    expect(wrapper.find('[data-testid="chat-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="chat-degraded-provider"]').attributes('role')).toBe('status')
+    expect(wrapper.get('[data-testid="chat-mode-readonly"]').attributes('role')).toBe('status')
+
+    await wrapper.get('[data-testid="proposal-nav-target"]').trigger('click')
+    expect(wrapper.emitted('navigate-ref')).toEqual([[{ resource_id: 'doc-1', block_id: 'p42' }]])
+
+    writeMode = 'journal'
+    await wrapper.setProps({
+      resourceCapabilities: {
+        version: 1,
+        resource_id: 'doc-1',
+        resource_type: 'text',
+        write_mode: 'journal',
+        read_only: false,
+        selectors: ['text_outline', 'text_block'],
+        commands: ['text.add_comment@1'],
+        operations: ['office.search', 'office.read'],
+        limits: { read_max_rows: 20, read_max_bytes: 16384, range_max_cells: null },
+      },
+    })
+    expect(wrapper.find('[data-testid="chat-mode-readonly"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="chat-mode-journal"]').attributes('role')).toBe('status')
+    wrapper.unmount()
+  })
 })

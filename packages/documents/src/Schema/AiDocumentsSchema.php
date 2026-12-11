@@ -139,7 +139,12 @@ final readonly class AiDocumentsSchema
             HostKeyColumns::add($table, 'tenant_id', nullable: false, index: false);
             $table->string('project_scope', 255);
             $ids->reference($table, 'document_id');
-            Arr::last($table->getColumns())?->index(false);
+            Arr::last($table->getColumns())?->offsetUnset('index');
+            $ids->reference($table, 'node_id', nullable: true);
+            Arr::last($table->getColumns())?->offsetUnset('index');
+            $ids->reference($table, 'revision_id', nullable: true);
+            Arr::last($table->getColumns())?->offsetUnset('index');
+            $table->string('publication_state', 16)->default('published');
 
             $table->bigInteger('source_generation');
             $table->bigInteger('source_position');
@@ -153,6 +158,8 @@ final readonly class AiDocumentsSchema
 
             $table->primary(['tenant_id', 'project_scope', 'document_id'], $headsTable.'_pk');
             $table->index('document_id', $headsTable.'_document');
+            $table->index(['tenant_id', 'project_scope', 'node_id'], $headsTable.'_scope_node');
+            $table->index(['tenant_id', 'project_scope', 'publication_state'], $headsTable.'_scope_pub');
 
             $table->foreign('document_id', $headsTable.'_document_fk')
                 ->references('id')
@@ -234,13 +241,14 @@ final readonly class AiDocumentsSchema
             $conn->statement("ALTER TABLE {$commands} ADD CHECK (dedupe_until > decided_at)");
             $conn->statement("ALTER TABLE {$commands} ADD CHECK ((state = 'committed' AND reason IS NULL AND receipt_id IS NOT NULL AND source_generation IS NOT NULL AND source_position IS NOT NULL) OR (state = 'rejected' AND reason IS NOT NULL AND receipt_id IS NULL AND source_generation IS NULL AND source_position IS NULL))");
 
-            $conn->statement("ALTER TABLE {$evidence} ADD CHECK (profile = 'text_and_marks')");
+            $conn->statement("ALTER TABLE {$evidence} ADD CHECK (profile IN ('text_and_marks', 'comment_persisted'))");
             $conn->statement("ALTER TABLE {$evidence} ADD CHECK (key_id <> '')");
             $conn->statement("ALTER TABLE {$evidence} ADD CHECK (octet_length(encrypted_evidence) > 0)");
 
             $conn->statement("ALTER TABLE {$heads} ADD CHECK (source_generation BETWEEN 0 AND 9007199254740991)");
             $conn->statement("ALTER TABLE {$heads} ADD CHECK (source_position BETWEEN 0 AND 9007199254740991)");
             $conn->statement("ALTER TABLE {$heads} ADD CHECK (projector_version > 0)");
+            $conn->statement("ALTER TABLE {$heads} ADD CHECK (publication_state IN ('draft', 'published'))");
 
             $conn->statement("ALTER TABLE {$blocks} ADD CHECK (source_generation BETWEEN 0 AND 9007199254740991)");
             $conn->statement("ALTER TABLE {$blocks} ADD CHECK (ordinal >= 0)");
@@ -257,5 +265,128 @@ final readonly class AiDocumentsSchema
 
         // SQLite still enforces CHECKs cleanly via triggers or table definitions where needed;
         // Core check parity runs directly against PostgreSQL 18.
+    }
+
+    public function addProjectionHeadProvenance(): void
+    {
+        $schema = $this->helpers->schemaConnection();
+        $conn = $this->database->connection();
+        $ids = $this->helpers->ids();
+
+        $headsTable = $this->vaulterDbOptions->table('ai_text_projection_heads');
+        $evidenceTable = $this->vaulterDbOptions->table('ai_text_command_evidence');
+
+        $addNodeId = ! $schema->hasColumn($headsTable, 'node_id');
+        $addRevisionId = ! $schema->hasColumn($headsTable, 'revision_id');
+        $addPublicationState = ! $schema->hasColumn($headsTable, 'publication_state');
+
+        if ($addNodeId || $addRevisionId || $addPublicationState) {
+            $schema->table($headsTable, function (Blueprint $table) use ($ids, $headsTable, $addNodeId, $addRevisionId, $addPublicationState): void {
+                if ($addNodeId) {
+                    $ids->reference($table, 'node_id', nullable: true);
+                    Arr::last($table->getColumns())?->offsetUnset('index');
+                    $table->index(['tenant_id', 'project_scope', 'node_id'], $headsTable.'_scope_node');
+                }
+                if ($addRevisionId) {
+                    $ids->reference($table, 'revision_id', nullable: true);
+                    Arr::last($table->getColumns())?->offsetUnset('index');
+                }
+                if ($addPublicationState) {
+                    $table->string('publication_state', 16)->default('published');
+                    $table->index(['tenant_id', 'project_scope', 'publication_state'], $headsTable.'_scope_pub');
+                }
+            });
+        }
+
+        if ($conn->getDriverName() === 'pgsql') {
+            $grammar = $conn->getQueryGrammar();
+            $heads = $grammar->wrapTable($headsTable);
+            $evidence = $grammar->wrapTable($evidenceTable);
+            $prefix = $conn->getTablePrefix();
+
+            /** @var list<object{definition: string}> $headChecks */
+            $headChecks = $conn->select(
+                "SELECT pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c WHERE c.conrelid = to_regclass(?) AND c.contype = 'c'",
+                [$prefix.$headsTable],
+            );
+            $hasPubCheck = false;
+            foreach ($headChecks as $check) {
+                if (str_contains($check->definition, 'publication_state')) {
+                    $hasPubCheck = true;
+                    break;
+                }
+            }
+            if (! $hasPubCheck) {
+                $conn->statement("ALTER TABLE {$heads} ADD CHECK (publication_state IN ('draft', 'published'))");
+            }
+
+            /** @var list<object{conname: string, definition: string}> $evidenceChecks */
+            $evidenceChecks = $conn->select(
+                "SELECT c.conname, pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c WHERE c.conrelid = to_regclass(?) AND c.contype = 'c'",
+                [$prefix.$evidenceTable],
+            );
+            $hasCommentProfile = false;
+            foreach ($evidenceChecks as $check) {
+                if (str_contains($check->definition, 'comment_persisted')) {
+                    $hasCommentProfile = true;
+
+                    continue;
+                }
+                if (str_contains($check->definition, 'profile')) {
+                    $conName = $grammar->wrap($check->conname);
+                    $conn->statement("ALTER TABLE {$evidence} DROP CONSTRAINT IF EXISTS {$conName}");
+                }
+            }
+            if (! $hasCommentProfile) {
+                $conn->statement("ALTER TABLE {$evidence} ADD CHECK (profile IN ('text_and_marks', 'comment_persisted'))");
+            }
+        }
+    }
+
+    public function dropProjectionHeadProvenance(): void
+    {
+        $schema = $this->helpers->schemaConnection();
+        $headsTable = $this->vaulterDbOptions->table('ai_text_projection_heads');
+
+        $dropNodeId = $schema->hasColumn($headsTable, 'node_id');
+        $dropRevisionId = $schema->hasColumn($headsTable, 'revision_id');
+        $dropPublicationState = $schema->hasColumn($headsTable, 'publication_state');
+
+        if (! $dropNodeId && ! $dropRevisionId && ! $dropPublicationState) {
+            return;
+        }
+
+        $targetColumns = [];
+        if ($dropNodeId) {
+            $targetColumns[] = 'node_id';
+        }
+        if ($dropRevisionId) {
+            $targetColumns[] = 'revision_id';
+        }
+        if ($dropPublicationState) {
+            $targetColumns[] = 'publication_state';
+        }
+
+        $indexesToDrop = [];
+        foreach ($schema->getIndexes($headsTable) as $index) {
+            if ($index['name'] !== '' && ! $index['primary'] && array_intersect($index['columns'], $targetColumns) !== []) {
+                $indexesToDrop[] = $index['name'];
+            }
+        }
+
+        $schema->table($headsTable, function (Blueprint $table) use ($indexesToDrop, $dropNodeId, $dropRevisionId, $dropPublicationState): void {
+            foreach ($indexesToDrop as $indexName) {
+                $table->dropIndex($indexName);
+            }
+            if ($dropNodeId) {
+                $table->dropColumn('node_id');
+            }
+            if ($dropRevisionId) {
+                $table->dropColumn('revision_id');
+            }
+            if ($dropPublicationState) {
+                $table->dropColumn('publication_state');
+            }
+        });
     }
 }

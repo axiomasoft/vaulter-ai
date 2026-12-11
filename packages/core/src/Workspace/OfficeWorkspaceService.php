@@ -129,9 +129,21 @@ final readonly class OfficeWorkspaceService
                 return [];
             }
 
-            $editable = $isDefaultPolicy
-                ? $this->directory->filterAccessible($viewer, array_values(array_unique($visibleResourceIds)), 'edit')
-                : null;
+            $explicitApprove = $viewer->attributes['can_approve'] ?? null;
+            /** @var array<string, array<string, ResourceEntry>>|null $approvableByPerm */
+            $approvableByPerm = null;
+            if ($isDefaultPolicy && ! is_bool($explicitApprove)) {
+                $approvableByPerm = [];
+                $resourcesByPerm = [];
+                foreach ($visible as $proposal) {
+                    $perm = $this->registry->command($proposal->plan->command)?->descriptor()->requiredPermission ?? 'edit';
+                    $perm = $perm !== '' ? $perm : 'edit';
+                    $resourcesByPerm[$perm][$proposal->plan->resourceId] = $proposal->plan->resourceId;
+                }
+                foreach ($resourcesByPerm as $perm => $ids) {
+                    $approvableByPerm[$perm] = $this->directory->filterAccessible($viewer, array_values($ids), $perm);
+                }
+            }
 
             $routesByProposal = $this->routes->forProposalsInTransaction($viewer, $visibleIds);
             $dispatchesByProposal = $this->findDispatchRowsInTransaction($visibleIds);
@@ -162,9 +174,15 @@ final readonly class OfficeWorkspaceService
                 $linkedPrep = $stepBundle['prepare'][$pid] ?? null;
                 $stepRef = $linkedCommit ?? $linkedPrep;
                 $runId = $stepRef?->runId;
-                $canApprove = $editable !== null
-                    ? isset($editable[$entry->resourceId])
-                    : null;
+                if (is_bool($explicitApprove) && $isDefaultPolicy) {
+                    $canApprove = $explicitApprove;
+                } elseif ($approvableByPerm !== null) {
+                    $perm = $this->registry->command($proposal->plan->command)?->descriptor()->requiredPermission ?? 'edit';
+                    $perm = $perm !== '' ? $perm : 'edit';
+                    $canApprove = isset($approvableByPerm[$perm][$entry->resourceId]);
+                } else {
+                    $canApprove = null;
+                }
 
                 $out[] = $this->formatProposalWithContext(
                     viewer: $viewer,

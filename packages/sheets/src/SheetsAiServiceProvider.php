@@ -18,6 +18,7 @@ use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\SheetResourceDirectory;
 use Vaulter\Ai\Sheets\Persistence\SheetsTransactionRunner;
 use Vaulter\Ai\Sheets\Read\SheetReader;
+use Vaulter\Ai\Sheets\Search\SheetSearchMetadataProvider;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
 use Vaulter\Laravel\VaulterPluginRegistrar;
 
@@ -36,6 +37,8 @@ final class SheetsAiServiceProvider extends ServiceProvider
         $this->app->scoped(SheetResourceDirectory::class);
         $this->app->scoped(SheetsTransactionRunner::class);
         $this->app->scoped(SheetReader::class);
+        $this->app->scoped(SheetSearchMetadataProvider::class);
+        $this->app->tag([SheetSearchMetadataProvider::class], 'office.search_citation_provider');
         $this->app->scoped(FillFormula::class);
         $this->app->scoped(FillFormulaAddition::class);
         $this->app->scoped(SheetCommandOwner::class);
