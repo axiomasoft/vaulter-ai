@@ -76,48 +76,60 @@ class _DiscoveryServer:
                 op = decoded.get("operation")
                 inp = decoded.get("input", {})
                 if op == "office.prepare":
-                    self._send(200, {}, json.dumps({
-                        "version": 1,
-                        "operation": "office.prepare",
-                        "ok": True,
-                        "result": {
-                            "proposal_id": "prop-cmt-1",
-                            "digest": "c" * 64,
-                            "command": inp.get("command"),
-                            "echo_arguments": inp.get("arguments"),
-                        },
-                    }).encode("utf-8"))
+                    self._send(
+                        200,
+                        {},
+                        json.dumps(
+                            {
+                                "version": 1,
+                                "operation": "office.prepare",
+                                "ok": True,
+                                "result": {
+                                    "proposal_id": "prop-cmt-1",
+                                    "digest": "c" * 64,
+                                    "command": inp.get("command"),
+                                    "echo_arguments": inp.get("arguments"),
+                                },
+                            }
+                        ).encode("utf-8"),
+                    )
                     return
                 if op == "office.search":
-                    self._send(200, {}, json.dumps({
-                        "version": 1,
-                        "operation": "office.search",
-                        "ok": True,
-                        "result": {
-                            "items": [
-                                {
-                                    "resource_id": "doc-1",
-                                    "resource_type": "text",
-                                    "title": "Contract",
-                                    "matches": [
+                    self._send(
+                        200,
+                        {},
+                        json.dumps(
+                            {
+                                "version": 1,
+                                "operation": "office.search",
+                                "ok": True,
+                                "result": {
+                                    "items": [
                                         {
-                                            "kind": "document_block",
-                                            "block_id": "p42",
-                                            "snippet": "Matched term",
-                                            "ordinal": 1,
-                                        }
+                                            "resource_id": "doc-1",
+                                            "resource_type": "text",
+                                            "title": "Contract",
+                                            "matches": [
+                                                {
+                                                    "kind": "document_block",
+                                                    "block_id": "p42",
+                                                    "snippet": "Matched term",
+                                                    "ordinal": 1,
+                                                }
+                                            ],
+                                        },
+                                        {
+                                            "resource_id": "sheet-1",
+                                            "resource_type": "sheet",
+                                            "title": "Budget",
+                                        },
                                     ],
+                                    "truncated": False,
+                                    "next_cursor": None,
                                 },
-                                {
-                                    "resource_id": "sheet-1",
-                                    "resource_type": "sheet",
-                                    "title": "Budget",
-                                },
-                            ],
-                            "truncated": False,
-                            "next_cursor": None,
-                        },
-                    }).encode("utf-8"))
+                            }
+                        ).encode("utf-8"),
+                    )
                     return
                 self._send(500, {}, b"{}")
 

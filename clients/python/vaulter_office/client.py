@@ -337,25 +337,7 @@ class OfficeClient:
             decoded = None
 
         if status == HTTPStatus.OK:
-            if not isinstance(decoded, dict) or not isinstance(decoded.get("data"), dict):
-                raise OfficeProtocolError(status, raw.decode("utf-8", errors="replace"))
-            data = decoded["data"]
-            required_keys = ("version", "resource_id", "resource_type", "selectors", "commands", "operations", "limits")
-            if any(key not in data for key in required_keys) or data["resource_id"] != resource_id:
-                raise OfficeProtocolError(status, decoded)
-            if not isinstance(data["operations"], list):
-                raise OfficeProtocolError(status, decoded)
-            if "write_mode" in data and not isinstance(data["write_mode"], str):
-                raise OfficeProtocolError(status, decoded)
-            if "read_only" in data and not isinstance(data["read_only"], bool):
-                raise OfficeProtocolError(status, decoded)
-            if "command_permissions" in data and not isinstance(data["command_permissions"], dict):
-                raise OfficeProtocolError(status, decoded)
-            if schema_for is not None and (
-                not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"]
-            ):
-                raise OfficeProtocolError(status, decoded)
-            return cast("dict[str, Any]", data)
+            return self._capabilities_document(status, raw, decoded, resource_id, schema_for)
 
         error = decoded.get("error") if isinstance(decoded, dict) else None
         if (
@@ -373,6 +355,38 @@ class OfficeClient:
             return None
 
         raise OfficeProtocolError(status, decoded if decoded is not None else raw.decode("utf-8", errors="replace"))
+
+    @staticmethod
+    def _capabilities_document(
+        status: int,
+        raw: bytes,
+        decoded: Any,
+        resource_id: str,
+        schema_for: str | None,
+    ) -> dict[str, Any]:
+        """Validate a 200 capabilities body; any shape drift is a protocol error, never a partial result."""
+        if not isinstance(decoded, dict) or not isinstance(decoded.get("data"), dict):
+            raise OfficeProtocolError(status, raw.decode("utf-8", errors="replace"))
+        data = decoded["data"]
+        required_keys = ("version", "resource_id", "resource_type", "selectors", "commands", "operations", "limits")
+        optional_types: tuple[tuple[str, type], ...] = (
+            ("write_mode", str),
+            ("read_only", bool),
+            ("command_permissions", dict),
+        )
+        malformed = (
+            any(key not in data for key in required_keys)
+            or data["resource_id"] != resource_id
+            or not isinstance(data["operations"], list)
+            or any(key in data and not isinstance(data[key], kind) for key, kind in optional_types)
+            or (
+                schema_for is not None
+                and (not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"])
+            )
+        )
+        if malformed:
+            raise OfficeProtocolError(status, decoded)
+        return cast("dict[str, Any]", data)
 
     def call(self, operation: str, payload_input: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
         envelope = {
