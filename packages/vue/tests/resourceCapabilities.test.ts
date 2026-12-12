@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import matrix from '../../../tests/Fixtures/resource-capabilities-v1.json'
-import { availableCommands, ChatPanel, createOfficeWorkspaceClient, type ResourceCapabilities } from '../src'
+import { availableCommands, ChatPanel, createOfficeWorkspaceClient, OfficeWorkspaceApiError, type ConnectChatEventsOptions, type ResourceCapabilities } from '../src'
 
 const supported = ['text.replace_exact@1', 'text.add_comment@1', 'sheet.fill_formula@2']
 
@@ -73,4 +73,100 @@ describe('resource discovery in chat', () => {
     }
     wrapper.unmount()
   })
+})
+
+function chatClient(subject: string) {
+  const close = vi.fn()
+  const session = {
+    session_id: subject,
+    state: 'active',
+    profile_revision: 'rev-1',
+    last_seq: 0,
+    provider: { configured: true, connection: 'test', driver: null, model: null, hint: null },
+    runs: [],
+    tool_calls: [],
+    messages: [{ message_id: 'm1', role: 'user', run_id: null, content: 'History of ' + subject }],
+  }
+  const client = {
+    getCapabilities: vi.fn(async () => ({ ...matrix.base, ...matrix.responses.comment })),
+    createChatSession: vi.fn(async () => session),
+    getChatSession: vi.fn(async () => session),
+    connectChatEvents: vi.fn((_id: string, _hooks: ConnectChatEventsOptions) => ({ close, closed: false, lastSeq: 0 })),
+    postChatMessage: vi.fn(async () => ({ message_id: 'm2', run_id: 'r2' })),
+  }
+  return { client, close, session }
+}
+
+it('switches chat operations, stream and discovery as a unit when the client changes', async () => {
+  const first = chatClient('first')
+  const second = chatClient('second')
+  const wrapper = mount(ChatPanel, { props: { client: first.client, initialSession: first.session, resourceIds: ['memo-1'] } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('History of first')
+  await wrapper.get('textarea').setValue('private draft')
+  await wrapper.setProps({ client: second.client })
+  await flushPromises()
+  expect(first.close).toHaveBeenCalledOnce()
+  expect(wrapper.text()).not.toContain('History of first')
+  expect(wrapper.get('textarea').element.value).toBe('')
+  expect(second.client.getCapabilities).toHaveBeenCalledWith('memo-1')
+  expect(second.client.connectChatEvents).toHaveBeenCalledWith('second', expect.anything())
+  await wrapper.get('textarea').setValue('new request')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(first.client.postChatMessage).not.toHaveBeenCalled()
+  expect(second.client.postChatMessage).toHaveBeenCalledWith('second', expect.objectContaining({ content: 'new request' }))
+  expect(wrapper.emitted('sent')).toEqual([[{ runId: 'r2', sessionId: 'second' }]])
+  wrapper.unmount()
+  expect(second.close).toHaveBeenCalledOnce()
+})
+
+it.each(['hidden', 404, 410] as const)('withdraws stale comment availability on %s for the same resource', async (event) => {
+  const { client } = chatClient('first')
+  const wrapper = mount(ChatPanel, { props: { client, resourceIds: ['memo-1'] } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('Можно предложить комментарий')
+  const hooks = client.connectChatEvents.mock.calls[0][1]
+  if (event === 'hidden') {
+    hooks.onEvent({ type: event, data: {}, seq: 1 })
+  } else {
+    hooks.onError?.(new OfficeWorkspaceApiError('Gone', event, 'resource_unavailable', false, 'stop'))
+  }
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('Можно предложить комментарий')
+  expect(wrapper.find('[data-testid="chat-mode-approval"]').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('cannot reconnect a retired client when creating its session finishes late', async () => {
+  const first = chatClient('first')
+  const second = chatClient('second')
+  let resolve!: (session: typeof first.session) => void
+  first.client.createChatSession.mockReturnValue(new Promise((done) => { resolve = done }))
+  const wrapper = mount(ChatPanel, {
+    props: { client: first.client, resourceIds: ['memo-1'] },
+    slots: { header: '<strong>Custom header</strong>' },
+  })
+  await wrapper.setProps({ client: second.client })
+  resolve(first.session)
+  await flushPromises()
+  expect(first.client.connectChatEvents).not.toHaveBeenCalled()
+  expect(second.client.connectChatEvents).toHaveBeenCalledOnce()
+  expect(wrapper.text()).toContain('Custom header')
+  expect(wrapper.text()).toContain('History of second')
+  wrapper.unmount()
+})
+
+it('ignores a permission response delivered after the session is hidden', async () => {
+  const { client } = chatClient('first')
+  const comment = { ...matrix.base, ...matrix.responses.comment }
+  let resolve!: (caps: typeof comment) => void
+  client.getCapabilities.mockReturnValue(new Promise((done) => { resolve = done }))
+  const wrapper = mount(ChatPanel, { props: { client, resourceIds: ['memo-1'] } })
+  await flushPromises()
+  client.connectChatEvents.mock.calls[0][1].onEvent({ type: 'hidden', seq: 1, data: {} })
+  resolve(comment)
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('Можно предложить комментарий')
+  wrapper.unmount()
 })

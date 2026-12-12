@@ -33,6 +33,7 @@ export interface ChatLiveFragment {
 }
 
 export interface UseOfficeChatOptions {
+  onAccessInvalidated?: () => void
   sessionId?: string | null
   initialSession?: ChatSessionDetails | null
   resourceIds?: string[]
@@ -97,6 +98,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   let fragmentCounter = 0
   let fragmentSnapshotSeq = 0
   let proposalEpoch = 0
+  let disposed = false
   let streamGeneration = 0
 
   const autoLoadProposals = options.autoLoadProposals ?? true
@@ -117,6 +119,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   function applySessionSnapshot(details: ChatSessionDetails, resetCursor = false): void {
+    if (disposed) return
     const sameSession = sessionId.value === details.session_id
     const canRestoreFragments = resetCursor || !sameSession || details.last_seq >= lastSeq.value
     session.value = details
@@ -170,6 +173,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       foundHidden = true
     }
     if (foundHidden) {
+      options.onAccessInvalidated?.()
       hasHiddenContent.value = true
       proposalEpoch += 1
       // Scrub cached selection & proposal cards associated with hidden runs or revoked scope.
@@ -554,6 +558,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       }
 
       case 'hidden': {
+        options.onAccessInvalidated?.()
         hasHiddenContent.value = true
         const targetSeq = event.seq
         let collapsedAny = false
@@ -593,6 +598,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   function connectStream(targetSessionId?: string, startCursor?: number): void {
+    if (disposed) return
     const id = targetSessionId ?? sessionId.value
     if (!id) {
       return
@@ -607,6 +613,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         baseReconnectDelayMs: options.baseReconnectDelayMs,
         maxReconnectAttempts: options.maxReconnectAttempts,
         onOpen: async () => {
+          if (generation !== streamGeneration) return
           if (needsSnapshot) {
             await refreshSession(id, { generation })
           }
@@ -615,8 +622,11 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
             streamConnected.value = true
           }
         },
-        onEvent: handleSseEvent,
+        onEvent: (event) => {
+          if (generation === streamGeneration) handleSseEvent(event)
+        },
         onReset: async () => {
+          if (generation !== streamGeneration) return
           streamConnected.value = false
           try {
             const refreshed = await refreshSession(id, { generation, resetCursor: true })
@@ -633,6 +643,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
           }
         },
         onClose: () => {
+          if (generation !== streamGeneration) return
           needsSnapshot = true
           if (generation === streamGeneration) {
             streamConnected.value = false
@@ -640,6 +651,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
           void refreshSession(id, { generation }).catch(() => undefined)
         },
         onError: (apiError) => {
+          if (generation !== streamGeneration) return
           needsSnapshot = true
           streamConnected.value = false
           error.value = apiError
@@ -655,6 +667,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   function clearSessionContent(): void {
+    options.onAccessInvalidated?.()
     proposalEpoch += 1
     session.value = null
     activeRunId.value = null
@@ -682,6 +695,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     error.value = null
     try {
       const id = await ensureSession()
+      if (disposed) throw new Error('Chat session is no longer active.')
       const msgId = customMessageId ?? generateMessageId()
       const activeSelection = normalizeChatSelection(customSelection !== undefined ? customSelection : selection.value)
       const scope = new Set(resourceIds.value)
@@ -832,6 +846,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
   if (getCurrentInstance()) {
     onBeforeUnmount(() => {
+      disposed = true
       disconnectStream()
     })
   }
