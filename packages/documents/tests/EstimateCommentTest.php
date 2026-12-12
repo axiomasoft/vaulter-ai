@@ -3,14 +3,20 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Config;
+use Vaulter\Ai\Core\Actions\ResolveProposal;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Data\StoredProposal;
+use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Workspace\EstimateComment;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
+use Vaulter\Ai\Tests\Support\FixedClock;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -68,6 +74,28 @@ test('one reviewed estimate follows the stable pear line and never moves to a ne
             'before_total' => 35, 'total' => 41, 'difference' => 6,
         ]);
     $approve = fn () => $workspace->decideProposal($context, $proposal->proposal_id, $proposal->digest, true, 'estimate-review');
+    if ($race === 'expires_during_comparison') {
+        $slow = new class($this->fixedClock) implements ProposalTargetCompatibility
+        {
+            public function __construct(private FixedClock $clock) {}
+
+            public function incompatibility(CallContext $initiator, StoredProposal $proposal): ?ErrorCode
+            {
+                $this->clock->set($proposal->plan->expiresAt);
+
+                return null;
+            }
+        };
+        $resolver = $this->app->makeWith(ResolveProposal::class, ['compatibility' => $slow]);
+        expect(fn () => $resolver->resolve(
+            new CommandScope($context, $text->node->id, 'estimate-review'),
+            $proposal->proposal_id, $proposal->digest, $context, true, workspace: true,
+        ))->toThrow(OfficeException::class, ErrorCode::ProposalExpired->value);
+        expect($show()['approval']['decision'])->toBe('pending')
+            ->and($comments())->toBe([]);
+
+        return;
+    }
     if ($race !== 'none') {
         if ($race === 'price') {
             $book->humanSetNumber('expenses', 4, 3, 7, 9);
@@ -80,6 +108,15 @@ test('one reviewed estimate follows the stable pear line and never moves to a ne
             ->and($show()['compatibility']['state'])->toBe('conflict')
             ->and($approve)->toThrow(OfficeException::class)
             ->and($comments())->toBe([]);
+
+        if ($race === 'price') {
+            expect($show()['approval']['can_reject'])->toBeTrue();
+            $declined = $workspace->decideProposal($context, $proposal->proposal_id, $proposal->digest, false);
+            expect($declined['won'])->toBeTrue()
+                ->and($declined['proposal']['approval']['decision'])->toBe('rejected')
+                ->and($declined['proposal']['execution']['receipt_id'])->toBeNull()
+                ->and($comments())->toBe([]);
+        }
 
         return;
     }
@@ -96,4 +133,4 @@ test('one reviewed estimate follows the stable pear line and never moves to a ne
     foreach (['at_commit', 'current'] as $mode) {
         expect($text->call(OfficeOperation::Verify, ['receipt_id' => $receipt, 'mode' => $mode], $context)->result->outcome)->toBe('passed');
     }
-})->with(['none', 'price', 'deleted_block']);
+})->with(['none', 'price', 'deleted_block', 'expires_during_comparison']);
