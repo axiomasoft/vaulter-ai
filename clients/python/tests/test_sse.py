@@ -57,7 +57,7 @@ def _recovery_reply(request: Any) -> Reply:
 class SyncStreamTest(unittest.TestCase):
     def test_recovers_owner_after_last_approval_event_without_post_or_false_verification(self) -> None:
         with LoopbackServer(_recovery_reply) as server:
-            client = OfficeClient(server.operations_url, lambda: {})
+            client = OfficeClient(server.operations_url, dict)
             result = client.recover_chat_receipt("s", "p")
             self.assertEqual((result["last_seq"], result["receipt_id"], result["verified"]), (8, "receipt", False))
             with self.assertRaises(OfficeProtocolError):
@@ -82,7 +82,7 @@ class SyncStreamTest(unittest.TestCase):
 class AsyncStreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_recovers_the_same_command_and_receipt_as_sync(self) -> None:
         with LoopbackServer(_recovery_reply) as server:
-            client = AsyncOfficeClient(server.operations_url, lambda: {})
+            client = AsyncOfficeClient(server.operations_url, dict)
             result = await client.recover_chat_receipt("s", "p")
         self.assertEqual((result["command_id"], result["receipt_id"]), ("c", "receipt"))
 
