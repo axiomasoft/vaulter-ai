@@ -640,3 +640,31 @@ it('separates the decision from execution and repeats a settled projection witho
         ->and($rows->value('receipt_id'))->toBe($approve ? $receipt : null)
         ->and($fixture->snapshot()->stateVersion)->toBe($this->originalVersion + (int) $approve);
 })->with([true, false]);
+
+it('refreshes only an acknowledged terminal event once edit authority is restored', function (): void {
+    if (! property_exists(OfficeMirrorState::class, 'executorSubject')) {
+        $this->markTestSkipped('Requires Editor Pro Review with terminal history recovery.');
+    }
+    $fixture = $this->fixture;
+    $proposal = $fixture->prepare();
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->refreshHistory('61', $proposal->proposal_id))->toBeNull();
+    app(OfficeWorkspaceService::class)->decideProposal(
+        $fixture->context, $proposal->proposal_id, $proposal->digest, true, 'edit-recovered', true,
+    );
+    $receipt = commitMirrorOwner($fixture, $proposal);
+    $real = $this->port;
+    app()->instance(ProposalMirrorPort::class, observeReviewPort($real, static fn (OfficeMirrorState $event): MirrorResult =>
+        $real->project($event, null)));
+    $reconciler->run('61', 10);
+    $rows = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'));
+    expect($rows->count())->toBe(0);
+    app()->instance(ProposalMirrorPort::class, $real);
+    $options = ['--tenant' => '61', '--refresh-proposal' => $proposal->proposal_id];
+    $this->artisan('vaulter-ai:review-reconcile', $options)->expectsOutput('projected')->assertSuccessful();
+    $this->artisan('vaulter-ai:review-reconcile', $options)->expectsOutput('already_applied')->assertSuccessful();
+    expect($rows->count())->toBe(1)
+        ->and($rows->value('receipt_id'))->toBe($receipt)
+        ->and($this->db->query('ai_dispatches')->count())->toBe(1)
+        ->and($fixture->snapshot()->stateVersion)->toBe($this->originalVersion + 1);
+});

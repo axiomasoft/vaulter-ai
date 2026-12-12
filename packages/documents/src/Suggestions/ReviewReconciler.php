@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 use PDOException;
 use Psr\Log\LoggerInterface;
 use stdClass;
@@ -93,6 +94,48 @@ final readonly class ReviewReconciler
         }
 
         return $count;
+    }
+
+    /** Re-present an acknowledged terminal event after a missing edit context or a Review upgrade. */
+    public function refreshHistory(string $tenant, string $proposalId): ?MirrorResult
+    {
+        $port = $this->notifications->port();
+        if ($port === null || trim($tenant) === '' || ! Str::isUuid($proposalId) || strtolower($proposalId) !== $proposalId) {
+            return null;
+        }
+
+        return $this->tenancy->handle((object) ['tenantId' => $tenant], function () use ($tenant, $proposalId, $port): ?MirrorResult {
+            $pair = $this->db->transaction(function () use ($tenant, $proposalId): ?array {
+                /** @var ProjectionRow|null $row */
+                $row = $this->queue($tenant)->where('proposal_id', $proposalId)
+                    ->whereIn('phase', ['committed', 'declined'])->whereNull('lease_token')
+                    ->whereNull('last_error')->whereColumn('source_version', 'delivered_version')->first();
+                if ($row === null) {
+                    return null;
+                }
+                $proposal = $this->readProposal($tenant, $proposalId, $row);
+
+                return $proposal !== null && $this->matches($proposal, $row) ? [$row, $proposal] : null;
+            }, $tenant);
+            if ($pair === null) {
+                return null;
+            }
+            [$row, $proposal] = $pair;
+            $context = $this->context($proposal, terminal: true);
+            if ($context === null || ($event = $this->event($proposal, $row, $context)) === null || $event->target === null) {
+                return null;
+            }
+            // Review serializes by proposal identity and source version. Do not rewind the delivery
+            // cursor or reopen a dispatch, including on an uncertain or repeated response.
+            $result = $port->project($event, $context);
+            if ($result === MirrorResult::Projected) {
+                $this->db->transaction(fn (): int => $this->current($row)
+                    ->whereNull('lease_token')->whereColumn('source_version', 'delivered_version')
+                    ->update(['delivery_result' => $result->value]), $tenant);
+            }
+
+            return $result;
+        });
     }
 
     /** @param ProjectionRow $row */
