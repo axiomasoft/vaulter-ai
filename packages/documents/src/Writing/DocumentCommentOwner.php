@@ -159,7 +159,10 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                         throw OfficeException::resourceUnavailable();
                     }
                 }
-                TextReplacement::find($docArray, $blockId);
+                [, $block] = TextReplacement::find($docArray, $blockId);
+                if (isset($citation['comparison']) && TextReplacement::identity($block) !== ($conditions['block_identity'] ?? null)) {
+                    throw OfficeException::preconditionFailed();
+                }
 
                 $anchor = array_filter([
                     'block_id' => $blockId,

@@ -414,3 +414,38 @@ it('ProposalCard renders unified receipt pill, emits navigate-ref for target and
     }],
   ])
 })
+
+it('shows the scoped estimate and preserves the exact workbook checkpoint when navigating', async () => {
+  const wrapper = mount(ProposalCard, {
+    props: {
+      proposal: makeProposal({
+        command: 'text.add_comment@1',
+        diff: {
+          kind: 'text_comment', block_id: 'p42', section_path: ['Смета'], body: 'Сумма выросла на 6',
+          citation: {
+            kind: 'sheet_ref', resource_id: 'sheet-9', sheet_id: 's1', table_id: 't1',
+            row_id: 'pears', column_id: 'price', revision_marker: { generation: 1, position: 3 },
+            revision_id: 'rev-B', calculated_position: 3, value_digest: 'b'.repeat(64),
+            comparison: {
+              before_revision_id: 'rev-A', before_value_digest: 'a'.repeat(64), before_calculated_position: 1,
+              row_ids: ['apples', 'pears'], quantity_column_id: 'qty',
+              quantity: 3, before_price: 5, price: 7, before_total: 35, total: 41, difference: 6,
+            },
+          },
+        },
+      }),
+    },
+  })
+  const diff = wrapper.get('[data-testid="estimate-comparison"]').text()
+  expect(diff).toContain('35 → 41')
+  expect(diff).toContain('3 × (7 − 5) = 6')
+  await wrapper.get('[data-testid="proposal-nav-citation"]').trigger('click')
+  expect(wrapper.emitted('navigate-ref')?.[0]?.[0]).toMatchObject({
+    resource_id: 'sheet-9',
+    sheet_ref: {
+      sheet_id: 's1', table_id: 't1', row_id: 'pears', column_id: 'price',
+      revision_id: 'rev-B', calculated_position: 3, value_digest: 'b'.repeat(64),
+      row_ids: ['apples', 'pears'], column_ids: ['qty', 'price'],
+    },
+  })
+})

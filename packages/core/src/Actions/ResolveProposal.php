@@ -133,7 +133,8 @@ final readonly class ResolveProposal
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
 
-            if ($workspace && $approved && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
+            if ($approved && ($workspace || isset($plan->preconditions['citation']['comparison']))
+                && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
                 throw new OfficeException($reason);
             }
 

@@ -189,3 +189,54 @@ If the provider disconnects before preparation, a scoped
 Cancel the pending request before continuing manually in the editor.
 Credentials and provider messages stay outside the event. When removing an
 executor, keep the Office SDK available for status, verification and review.
+
+### Review an estimate before posting a comment
+
+Use a human-approval profile with `text.add_comment@1`, the Documents adapter
+and the Sheets adapter with checkpoint-aware semantic references. Supply the
+IDs of two Documents checkpoints for the same workbook and generation. Keep
+both revisions available under the host's retention policy. The newer revision
+must still match the calculated workbook head. The reader needs permission to
+read both checkpoints and to comment on the target paragraph.
+
+```php
+use Vaulter\Ai\Core\Workspace\EstimateComment;
+
+$draft = app(EstimateComment::class)->prepare(
+    context: $context,
+    documentId: $contractId,
+    blockId: 'p42',
+    resourceId: $workbookId,
+    sheetId: 'detail',
+    tableId: 'estimate',
+    rowIds: ['apples', 'pears'],
+    changedRowId: 'pears',
+    quantityColumnId: 'quantity',
+    priceColumnId: 'price',
+    beforeRevisionId: $initial->id,
+    revisionId: $revised->id,
+);
+```
+
+The service reads the target block and two columns of the selected rows.
+Supply whole non-negative quantities and prices in a common unit, for example
+cents. It totals quantity times unit price over exactly those rows. If any
+quantity or another line's price changed, the one-price explanation is refused.
+For 2 × 10 and 3 × 5, increasing the second price to 7 changes 35 to 41.
+An unrelated inserted row never becomes a member of this selection.
+
+Inspect the proposal through the existing workspace after a successful
+response. The human decides whether to post. Handle `OfficeException` during
+comparison and an unsuccessful Office response by refreshing the source and
+block. A changed price, deleted block or missing checkpoint requires review.
+A delegated context needs both the named source and the comment target,
+and budget for the paragraph, two checkpoint reads and preparation.
+
+The v1 command input remains unchanged. The host attaches the comparison
+before the proposal digest is calculated. The proposal and comment anchor
+preserve both value digests and revision IDs. The Vue `navigate-ref` event
+carries the exact selection and a stable row and column for focus. Resolve it
+under the viewer's current permissions, rechecking the checkpoint and digest.
+The target event carries the block ID. The normal comment body is shared
+with document readers once approved, so confirm that the selected totals
+may be disclosed to that audience.

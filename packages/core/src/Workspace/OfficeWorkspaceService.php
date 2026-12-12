@@ -952,7 +952,7 @@ final readonly class OfficeWorkspaceService
                     default => 'conflict',
                 },
                 'reason' => $reason?->value,
-                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged], true)
+                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged, ErrorCode::ScopeChanged], true)
                     ? 'reread' : null,
             ];
         }

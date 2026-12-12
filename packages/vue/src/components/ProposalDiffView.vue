@@ -134,6 +134,16 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
         <span class="vai-diff__label">Комментарий:</span>
         <span>{{ diff.body }}</span>
       </div>
+      <div v-if="diff.citation?.kind === 'sheet_ref' && diff.citation.comparison" data-testid="estimate-comparison">
+        <strong>{{ diff.citation.comparison.before_total }} → {{ diff.citation.comparison.total }}</strong>
+        <span> · изменение {{ diff.citation.comparison.difference }}</span>
+        <div>
+          {{ diff.citation.comparison.quantity }} ×
+          ({{ diff.citation.comparison.price }} − {{ diff.citation.comparison.before_price }})
+          = {{ diff.citation.comparison.difference }}
+        </div>
+        <small>Расчёты версий {{ diff.citation.comparison.before_calculated_position }} и {{ diff.citation.calculated_position }}</small>
+      </div>
       <div v-if="diff.citation" class="vai-diff__location" data-testid="diff-comment-citation">
         <span v-if="diff.citation.kind === 'sheet_ref'">
           Таблица {{ diff.citation.resource_id }} · {{ diff.citation.sheet_id }}/{{ diff.citation.table_id }}

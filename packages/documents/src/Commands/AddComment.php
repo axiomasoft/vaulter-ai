@@ -15,9 +15,11 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandDescriptor;
 use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
+use Vaulter\Ai\Core\Data\EstimateEvidence;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
+use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -112,6 +114,15 @@ final readonly class AddComment implements OfficeCommand
             throw OfficeException::preconditionFailed('Read the target block or complete outline first.');
         }
 
+        $estimate = $context->attributes[EstimateEvidence::class] ?? null;
+        if ($estimate instanceof EstimateEvidence) {
+            if (! $validBlockToken || $parentId !== null || $estimate->body !== $body || $estimate->wireCitation() !== $citation
+                || $this->policy->profile($context)->approval !== ApprovalMode::Human) {
+                throw OfficeException::scopeChanged();
+            }
+            $citation = $estimate->citation;
+        }
+
         $meta = $this->access->metadata($context, $resource);
         $snapshot = $this->access->content($context, $resource);
         if ($meta->generation !== $token->marker->generation) {
@@ -125,6 +136,10 @@ final readonly class AddComment implements OfficeCommand
         }
         if ($snapshot->stateVersion < $token->marker->position) {
             throw OfficeException::projectionPending();
+        }
+
+        if ($estimate instanceof EstimateEvidence && $snapshot->stateVersion !== $token->marker->position) {
+            throw OfficeException::scopeChanged();
         }
 
         $owner = $this->registry->ownerFor(self::COMMAND, $meta->writeMode) ?? throw OfficeException::unsupportedContent();
@@ -171,9 +186,9 @@ final readonly class AddComment implements OfficeCommand
             resourceId: $resource->resourceId,
             base: $token->marker,
             approval: $this->policy->profile($context)->approval,
-            summary: $citation !== null
-                ? "Add comment with citation on {$blockId}"
-                : "Add comment on {$blockId}",
+            summary: $estimate instanceof EstimateEvidence
+                ? "Review estimate on {$blockId} [{$anchorDigest}]"
+                : ($citation !== null ? "Add comment with citation on {$blockId}" : "Add comment on {$blockId}"),
             targets: [$blockId],
             expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
             digest: '',

@@ -9,6 +9,7 @@ use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CurrentResourceMarker;
+use Vaulter\Ai\Core\Contracts\EstimateSource;
 use Vaulter\Ai\Core\Contracts\MeteredRunDelegationStore;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\RunDelegationStoreInterface;
@@ -236,7 +237,18 @@ final readonly class RunAuthority
         }
         $actual = $reader->currentMarker($context, $entry);
 
-        return $actual->generation === $expected['generation'] && $actual->position === $expected['position'];
+        if ($actual->generation !== $expected['generation'] || $actual->position !== $expected['position']) {
+            return false;
+        }
+        if (! isset($citation['comparison'])) {
+            return true;
+        }
+        if (! is_array($citation['comparison']) || ! $this->app->bound(EstimateSource::class)) {
+            return false;
+        }
+        $resolved = $this->app->make(EstimateSource::class)->compare($context, $citation + $citation['comparison']);
+
+        return $resolved->citation === $citation;
     }
 
     private function assertMarker(CallContext $context, string $resourceId, Marker $expected): void
