@@ -9,6 +9,7 @@ use Illuminate\Support\Collection;
 use JsonException;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\PublicationDirectory;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
@@ -103,6 +104,7 @@ final readonly class SearchPages
         string $queryHashBinary,
         int $limit,
         ResourceDirectory $directory,
+        ?string $publishedQuery = null,
     ): array {
         $decoded = $this->decodeCursor($context, $cursor, $queryHashBinary);
         $now = $this->clock->now();
@@ -139,6 +141,7 @@ final readonly class SearchPages
             expiresAt: $expiresAt,
             limit: $limit,
             directory: $directory,
+            publishedQuery: $publishedQuery,
         );
     }
 
@@ -153,6 +156,7 @@ final readonly class SearchPages
         DateTimeImmutable $expiresAt,
         int $limit,
         ResourceDirectory $directory,
+        ?string $publishedQuery = null,
     ): array {
         $items = [];
         $lastEmittedOrdinal = $afterOrdinal;
@@ -187,7 +191,9 @@ final readonly class SearchPages
                 $cursorOrdinal = QueryRecord::int($row, 'ordinal');
             }
 
-            $accessible = $directory->filterAccessible($context, $ids, 'view');
+            $accessible = $publishedQuery !== null && $directory instanceof PublicationDirectory
+                ? $directory->filterPublished($context, $ids, $publishedQuery)
+                : $directory->filterAccessible($context, $ids, 'view');
             foreach ($rowList as $row) {
                 $rid = QueryRecord::str($row, 'resource_id');
                 if (! isset($accessible[$rid])) {

@@ -12,6 +12,7 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
+use Vaulter\Ai\Core\Console\CheckPublications;
 use Vaulter\Ai\Core\Console\PruneOfficeData;
 use Vaulter\Ai\Core\Console\RecoverOfficeRuns;
 use Vaulter\Ai\Core\Console\RotateProviderSecrets;
@@ -44,6 +45,7 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\PublicationProfiles;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
 use Vaulter\Ai\Core\Persistence\Runs;
@@ -104,6 +106,7 @@ final class OfficeServiceProvider extends ServiceProvider
 
         $this->app->scoped(HostPolicy::class, ConfigHostPolicy::class);
         $this->app->scopedIf(ProposalApprovalPolicy::class, DefaultProposalApprovalPolicy::class);
+        $this->app->scoped(PublicationProfiles::class);
         $this->app->scopedIf(PublicationVisibilityPolicy::class, AllowAllPublicationVisibilityPolicy::class);
         $this->app->scopedIf(SearchCitationProvider::class, static function (Container $app): SearchCitationProvider {
             $providers = [];
@@ -163,7 +166,7 @@ final class OfficeServiceProvider extends ServiceProvider
         }
 
         if ($this->app->runningInConsole()) {
-            $this->commands([RotateProviderSecrets::class, RecoverOfficeRuns::class, PruneOfficeData::class]);
+            $this->commands([CheckPublications::class, RotateProviderSecrets::class, RecoverOfficeRuns::class, PruneOfficeData::class]);
         }
 
         $this->app->booted(function (): void {

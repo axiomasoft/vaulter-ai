@@ -6,8 +6,8 @@ namespace Vaulter\Ai\Documents\Host;
 
 use Generator;
 use Illuminate\Contracts\Auth\Access\Authorizable;
+use Vaulter\Ai\Core\Contracts\PublicationDirectory;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
-use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
@@ -31,7 +31,7 @@ use Vaulter\Support\Identity;
  * Resolves authorized Vaulter Drive document resources for AI SDK search, read, and describe operations
  * strictly through Vaulter's public #[Api] boundary (ADR-0030 compliant).
  */
-final readonly class VaulterResourceDirectory implements ResourceDirectory
+final readonly class VaulterResourceDirectory implements PublicationDirectory
 {
     public function __construct(
         private Vaulter $vaulter,
@@ -40,7 +40,13 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
         private TextProjectionReader $projection,
         private VaulterDatabase $vaulterDb,
         private ?PublicationVisibilityPolicy $publicationVisibility = null,
+        private ?PublishedText $published = null,
     ) {}
+
+    public function supportsPublishedCopies(): bool
+    {
+        return $this->published !== null;
+    }
 
     /**
      * @return list<ResourceEntry>
@@ -58,6 +64,26 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
 
         /** @var array<string, ResourceEntry> $found */
         $found = [];
+        $policy = $this->published?->policy($context);
+        if ($policy !== null) {
+            if ($resourceType !== null && $resourceType !== ResourceType::Text) {
+                return [];
+            }
+            foreach ($this->candidateDrives($context, $actor) as $drive) {
+                $acting = $drive->actingAs($actor);
+                foreach ($policy->publicationCandidates($context, $drive->snapshot()->id, $query) as $nodeId) {
+                    $copy = $this->published->resolve($policy, $context, $acting, $nodeId, $query);
+                    if ($copy !== null) {
+                        $found[$copy[0]->resourceId] = $copy[0];
+                        if (count($found) >= $maxCandidates) {
+                            break 2;
+                        }
+                    }
+                }
+            }
+
+            return array_values($found);
+        }
         $trimmed = trim($query);
         $isPgsql = $this->vaulterDb->driver() === 'pgsql';
         $searchTextProjection = $resourceType === null || $resourceType === ResourceType::Text;
@@ -71,6 +97,8 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
              *   document_id: string|int,
              *   node_id: string|int|null,
              *   revision_id: string|int|null,
+             *   generation: int,
+             *   position: int,
              *   publication_state: string,
              *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
              * }> $provenanceByNode
@@ -81,6 +109,8 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
              *   document_id: string|int,
              *   node_id: string|int|null,
              *   revision_id: string|int|null,
+             *   generation: int,
+             *   position: int,
              *   publication_state: string,
              *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
              * }> $legacyByDoc
@@ -125,7 +155,7 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
             if ($pendingNodeIds !== [] && count($pendingNodeIds) <= 8 && ! $needsUnicodeFallback) {
                 foreach ($pendingNodeIds as $nodeId => $hit) {
                     $node = $this->findAuthorizedNode($acting, $nodeId);
-                    if ($node === null) {
+                    if ($node === null || ! self::currentHit($node, $hit)) {
                         continue;
                     }
                     $entry = $this->toEntry($node);
@@ -179,6 +209,12 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
             return null;
         }
 
+        if ($this->published?->policy($context) !== null) {
+            return $permission === Ability::View->value
+                ? ($this->filterPublished($context, [$resourceId], '')[$resourceId] ?? null)
+                : null;
+        }
+
         return $this->findIn($this->candidateDrives($context, $actor), $actor, $resourceId, $permission);
     }
 
@@ -196,6 +232,10 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
             return [];
         }
 
+        if ($this->published?->policy($context) !== null) {
+            return $permission === Ability::View->value ? $this->filterPublished($context, $resourceIds, '') : [];
+        }
+
         // Resolve the caller's drives once for the whole batch, not once per id.
         $drives = $this->candidateDrives($context, $actor);
         if ($permission === Ability::View->value && count($resourceIds) > 8) {
@@ -211,6 +251,28 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
         }
 
         return $result;
+    }
+
+    /** @param list<string> $resourceIds */
+    public function filterPublished(CallContext $context, array $resourceIds, string $query): array
+    {
+        $actor = $context->actor;
+        $policy = $this->published?->policy($context);
+        if (! $actor instanceof Authorizable || $policy === null) {
+            return [];
+        }
+        $entries = [];
+        foreach ($this->candidateDrives($context, $actor) as $drive) {
+            $acting = $drive->actingAs($actor);
+            foreach ($resourceIds as $resourceId) {
+                $copy = $this->published->resolve($policy, $context, $acting, $resourceId, $query);
+                if ($copy !== null) {
+                    $entries[$resourceId] = $copy[0];
+                }
+            }
+        }
+
+        return $entries;
     }
 
     /**
@@ -266,7 +328,7 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
 
     /**
      * @param  array{tenant_id: int|string, project_scope: string}  $scope
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
      * @param  array<string, ResourceEntry>  $found
      */
     private function collectTitleMatches(
@@ -293,6 +355,9 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
             $pageEntries = [];
             foreach ($page->items as $node) {
                 /** @var NodeSnapshot $node */
+                if (isset($provenanceByNode[$node->id]) && ! self::currentHit($node, $provenanceByNode[$node->id])) {
+                    continue;
+                }
                 $entry = $this->toEntry($node);
                 if ($entry !== null && ($resourceType === null || $entry->resourceType === $resourceType)) {
                     $pageEntries[] = $entry;
@@ -309,7 +374,7 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
 
     /**
      * @param  array{tenant_id: int|string, project_scope: string}  $scope
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
      * @param  array<string, ResourceEntry>  $found
      */
     private function collectFromDriveScan(
@@ -341,6 +406,9 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
                     continue;
                 }
                 $isProvenanceHit = isset($provenanceByNode[$entry->resourceId]);
+                if ($isProvenanceHit && ! self::currentHit($node, $provenanceByNode[$entry->resourceId])) {
+                    continue;
+                }
                 $isTitleHit = $queryLower !== null && str_contains(mb_strtolower($entry->title), $queryLower);
                 if ($isProvenanceHit || $isTitleHit) {
                     $candidates[] = $entry;
@@ -358,7 +426,7 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
     /**
      * @param  list<ResourceEntry>  $entries
      * @param  array{tenant_id: int|string, project_scope: string}  $scope
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
      * @param  array<string, ResourceEntry>  $found
      */
     private function appendFilteredEntries(
@@ -407,7 +475,7 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
     }
 
     /**
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $legacyByDoc
+     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $legacyByDoc
      * @param  array<string, ResourceEntry>  $found
      */
     private function collectLegacyDocMatches(
@@ -433,6 +501,9 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
             if ($docKey !== '' && isset($remaining[$docKey])) {
                 $hit = $remaining[$docKey];
                 unset($remaining[$docKey]);
+                if (! self::currentHit($node, $hit)) {
+                    continue;
+                }
                 $enriched = $this->withEntryMetadata($entry, $hit['publication_state'], $hit['matches']);
                 if ($this->allowsPublication($context, $enriched, $hit['publication_state'])) {
                     $found[$enriched->resourceId] = $enriched;
@@ -445,6 +516,13 @@ final readonly class VaulterResourceDirectory implements ResourceDirectory
                 return;
             }
         }
+    }
+
+    /** @param array{generation:int,position:int} $hit */
+    private static function currentHit(NodeSnapshot $node, array $hit): bool
+    {
+        return $node->document !== null && $node->document->epoch === $hit['generation']
+            && $node->document->stateVersion === $hit['position'];
     }
 
     private function findAuthorizedNode(DriveHandle $acting, string $nodeId): ?NodeSnapshot

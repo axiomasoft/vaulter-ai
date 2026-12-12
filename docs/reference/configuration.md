@@ -58,6 +58,64 @@ A profile is what a caller may do. `ConfigHostPolicy` reads it from
 
 Bind your own `HostPolicy` to decide per resource instead.
 
+### Published text
+
+Existing profiles continue to use `publication = workspace` and the existing
+`PublicationVisibilityPolicy` binding. The workspace projection tracks the working
+state. Its `published` flag describes a checkpoint and cannot establish a release
+to a particular audience.
+
+For readers, add a separate server-selected profile to `vaulter-ai.profiles`.
+
+```php
+'reader' => [
+    'publication' => 'published',
+    'commands' => [],
+    'additional_read_selectors' => ['search_citations'],
+],
+```
+
+Register the host policy in your application service provider.
+
+```php
+$this->app->scoped(
+    \Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy::class,
+    \App\Office\AudiencePolicy::class,
+);
+```
+
+Implement `Vaulter\Ai\Core\Contracts\PublishedRevisionPolicy` on that class.
+
+- `publicationCandidates($context, $driveId, $query)` yields node ID strings
+  from the audience's release index. Include public titles and released text
+  in this index. For a small collection it may yield all released IDs. Each
+  candidate costs an authoritative lookup and a Documents read. A lagging index
+  may omit a match until it catches up.
+- `publication($context, $driveId, $nodeId)` checks the current tenant, project,
+  audience and grants in the host's source of truth on every call. Return
+  `new \Vaulter\Ai\Core\Data\PublishedRevision($nodeId, $approvedRevisionId, $publicTitle)`
+  or `null` on withdrawal. Keep the approved revision for the release lifetime.
+- `allows($context, $resource, $state)` also runs for private workspace calls.
+  Keep their existing policy. A published entry carries the pinned resource ID
+  and `metadata['node_id']` for the working node.
+
+The Documents directory reads each named checkpoint under the current Drive
+actor and recomputes matches on visible blocks. The reader needs Drive view
+and a host release. Expose only the reader profile to that audience through
+your trusted context resolver. Restrict any separate raw Drive or Documents
+routes in the host as well.
+
+Only Office search and read are enabled for this profile. A direct node ID
+opens today's release. Follow a citation with the returned opaque
+`resource_id` and its `block_id` unchanged. The ID expires on replacement or
+withdrawal. Working receipts and workspace search cursors cannot select a copy.
+
+Upgrade core and documents together, refresh cached configuration, restart
+workers and run `php artisan office:check-publications`. A missing policy or
+unsupported directory fails the check and Office dispatch. No database changes
+are needed. To suspend discovery, have the policy yield no candidates and keep
+authoritative direct reads enabled. Keep the reader profile in published mode.
+
 ## `vaulter-ai-documents` (tag `vaulter-ai-documents-config`)
 
 | Key | Env | Default | Meaning |
@@ -65,7 +123,7 @@ Bind your own `HostPolicy` to decide per resource instead.
 | `projector_version` | — | 1 | Version of the text projection; bump to force a rebuild |
 | `default_tenant_id` | `VAULTER_AI_DOCUMENTS_DEFAULT_TENANT_ID` | — | Tenant for projections built outside a request |
 | `default_project_scope` | `VAULTER_AI_DOCUMENTS_DEFAULT_PROJECT_SCOPE` | `default` | Project scope for the same |
-| `read.live_fallback_on_lag` | `VAULTER_AI_DOCUMENTS_LIVE_FALLBACK_ON_LAG` | `false` | When the projection lags behind `after_receipt`, read the live document (authorized) instead of failing with `projection_pending` |
+| `read.live_fallback_on_lag` | `VAULTER_AI_DOCUMENTS_LIVE_FALLBACK_ON_LAG` | `false` | When the projection lags behind the working state or `after_receipt`, read the live document (authorized) instead of failing with `projection_pending` |
 | `read.snippet_max_chars` | — | 140 | Search snippet length |
 | `read.default_outline_limit` | — | 20 | Outline entries per read |
 | `projection.auto_index` | `VAULTER_AI_DOCUMENTS_AUTO_INDEX` | `true` | Index text automatically on Vaulter Documents events |

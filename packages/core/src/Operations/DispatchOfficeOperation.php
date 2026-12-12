@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Operations;
 
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\PublicationProfiles;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 
@@ -29,6 +31,8 @@ final readonly class DispatchOfficeOperation implements Office
         private Status $status,
         private Verify $verify,
         private WireErrorMapper $errorMapper,
+        private ?PublicationProfiles $publications = null,
+        private ?ResourceDirectory $directory = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -47,6 +51,11 @@ final readonly class DispatchOfficeOperation implements Office
         }
 
         try {
+            if ($this->publications?->requiresPublishedCopy($context->profile, $this->directory) === true
+                && ! in_array($request->operation, [OfficeOperation::Search, OfficeOperation::Read], true)) {
+                throw OfficeException::resourceUnavailable();
+            }
+
             return match ($request->operation) {
                 OfficeOperation::Search => $this->search->handle($context, $request),
                 OfficeOperation::Read => $this->read->handle($context, $request),

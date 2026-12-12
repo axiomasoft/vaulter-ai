@@ -23,6 +23,7 @@ use Vaulter\Ai\Core\Schema\EditorContextSchema;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
 use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
+use Vaulter\Ai\Documents\Host\PublishedText;
 use Vaulter\Ai\Documents\Persistence\TextCommands;
 use Vaulter\Ai\Documents\Projection\ExtractedTextBlock;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
@@ -59,6 +60,7 @@ final readonly class TextReader implements ResourceReader
         private ?LiveTextJournal $live = null,
         private ?OfficeRegistry $registry = null,
         private ?PublicationVisibilityPolicy $publicationVisibility = null,
+        private ?PublishedText $published = null,
     ) {}
 
     public function resourceType(): ResourceType
@@ -95,6 +97,22 @@ final readonly class TextReader implements ResourceReader
         }
 
         $actingDrive = $drive->actingAs($actor);
+        $policy = $this->published?->policy($context);
+        if ($policy !== null) {
+            $copy = $this->published->resolve($policy, $context, $actingDrive, $resource->resourceId);
+            if ($copy === null || $afterReceipt !== null) {
+                throw OfficeException::resourceUnavailable();
+            }
+            [$entry, $snapshot] = $copy;
+            $revision = $snapshot->revision ?? throw OfficeException::resourceUnavailable();
+
+            return $this->serveFromLiveSnapshot(
+                $context, $entry, $snapshot, $this->published->blocks($context, $snapshot),
+                $kind, $selector, $limit, $cursor, null,
+                new Marker($revision->epoch, $revision->stateVersion),
+                $entry->resourceId,
+            );
+        }
 
         try {
             $meta = $this->documents->in($actingDrive)->metadata($resource->resourceId);
@@ -170,7 +188,7 @@ final readonly class TextReader implements ResourceReader
         $head = $this->projection->head($scope['tenant_id'], $scope['project_scope'], $documentKey);
         $useLiveFallback = (bool) $this->config->get('vaulter-ai-documents.read.live_fallback_on_lag', false);
 
-        if ($head === null || $head['generation'] !== $meta->generation) {
+        if ($head === null || $head['generation'] !== $meta->generation || $head['position'] !== $meta->stateVersion) {
             if ($useLiveFallback) {
                 [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
 
@@ -366,8 +384,11 @@ final readonly class TextReader implements ResourceReader
         ?string $cursor,
         ?Marker $requiredMarker,
         ?Marker $position = null,
+        ?string $releaseId = null,
     ): ReadPage {
-        $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
+        if ($releaseId === null) {
+            $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
+        }
         $marker = $position ?? new Marker($snapshot->epoch, $snapshot->stateVersion);
         $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
         $schemaRevision = (string) $snapshot->schemaVersion;
@@ -410,7 +431,7 @@ final readonly class TextReader implements ResourceReader
 
             $afterOrdinal = -1;
             if ($cursor !== null) {
-                $afterOrdinal = $this->decodeLiveCursor($context, $snapshot, $query, $cursor);
+                $afterOrdinal = $this->decodeLiveCursor($context, $releaseId ?? $snapshot->nodeId, $marker, $query, $cursor);
             }
 
             $filtered = array_values(array_filter(
@@ -441,7 +462,7 @@ final readonly class TextReader implements ResourceReader
                 $lastOrdinal = $b->ordinal;
             }
 
-            $nextCursor = $hasMore ? $this->encodeLiveCursor($context, $snapshot, $query, $lastOrdinal) : null;
+            $nextCursor = $hasMore ? $this->encodeLiveCursor($context, $releaseId ?? $snapshot->nodeId, $marker, $query, $lastOrdinal) : null;
 
             return new ReadPage(
                 marker: $marker,
@@ -525,14 +546,14 @@ final readonly class TextReader implements ResourceReader
         return is_int($configured) && $configured > 0 ? $configured : 20;
     }
 
-    private function encodeLiveCursor(CallContext $context, DocumentSnapshot $snapshot, string $query, int $lastOrdinal): string
+    private function encodeLiveCursor(CallContext $context, string $resourceId, Marker $marker, string $query, int $lastOrdinal): string
     {
         $ttl = $this->config->get('vaulter-ai.limits.read_token_ttl_seconds', 900);
         $ttlSeconds = is_int($ttl) && $ttl > 0 ? $ttl : 900;
         $payload = rtrim(strtr(base64_encode(json_encode([
             'v' => 1,
-            'g' => $snapshot->epoch,
-            'p' => $snapshot->stateVersion,
+            'g' => $marker->generation,
+            'p' => $marker->position,
             'o' => $lastOrdinal,
             'q' => hash('sha256', $query),
             'exp' => $this->clock->now()->getTimestamp() + $ttlSeconds,
@@ -544,13 +565,13 @@ final readonly class TextReader implements ResourceReader
             $context->tenantId,
             $context->projectScope,
             $context->effectiveSubject,
-            $snapshot->nodeId,
+            $resourceId,
         ]))), '+/', '-_'), '=');
 
         return $payload.'.'.$mac;
     }
 
-    private function decodeLiveCursor(CallContext $context, DocumentSnapshot $snapshot, string $query, string $cursor): int
+    private function decodeLiveCursor(CallContext $context, string $resourceId, Marker $marker, string $query, string $cursor): int
     {
         $parts = explode('.', $cursor, 2);
         if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
@@ -564,7 +585,7 @@ final readonly class TextReader implements ResourceReader
             $context->tenantId,
             $context->projectScope,
             $context->effectiveSubject,
-            $snapshot->nodeId,
+            $resourceId,
         ]))), '+/', '-_'), '=');
 
         if (! hash_equals($expectedMac, $encodedMac)) {
@@ -580,8 +601,8 @@ final readonly class TextReader implements ResourceReader
         $data = json_decode($decoded, true);
         if (
             ! is_array($data)
-            || ($data['g'] ?? null) !== $snapshot->epoch
-            || ($data['p'] ?? null) !== $snapshot->stateVersion
+            || ($data['g'] ?? null) !== $marker->generation
+            || ($data['p'] ?? null) !== $marker->position
             || ! is_int($data['o'] ?? null)
             || ! is_string($data['q'] ?? null)
             || ! hash_equals($data['q'], hash('sha256', $query))

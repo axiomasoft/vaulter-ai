@@ -14,7 +14,10 @@ return [
     'workspace_middleware' => ['web'],
     'default_profile' => env('VAULTER_AI_DEFAULT_PROFILE', 'documents'),
     'profiles' => [
+        // Use 'published' only with a host PublishedRevisionPolicy and a PublicationDirectory.
+        // Validate the effective bindings with php artisan office:check-publications.
         'documents' => [
+            'publication' => 'workspace',
             'executor' => 'laravel-ai',
             'provider_connection' => 'office_model',
             'commands' => ['text.replace_exact@1', 'text.insert_block@1', 'text.delete_block@1'],
