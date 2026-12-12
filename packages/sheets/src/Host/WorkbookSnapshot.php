@@ -95,13 +95,18 @@ final class WorkbookSnapshot
         return $map;
     }
 
-    /** @return list<stdClass> */
-    public static function orderedRowBindings(stdClass $table): array
+    /**
+     * @param  list<string>|null  $rowIds
+     * @return list<stdClass>
+     */
+    public static function orderedRowBindings(stdClass $table, ?array $rowIds = null): array
     {
+        $selected = $rowIds === null ? null : array_fill_keys($rowIds, true);
         $rows = [];
         foreach (is_array($table->rows ?? null) ? $table->rows : [] as $row) {
             if ($row instanceof stdClass && is_string($row->row_id ?? null) && $row->row_id !== ''
-                && is_int($row->row ?? null) && $row->row >= 1) {
+                && is_int($row->row ?? null) && $row->row >= 1
+                && ($selected === null || isset($selected[$row->row_id]))) {
                 $rows[] = $row;
             }
         }

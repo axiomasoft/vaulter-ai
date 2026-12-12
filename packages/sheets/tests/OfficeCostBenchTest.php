@@ -5,6 +5,9 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\Process\Process;
 use Vaulter\Ai\Bench\OfficeCostCompare;
+use Vaulter\Ai\Core\Enums\ErrorCode;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
@@ -95,7 +98,9 @@ test('office cost bench records both branches on the 1x and 10x assignment corpo
         ->and($report['identity']['model']['mode'])->toBe('fake')
         ->and($report['identity']['engine']['buffers']['status'])->toBeIn(['measured', 'unmeasured']);
 
-    expect($report['scales'])->toHaveCount(2);
+    expect($report['scales'])->toHaveCount(2)
+        ->and(array_column($report['profiles']['search']['scales'], 'visible_documents'))->toBe([10, 100])
+        ->and(array_column($report['profiles']['search']['scales'], 'page_size'))->toBe([5, 5]);
     foreach ($report['scales'] as $scale) {
         expect($scale['branches'])->toHaveKeys(['full_snapshot', 'sdk_selection']);
         $full = $scale['branches']['full_snapshot'];
@@ -126,7 +131,13 @@ test('office cost bench records both branches on the 1x and 10x assignment corpo
                 ->and($branch['phases']['rebuild']['documents_reindexed'])->toBeGreaterThan(0);
         }
 
-        expect($sdk['model_context_limited_to_selection'])->toBeTrue()
+        expect($sdk['local_sdk']['prepare']['sql_queries'])->toBeGreaterThan(0)
+            ->and($sdk['local_sdk']['verify_at_commit']['ms'])->toBeGreaterThanOrEqual(0)
+            ->and($sdk['local_sdk']['verify_current']['response_bytes'])->toBeGreaterThan(0)
+            ->and($sdk['provider_latency']['status'])->toBe('unmeasured')
+            ->and($sdk['phases']['warm_read']['read_timing_samples'][0])
+            ->toHaveKeys(['authorization', 'table_selector', 'table_cells', 'table_values', 'read_token', 'serialization'])
+            ->and($sdk['model_context_limited_to_selection'])->toBeTrue()
             ->and($sdk['model_context_contains']['filler_block'])->toBeFalse()
             ->and($sdk['model_context_contains']['filler_row'])->toBeFalse()
             ->and($sdk['model_context_contains']['untouched_row'])->toBeFalse()
@@ -223,4 +234,42 @@ test('failed benchmark boot cleans up its temporary PostgreSQL schema', function
         );
         expect($after)->toBe($before);
     }
+});
+
+test('neither page of a 30-row request authorizes an entire selection under a 20-row cap', function (): void {
+    config(['vaulter-ai.limits.read_default_limit' => 30, 'vaulter-ai.limits.read_max_rows' => 20]);
+    $rows = array_map(static fn (int $i): array => [
+        'row_id' => 'r-'.$i, 'plan' => 10, 'actual' => 12, 'delta' => null,
+    ], range(1, 30));
+    $fixture = new SheetCommandFixture($this->app, seed: [
+        'sheet_id' => 'expenses', 'table_id' => 'costs', 'first_data_row' => 2, 'rows' => $rows,
+    ]);
+    $selector = [
+        'kind' => 'sheet_table', 'sheet_id' => 'expenses', 'table_id' => 'costs',
+        'columns' => ['plan', 'actual'], 'row_ids' => array_column($rows, 'row_id'),
+    ];
+    $prepare = fn (string $token) => $fixture->call(OfficeOperation::Prepare, [
+        'read_token' => $token, 'command' => 'sheet.fill_formula@1',
+        'arguments' => (object) [
+            'sheet_id' => 'expenses', 'table_id' => 'costs', 'scope' => 'fixed_members',
+            'destination_column_id' => 'delta',
+            'expression' => (object) ['op' => 'subtract', 'left_column_id' => 'actual', 'right_column_id' => 'plan'],
+        ],
+    ]);
+    $first = $fixture->call(OfficeOperation::Read, ['selector' => (object) $selector])->result;
+    expect($first->truncated)->toBeTrue()->and($first->data->rows)->toHaveCount(20)
+        ->and($prepare($first->read_token)->errorCode)->toBe(ErrorCode::PreconditionFailed);
+    $last = $fixture->call(OfficeOperation::Read, ['selector' => (object) $selector, 'cursor' => $first->next_cursor])->result;
+    expect($last->truncated)->toBeFalse()->and($last->data->rows)->toHaveCount(10)
+        ->and($prepare($last->read_token)->errorCode)->toBe(ErrorCode::PreconditionFailed);
+    $selector['row_ids'] = ['r-30', 'r-1'];
+    $exact = $fixture->call(OfficeOperation::Read, ['selector' => (object) $selector])->result;
+    expect(array_column($exact->data->rows, 'row_id'))->toBe(['r-1', 'r-30'])
+        ->and($prepare($exact->read_token)->ok)->toBeTrue();
+});
+
+test('missing tokenizer observations cannot turn into zero cost', function (): void {
+    $record = ['tokenizer_estimate_input' => ['tokens' => 15], 'tokenizer_estimate_output' => ['tokens' => 2]];
+    expect(OfficeCostCompare::tokenTotals([$record])['total_tokens'])->toBe(17)
+        ->and(OfficeCostCompare::tokenTotals([$record, []])['total_tokens'])->toBeNull();
 });
