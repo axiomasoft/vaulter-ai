@@ -22,6 +22,8 @@ use Vaulter\Ai\Core\Operations\RunStateReducer;
  */
 final readonly class Runs
 {
+    public const array ACTIVE_STATES = ['queued', 'running', 'awaiting_approval', 'partially_applied', 'reconcile'];
+
     public function __construct(
         private OfficeDatabase $db,
         private PayloadCipher $cipher,
@@ -533,7 +535,7 @@ final readonly class Runs
             $leaseUntil = $this->db->utcTimestamp($now->modify('+'.$leaseSeconds.' seconds'));
 
             $updated = $query
-                ->whereIn('state', ['queued', 'running', 'awaiting_approval', 'partially_applied', 'reconcile'])
+                ->whereIn('state', self::ACTIVE_STATES)
                 ->where(static function (Builder $candidate) use ($stamp): void {
                     $candidate->whereNull('lease_until')->orWhere('lease_until', '<=', $stamp);
                 })

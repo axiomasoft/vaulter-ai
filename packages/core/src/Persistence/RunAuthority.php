@@ -47,6 +47,7 @@ final readonly class RunAuthority
         $run = $context->attributes['office_run_id'] ?? null;
         if ($run === null && ! array_key_exists('office_run_id', $context->attributes)
             && ! array_key_exists('office_delegation_id', $context->attributes)
+            && ($context->attributes['office_subagent'] ?? false) !== true
             && $this->config->get("vaulter-ai.profiles.{$context->profile}.require_run_delegation", false) === false) {
             return null;
         }
@@ -102,7 +103,7 @@ final readonly class RunAuthority
         $active = $this->db->transaction(fn (): bool => $this->db->query('ai_runs')
             ->where('tenant_id', $context->tenantId)->where('project_scope', $context->projectScope)
             ->where('effective_subject', $context->effectiveSubject)->where('run_id', $run)
-            ->where('cancel_requested', false)->where('state', '!=', 'rejected')->exists(), $context->tenantId);
+            ->where('cancel_requested', false)->whereIn('state', Runs::ACTIVE_STATES)->exists(), $context->tenantId);
         if (! $active || ($sources === [] && $targets === [])) {
             throw OfficeException::resourceUnavailable();
         }

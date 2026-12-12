@@ -105,3 +105,21 @@ test('a spreadsheet asking for a write remains data in a summary-only delegation
         ->and($sheet->call(OfficeOperation::Read, $read, $agent)->errorCode)->toBe(ErrorCode::LimitExceeded);
     expect(app(OfficeDatabase::class)->query('ai_proposals')->count())->toBe(0);
 });
+
+test('a completed run and an unbound subagent cannot start new work in an optional profile', function (): void {
+    $text = new TextCommandFixture($this->app);
+    $human = $text->context;
+    $agent = delegatedOfficeContext($human, [], [$text->node->id => ['text.replace_exact@1']]);
+    $orphan = new CallContext(
+        $human->tenantId, $human->projectScope, $human->effectiveSubject, $human->profile,
+        $human->policyRevision, $human->driveId, $human->actor, ['office_subagent' => true],
+    );
+    $read = ['selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42']];
+    expect($text->call(OfficeOperation::Read, $read, $agent)->ok)->toBeTrue();
+    app(OfficeDatabase::class)->query('ai_runs')->where('run_id', $agent->attributes['office_run_id'])->update(['state' => 'completed']);
+    foreach ([$agent, $orphan] as $context) {
+        expect($text->call(OfficeOperation::Read, $read, $context)->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+            ->and($text->call(OfficeOperation::Describe, ['command' => 'text.replace_exact@1'], $context)->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    }
+    expect($text->call(OfficeOperation::Read, $read, $human)->ok)->toBeTrue();
+});

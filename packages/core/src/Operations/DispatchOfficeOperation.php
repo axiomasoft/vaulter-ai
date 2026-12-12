@@ -58,6 +58,10 @@ final readonly class DispatchOfficeOperation implements Office
                 throw OfficeException::resourceUnavailable();
             }
 
+            if ($request->operation === OfficeOperation::Commit && ($context->attributes['office_subagent'] ?? false) === true) {
+                throw new OfficeException(ErrorCode::ApprovalRequired);
+            }
+
             // Prepare also has direct staging callers (chat and bound MCP).
             if ($request->operation !== OfficeOperation::Prepare) {
                 $this->authority?->authorize($context, $request);
