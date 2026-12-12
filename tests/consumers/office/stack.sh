@@ -1016,6 +1016,8 @@ cmd_test() {
     log "Building local consumer artifacts manifest..."
     local artifacts_json
     artifacts_json="$(php "$STAND_DIR/bin/build-artifacts.php" --out="$_STACK_ARTIFACTS_DIR")"
+    python3 "$STAND_DIR/tests/check_sheets_artifact.py" "$artifacts_json" \
+        "$REPO_ROOT/../vaulter-sheets/packages/sheets/composer.json"
 
     local entry profile mode run_id step_rc clean_rc
     local matrix_failed=0

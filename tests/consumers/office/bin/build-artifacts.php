@@ -144,11 +144,8 @@ $packages = [
         'axiomasoft/vaulter-drive' => '^1.0',
         'axiomasoft/packman-plugins' => '0.1.1',
     ]],
+    // Sheets ships independently. Preserve its base package ranges in the archive.
     ['axiomasoft/vaulter-sheets', '1.0.0', $parentRoot.'/vaulter-sheets/packages/sheets', [
-        'axiomasoft/vaulter-core' => '1.0.0',
-        'axiomasoft/vaulter-media' => '1.0.0',
-        'axiomasoft/vaulter-drive' => '1.0.0',
-        'axiomasoft/vaulter-documents' => '1.0.0',
         'axiomasoft/packman' => '0.1.1',
         'axiomasoft/packman-plugins' => '0.1.1',
     ]],
