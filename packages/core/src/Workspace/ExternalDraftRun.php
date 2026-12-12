@@ -107,6 +107,7 @@ final readonly class ExternalDraftRun
                 $actionKey = $this->actionKey($rid, $cmd, 1);
                 $step = $this->findStepByActionKey($existingSteps, $actionKey);
                 if ($step === null) {
+                    $this->runs->admitTool($context, $lockedRun->runId, OfficeOperation::Prepare);
                     $step = $this->runs->recordStep(
                         context: $context,
                         runId: $lockedRun->runId,
@@ -217,6 +218,7 @@ final readonly class ExternalDraftRun
             $prevAttempt = is_int($rawPrevAttempt) ? $rawPrevAttempt : 1;
             $nextAttempt = $prevAttempt + 1;
             $actionKey = $this->actionKey($resourceId, $command, $nextAttempt);
+            $this->runs->admitTool($context, $runId, OfficeOperation::Prepare);
             $newStep = $this->runs->recordStep(
                 context: $context,
                 runId: $run->runId,

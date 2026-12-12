@@ -28,6 +28,7 @@ final readonly class Runs
         private OfficeDatabase $db,
         private PayloadCipher $cipher,
         private Clock $clock,
+        private ?RunControls $controls = null,
     ) {}
 
     /**
@@ -85,7 +86,9 @@ final readonly class Runs
             $stamp = $this->db->utcTimestamp($now);
             $expiresAt = $this->db->utcTimestamp($now->modify('+'.$inputTtlSeconds.' seconds'));
 
-            $inserted = $this->db->query('ai_runs')->insertOrIgnore([
+            $controls = $this->controls?->initial($context, $now, $inputTtlSeconds) ?? [];
+            $expiresAt = $controls['context_until'] ?? $expiresAt;
+            $inserted = $this->db->query('ai_runs')->insertOrIgnore($controls + [
                 'run_id' => $runId,
                 'tenant_id' => $context->tenantId,
                 'project_scope' => $context->projectScope,
@@ -433,6 +436,7 @@ final readonly class Runs
                         'receipt_id' => $receiptId,
                         'executor_action_key' => null,
                         'state' => $passed ? 'verified' : 'failed',
+                        ...($passed ? $this->proof($compactResult, $receiptId) : []),
                         'input_tokens' => null,
                         'output_tokens' => null,
                         'response_bytes' => $responseBytes,
@@ -589,6 +593,45 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
+    /** A replay must be resolved by its durable step before reserving a new action. */
+    public function admitTool(CallContext $context, string $runId, OfficeOperation $operation, bool $delegated = false): void
+    {
+        if (! $delegated && ($context->attributes['office_run_id'] ?? null) === $runId) {
+            // The grant authority charges the actual operation, including direct PHP and MCP callers.
+            return;
+        }
+        if ($this->controls === null || in_array($operation, [OfficeOperation::Status, OfficeOperation::Verify], true)) {
+            return;
+        }
+        $reason = $this->db->transaction(function () use ($context, $runId, $operation): ?string {
+            $row = $this->scopedRunQuery($context)->where('run_id', $runId)->lockForUpdate()->first()
+                ?? throw OfficeException::resourceUnavailable();
+
+            return $this->controls->admitLocked($context, $row, $operation);
+        }, $context->tenantId);
+        if ($reason !== null) {
+            throw OfficeException::limitExceeded($reason);
+        }
+    }
+
+    public function remainingSeconds(CallContext $context, string $runId): ?int
+    {
+        return $this->db->transaction(function () use ($context, $runId): ?int {
+            $row = $this->scopedRunQuery($context)->where('run_id', $runId)->first()
+                ?? throw OfficeException::resourceUnavailable();
+
+            return $this->controls?->remaining($row);
+        }, $context->tenantId);
+    }
+
+    /** Called under the same run lock as the final chat event. */
+    public function stopBudgetInTransaction(CallContext $context, string $runId, string $reason): void
+    {
+        $row = $this->scopedRunQuery($context)->where('run_id', $runId)->lockForUpdate()->first()
+            ?? throw OfficeException::resourceUnavailable();
+        $this->controls?->stopLocked($row, $reason);
+    }
+
     /**
      * Atomically look up or create a single durable commit step for (run_id, proposal_id) before calling the owner.
      * Repeated calls—including retries with a new provider toolCallId—return the exact existing step and command_id.
@@ -607,7 +650,7 @@ final readonly class Runs
             throw OfficeException::invalidInput('run_id and proposal_id must be valid UUIDs.');
         }
 
-        return $this->db->transaction(function () use (
+        $step = $this->db->transaction(function () use (
             $context,
             $runId,
             $resourceId,
@@ -616,12 +659,13 @@ final readonly class Runs
             $initialCommandId,
             $ownerKey,
             $executorActionKey,
-        ): OfficeRunStep {
+        ): OfficeRunStep|string {
             $runQuery = $this->scopedRunQuery($context)->where('run_id', $runId);
             if ($this->db->driver() === 'pgsql') {
                 $runQuery->lockForUpdate();
             }
-            if ($runQuery->first(['run_id']) === null) {
+            $runRow = $runQuery->first();
+            if ($runRow === null) {
                 throw OfficeException::resourceUnavailable();
             }
 
@@ -723,6 +767,10 @@ final readonly class Runs
                 throw new OfficeException(ErrorCode::IdempotencyConflict);
             }
 
+            $reason = $this->controls?->admitLocked($context, $runRow, OfficeOperation::Commit);
+            if ($reason !== null) {
+                return $reason;
+            }
             $stepId = $this->nextStepIdInTransaction($runId);
             $now = $this->db->utcTimestamp($this->clock->now());
             $basis = $this->db->query('ai_proposals')
@@ -773,6 +821,8 @@ final readonly class Runs
 
             return $this->hydrateStep($inserted);
         }, $context->tenantId);
+
+        return is_string($step) ? throw OfficeException::limitExceeded($step) : $step;
     }
 
     /**
@@ -858,6 +908,7 @@ final readonly class Runs
                 'receipt_id' => $receiptId,
                 'executor_action_key' => $executorActionKey,
                 'state' => $state,
+                ...($operation === OfficeOperation::Verify && $state === 'verified' ? $this->proof($compactResult, $receiptId) : []),
                 'input_tokens' => $inputTokens,
                 'output_tokens' => $outputTokens,
                 'response_bytes' => $responseBytes,
@@ -947,6 +998,16 @@ final readonly class Runs
             ];
             if ($receiptId !== null) {
                 $updates['receipt_id'] = $receiptId;
+            }
+            if ($state === 'verified' && $compactResult !== null) {
+                $verification = match (QueryRecord::str($row, 'operation')) {
+                    OfficeOperation::Verify->value => $compactResult,
+                    OfficeOperation::Commit->value => $compactResult['verification'] ?? null,
+                    default => null,
+                };
+                if (is_array($verification)) {
+                    $updates += $this->proof($verification, $receiptId ?? $accepted);
+                }
             }
             if ($safeError !== null || $clearSafeError) {
                 $updates['safe_error'] = $safeError;
@@ -1153,6 +1214,19 @@ final readonly class Runs
         ]);
     }
 
+    /**
+     * @param  array<mixed>|null  $envelope
+     * @return array{verified_at_commit?:true}
+     */
+    private function proof(?array $envelope, ?string $receipt): array
+    {
+        $result = $envelope['result'] ?? null;
+
+        return $receipt !== null && ($envelope['ok'] ?? null) === true && is_array($result)
+            && ($result['receipt_id'] ?? null) === $receipt && ($result['mode'] ?? null) === 'at_commit'
+            && ($result['outcome'] ?? null) === 'passed' ? ['verified_at_commit' => true] : [];
+    }
+
     private function nextStepIdInTransaction(string $runId): int
     {
         $max = $this->db->query('ai_run_steps')
@@ -1227,6 +1301,7 @@ final readonly class Runs
             createdAt: $createdAt,
             updatedAt: $updatedAt,
             completion: $completion,
+            limitReason: $this->controls?->decode($row)['stopped'] ?? null,
         );
     }
 

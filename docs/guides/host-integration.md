@@ -256,3 +256,59 @@ approval window. Operators can refresh again. MCP callers read
 `workspace_proposal_status` for the same `command_id` and `receipt_id`, then use
 `office_verify` in `at_commit` mode when proof is needed. Never retry a decision
 or send a new prompt to recover a missing notification.
+
+### Run limits and manager reports
+
+Apply the additive AI migration `000711_add_office_run_controls` before updating
+queue workers or enabling limits. This also adds a nullable historical verification
+flag to steps. Restart long-running workers before admitting metered runs. Existing
+runs keep their original policy. Finish them or start a fresh run when limits are
+mandatory. Rolling back the application requires draining metered work first.
+The down migration preserves columns with evidence or active controls.
+
+The pilot profile sets these example limits. Other host profiles may opt in
+independently. Values are integers. Only the read allowance may be zero.
+
+| Profile key | Pilot | Meaning |
+| --- | ---: | --- |
+| `max_run_steps` | 32 | New search, read, describe, prepare and commit actions |
+| `max_run_reads` | 20 | Search and read actions within that allowance |
+| `max_run_seconds` | 3600 | Wall time since creation, including retry and approval delays |
+| `run_context_ttl_seconds` | 86400 | Upper bound for the encrypted run input, temporary step payloads and chat session |
+
+Admission uses the locked run row and persists counters before calling tools.
+A failed attempt can consume a slot. Settlement of previously admitted writes,
+status and receipt verification remain available. A replay resolved from its
+durable step does not reserve a second action. Direct, unbound Office calls do
+not represent a run. For subagents also require a scoped run delegation.
+
+Use the PHP service from a trusted host endpoint. Resolve `$viewer` through the
+normal authenticated workspace context. A manager needs a host binding for
+`RunReportAccess::canView($viewer, $runId, $initiator)` that checks the current
+assignment on every call. Without a binding only the initiator can read the
+summary. The service enforces tenant, project and current resource access
+separately. Do not cache the response across viewers or assignments.
+
+```php
+use Vaulter\Ai\Core\Workspace\RunReport;
+
+$summary = app(RunReport::class)->show($viewer, $runId);
+```
+
+`state` is the worker state. `outcome` reports `partially_applied` when a limit
+stops further work after an accepted write. Use `next_action` to offer a fresh
+assignment or to direct a reviewer to the approval. `executor` records the
+configured adapter key and falls back to the channel for legacy runs. The
+summary counts persisted steps separately from admitted actions. Results
+contain only authorized owner identifiers and evidence of a matching passed
+`at_commit` verification. A legacy null proof is unconfirmed. Verify the
+receipt through the owner under the normal subject policy when necessary.
+
+Schedule `office:prune-data --limit=100` at the host's retention interval.
+Expired, unleased runs discard encrypted inputs and step payloads. An unresolved
+owner dispatch or retryable waiting commit keeps its recovery material until
+settlement. Run `office:recover-runs` and reconcile unknown writes before the next
+prune. Chat bodies and event fragments follow session expiry. The run ledger,
+approval audit and receipt IDs remain subject to the host and owner retention
+policies. Keep prompts, message bodies, cell values and full report payloads
+out of operational logs.

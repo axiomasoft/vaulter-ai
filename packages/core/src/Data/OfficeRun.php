@@ -29,5 +29,6 @@ final readonly class OfficeRun
         public DateTimeImmutable $createdAt,
         public DateTimeImmutable $updatedAt,
         public ?RunCompletionContract $completion = null,
+        public ?string $limitReason = null,
     ) {}
 }

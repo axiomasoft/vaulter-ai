@@ -170,6 +170,13 @@ final readonly class OfficeTool implements Tool
         }
 
         $input = $this->toStdClass($rawArgs);
+        if ($this->runId !== null) {
+            try {
+                $this->runs->admitTool($this->context, $this->runId, $this->operation);
+            } catch (OfficeException $failure) {
+                return $this->errorMapper->toResponse($this->operation, $failure->errorCode)->toJson();
+            }
+        }
         $response = $this->office->handle($this->context, new OfficeRequest(1, $this->operation, $input));
 
         if ($this->runId !== null) {

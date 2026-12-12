@@ -34,6 +34,7 @@ final readonly class RunAuthority
         private Repository $config,
         private Clock $clock,
         private OfficeDatabase $db,
+        private ?Runs $runs = null,
     ) {}
 
     private function store(): MeteredRunDelegationStore
@@ -119,6 +120,9 @@ final readonly class RunAuthority
         $mandate = $this->current($context, $expectedRun);
         if ($mandate !== null) {
             $mandate->check($request);
+            if ($expectedRun === null) {
+                $this->runs?->admitTool($context, $mandate->grant->runId, $request->operation, delegated: true);
+            }
             if (! $this->store()->consume($mandate->grant)) {
                 throw OfficeException::limitExceeded('Office tool budget exhausted.');
             }

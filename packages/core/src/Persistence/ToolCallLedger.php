@@ -91,6 +91,7 @@ final readonly class ToolCallLedger
             return ['id' => $id, 'created' => false];
         }
 
+        $this->runs->admitTool($context, $runId, $operation);
         $resource = $request->input->resource_id ?? null;
         $proposal = $request->input->proposal_id ?? null;
         $step = $this->runs->recordStep(

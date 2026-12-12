@@ -399,7 +399,7 @@ final readonly class RunStateReducer
      * @param  list<array<string, mixed>>  $resources
      * @return array{state:string,can_resume:bool,summary:array<string,int>,confirmed_steps:list<array<string,mixed>>,remaining_steps:list<array<string,mixed>>,resources:list<array<string,mixed>>}
      */
-    public function project(string $stored, ?RunCompletionContract $completion, array $resources): array
+    public function project(string $stored, ?RunCompletionContract $completion, array $resources, ?string $limitReason = null): array
     {
         $strict = $completion !== null && $completion->name !== RunCompletionContract::LEGACY;
         $waiting = $conflicts = 0;
@@ -448,6 +448,10 @@ final readonly class RunStateReducer
         if ($stored === 'cancelled' || $stored === 'rejected'
             || ($stored === 'completed' && ! $failed && ! $strict)) {
             $state = $stored;
+        }
+        if ($limitReason !== null && $stored !== 'cancelled') {
+            $state = $written ? 'partially_applied' : 'rejected';
+            $terminal = true;
         }
         if ($terminal || $state === 'completed') {
             foreach ($remaining as $index => $resource) {

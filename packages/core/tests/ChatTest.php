@@ -35,6 +35,7 @@ use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 use Vaulter\Ai\Core\Workspace\ChatTurn;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
+use Vaulter\Ai\Core\Workspace\RunReport;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -976,4 +977,29 @@ test('a provider outage before preparation shows a safe manual fallback without 
         ->and(app(OfficeDatabase::class)->query('ai_owner_routes')->count())->toBe(0)
         ->and($chat->cancel($context, $session, $id))->toBe('cancelled');
     Bus::assertNotDispatched(DispatchApprovedCommand::class);
+});
+
+
+test('chat stops at the durable read boundary before creating the next tool request', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    Config::set('vaulter-ai.profiles.documents.max_run_reads', 1);
+    $ctx = $fixture->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($ctx);
+    $run = $chat->post($ctx, $session, 'limited', 'PRIVATE', [$fixture->node->id]);
+    $llm = new ScriptedChatLlm(function () use ($fixture): iterable {
+        yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+            'resource_id' => $fixture->node->id,
+            'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+        ], JSON_THROW_ON_ERROR)];
+    });
+    expect(app(ChatTurn::class)->execute($ctx, $run, $llm))->toBeNull();
+    $report = app(RunReport::class)->show($ctx, $run);
+    expect($report['state'])->toBe('rejected')
+        ->and($report['limit_reason'])->toBe('max_run_reads')
+        ->and($report['used_reads'])->toBe(1)
+        ->and($report['step_count'])->toBe(1)
+        ->and($chat->show($ctx, $session)['tool_calls'])->toHaveCount(1)
+        ->and(json_encode($report, JSON_THROW_ON_ERROR))->not->toContain('PRIVATE', 'Pay within');
 });

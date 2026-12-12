@@ -216,6 +216,13 @@ final readonly class OfficeToolPort implements ToolPort
             return $this->handleCommit($arguments, $idempotencyKey);
         }
 
+        if ($this->runId !== null) {
+            try {
+                $this->runs->admitTool($this->context, $this->runId, $operation);
+            } catch (OfficeException $failure) {
+                return $this->toToolResult($this->errorMapper->toResponse($operation, $failure->errorCode));
+            }
+        }
         $response = $this->office->handle($this->context, new OfficeRequest(1, $operation, $input));
         $this->recordStep($operation, $input, $response, $idempotencyKey, $startedAt);
 

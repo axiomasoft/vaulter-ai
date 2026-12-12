@@ -383,7 +383,7 @@ final readonly class OfficeWorkspaceService
             $resources[] = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
         }
 
-        $projection = $this->stateReducer->project($run->state, $run->completion, $resources);
+        $projection = $this->stateReducer->project($run->state, $run->completion, $resources, $run->limitReason);
         $redactedSteps = [];
         foreach ($steps as $step) {
             $stepVisible = $step->resourceId === null || isset($accessible[$step->resourceId]);
@@ -412,6 +412,7 @@ final readonly class OfficeWorkspaceService
             'created_at' => $run->createdAt->format('Y-m-d\TH:i:s\Z'),
             'updated_at' => $run->updatedAt->format('Y-m-d\TH:i:s\Z'),
             'can_resume' => $projection['can_resume'],
+            ...($run->limitReason === null ? [] : ['limit_reason' => $run->limitReason, 'next_action' => 'new_run']),
             'summary' => $projection['summary'],
             'confirmed_steps' => $projection['confirmed_steps'],
             'remaining_steps' => $projection['remaining_steps'],
@@ -452,6 +453,10 @@ final readonly class OfficeWorkspaceService
         $initiator = $this->resolveInitiatorForRun($caller, $run);
         if ($initiator === null) {
             throw OfficeException::resourceUnavailable();
+        }
+
+        if ($run->limitReason !== null) {
+            return $this->showRun($caller, $runId);
         }
 
         $draftItems = $this->extractDraftItems($run);
@@ -523,6 +528,12 @@ final readonly class OfficeWorkspaceService
 
             return $this->showRun($caller, $runId);
         } catch (Throwable $failure) {
+            if ($failure instanceof OfficeException && $failure->errorCode === ErrorCode::LimitExceeded
+                && $this->runs->find($initiator, $runId)?->limitReason !== null) {
+                $this->runs->finishRun($initiator, $runId, $lease, 'rejected');
+
+                return $this->showRun($caller, $runId);
+            }
             $this->runs->releaseLease($initiator, $runId, $lease, 'reconcile');
 
             throw $failure;
@@ -609,6 +620,7 @@ final readonly class OfficeWorkspaceService
             }
 
             // Re-read the target resource cleanly.
+            $this->runs->admitTool($initiator, $runId, OfficeOperation::Read);
             $readStart = hrtime(true);
             $readResponse = $this->office->handle($initiator, new OfficeRequest(
                 version: 1,
@@ -644,6 +656,7 @@ final readonly class OfficeWorkspaceService
                 ? $this->arrayToStdClass($argumentsByResource[$resourceId])
                 : $item['arguments'];
 
+            $this->runs->admitTool($initiator, $runId, OfficeOperation::Prepare);
             $prepStart = hrtime(true);
             $prepResponse = $this->office->handle($initiator, new OfficeRequest(
                 version: 1,

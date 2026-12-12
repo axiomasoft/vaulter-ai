@@ -25,6 +25,7 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
+use Vaulter\Ai\Core\Persistence\RunControls;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
 
@@ -55,11 +56,13 @@ final readonly class ChatWorkspace
         private ?ProviderSecretStore $secretStore = null,
         private ?ChatEventWakeup $wakeup = null,
         private ?OwnerRoutes $routes = null,
+        private ?RunControls $controls = null,
     ) {}
 
     /** Host entry point for opening a chat in an already authenticated workspace. */
     public function open(CallContext $context, int $retentionSeconds = 86400): string
     {
+        $retentionSeconds = $this->controls?->retention($context, $retentionSeconds) ?? $retentionSeconds;
         $revision = $this->policy->profile($context)->revision;
         if ($retentionSeconds < 1 || $revision === '' || mb_strlen($revision) > 128) {
             throw OfficeException::invalidInput();

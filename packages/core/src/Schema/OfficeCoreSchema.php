@@ -48,6 +48,50 @@ final readonly class OfficeCoreSchema
         }
 
         $this->addDispatchTenant();
+        $this->addRunControls();
+    }
+
+    public function addRunControls(): void
+    {
+        $db = $this->db;
+        $schema = $db->connection()->getSchemaBuilder();
+        $runs = $db->table('ai_runs');
+        $steps = $db->table('ai_run_steps');
+        if (! $schema->hasColumn($steps, 'verified_at_commit')) {
+            $schema->table($steps, static function (Blueprint $table): void {
+                $table->boolean('verified_at_commit')->nullable();
+            });
+        }
+        if ($schema->hasColumn($runs, 'run_controls')) {
+            return;
+        }
+        $schema->table($runs, static function (Blueprint $table): void {
+            $table->text('run_controls')->nullable();
+            $table->timestampTz('context_until', 6)->nullable();
+            $table->timestampTz('context_pruned_at', 6)->nullable();
+            $table->index(['context_pruned_at', 'context_until'], $table->getTable().'_context_expiry');
+        });
+    }
+
+    public function dropRunControls(): void
+    {
+        $db = $this->db;
+        $schema = $db->connection()->getSchemaBuilder();
+        $runs = $db->table('ai_runs');
+        // A rolling rollback must retain existing counters, audit and retention deadlines.
+        if (! $schema->hasColumn($runs, 'run_controls') || $db->query('ai_runs')->whereNotNull('run_controls')->exists()) {
+            return;
+        }
+        $steps = $db->table('ai_run_steps');
+        if ($schema->hasColumn($steps, 'verified_at_commit') && ! $db->query('ai_run_steps')->whereNotNull('verified_at_commit')->exists()) {
+            $schema->table($steps, static function (Blueprint $table): void {
+                $table->dropColumn('verified_at_commit');
+            });
+        }
+        $schema->table($runs, static function (Blueprint $table): void {
+            $table->dropIndex($table->getTable().'_context_expiry');
+            $table->dropColumn(['run_controls', 'context_until', 'context_pruned_at']);
+        });
     }
 
     public function dropAll(): void

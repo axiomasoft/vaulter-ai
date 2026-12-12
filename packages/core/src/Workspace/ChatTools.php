@@ -170,6 +170,9 @@ final readonly class ChatTools
             return ['state' => $call['state'], 'message' => $message + ['response' => $step->compactResult]];
         }
 
+        if ($call['state'] === 'requested' && $this->runs->remainingSeconds($context, $runId) === 0) {
+            throw OfficeException::limitExceeded('max_run_seconds');
+        }
         $lease = $this->ledger->claim($context, $runId, $runLease, $call['id']);
         if ($lease === null) {
             return ['state' => 'dispatched', 'message' => $message];

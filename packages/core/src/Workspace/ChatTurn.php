@@ -124,7 +124,7 @@ final readonly class ChatTurn
 
                 return 5;
             }
-            $this->finish($context, $session, $runId, $lease, '', $scope, $exception->errorCode);
+            $this->finish($context, $session, $runId, $lease, '', $scope, $exception->errorCode, $exception->getMessage());
 
             return null;
         } catch (Throwable $exception) {
@@ -186,7 +186,8 @@ final readonly class ChatTurn
         $deltaBuffer = '';
         $deltaBufferStartedNs = null;
 
-        $deadline = hrtime(true) + 70_000_000_000;
+        $remaining = $this->runs->remainingSeconds($context, $runId);
+        $deadline = hrtime(true) + min(70, $remaining ?? 70) * 1_000_000_000;
         $nextCancelCheck = 0;
         $cancelPollNs = $this->db->driver() === 'sqlite' ? self::SQLITE_CANCEL_POLL_NS : self::TRANSACTIONAL_CANCEL_POLL_NS;
         $requested = false;
@@ -225,6 +226,9 @@ final readonly class ChatTurn
             $stream = $this->providerEvents($llm, $messages, $this->tools->catalog($context, $scope), $profile, $cancelled, $unavailable);
             foreach ($stream as $event) {
                 if ($cancelled()) {
+                    if ($remaining !== null && $this->runs->remainingSeconds($context, $runId) === 0) {
+                        throw OfficeException::limitExceeded('max_run_seconds');
+                    }
                     throw OfficeException::temporarilyUnavailable();
                 }
                 if ($event['type'] === 'toolInputStart' || $event['type'] === 'toolInputDelta') {
@@ -333,6 +337,9 @@ final readonly class ChatTurn
             break;
         }
 
+        if ($remaining !== null && $this->runs->remainingSeconds($context, $runId) === 0) {
+            throw OfficeException::limitExceeded('max_run_seconds');
+        }
         throw OfficeException::temporarilyUnavailable();
     }
 
@@ -418,13 +425,17 @@ final readonly class ChatTurn
     /** @param list<string> $scope */
     private function finish(
         CallContext $context, string $session, string $runId, string $lease, string $text, array $scope, ErrorCode|string|null $error = null,
+        string $reason = 'budget_exceeded',
     ): void {
-        $this->db->transaction(function () use ($context, $session, $runId, $lease, $text, $scope, $error): void {
+        $this->db->transaction(function () use ($context, $session, $runId, $lease, $text, $scope, $error, $reason): void {
             $this->ledger->lockRun($context, $runId, $lease);
             $cancelled = $this->chat->cancellationRequested($context, $runId);
             $state = $cancelled ? 'cancelled' : ($error === null ? 'completed' : 'rejected');
             if ($state === 'completed' && $text !== '') {
                 $this->chat->finishAssistantMessage($context, $session, $runId, $text, $scope);
+            }
+            if (! $cancelled && ($error === ErrorCode::LimitExceeded || $error === 'budget_exceeded')) {
+                $this->runs->stopBudgetInTransaction($context, $runId, $reason);
             }
             $errorCode = $error instanceof ErrorCode ? $error->value : $error;
             $this->chat->append($context, $session, $runId, 'run.finished', ['state' => $state, 'error' => $cancelled ? null : $errorCode], $scope);
