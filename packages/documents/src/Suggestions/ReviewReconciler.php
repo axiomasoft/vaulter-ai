@@ -467,8 +467,9 @@ final readonly class ReviewReconciler
 
     private static function identifier(?string $value): ?string
     {
-        return $value !== null && strlen($value) <= 255 && preg_match('~\A[-A-Za-z0-9._:/@+%]+\z~D', $value) === 1
-            ? $value : null;
+        // Match Review's v1 identifier contract, including morph class names and opaque Unicode IDs.
+        return $value !== null && trim($value) !== '' && strlen($value) <= 255
+            && preg_match('/[\x00-\x1f\x7f]/u', $value) === 0 ? $value : null;
     }
 
     private function backfill(ProposalMirrorPort $port, string $tenant, int $limit): void

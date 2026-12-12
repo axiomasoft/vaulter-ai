@@ -612,7 +612,7 @@ it('separates the decision from execution and repeats a settled projection witho
     }));
     $reconciler = app(ReviewReconciler::class);
     $reconciler->run('61', 10);
-    $command = $approve ? 'office-decision-1' : 'office-decision-2';
+    $command = $approve ? 'office-decision-1' : 'issuer=42/решение-2';
     app(OfficeWorkspaceService::class)->decideProposal(
         $fixture->context, $proposal->proposal_id, $proposal->digest, $approve, $command, true,
     );
@@ -653,13 +653,16 @@ it('refreshes only an acknowledged terminal event once edit authority is restore
         $fixture->context, $proposal->proposal_id, $proposal->digest, true, 'edit-recovered', true,
     );
     $receipt = commitMirrorOwner($fixture, $proposal);
-    $real = $this->port;
-    app()->instance(ProposalMirrorPort::class, observeReviewPort($real, static fn (OfficeMirrorState $event): MirrorResult =>
-        $real->project($event, null)));
-    $reconciler->run('61', 10);
+    $resolver = app(ApprovedCommandContextResolver::class);
+    app()->offsetUnset(ApprovedCommandContextResolver::class);
+    try {
+        $reconciler->run('61', 10);
+    } finally {
+        app()->instance(ApprovedCommandContextResolver::class, $resolver);
+    }
     $rows = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'));
-    expect($rows->count())->toBe(0);
-    app()->instance(ProposalMirrorPort::class, $real);
+    expect($rows->count())->toBe(0)
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('delivery_result'))->toBe('workspace_only');
     $options = ['--tenant' => '61', '--refresh-proposal' => $proposal->proposal_id];
     $this->artisan('vaulter-ai:review-reconcile', $options)->expectsOutput('projected')->assertSuccessful();
     $this->artisan('vaulter-ai:review-reconcile', $options)->expectsOutput('already_applied')->assertSuccessful();
