@@ -688,8 +688,11 @@ class OfficeClient:
         if not isinstance(calls, list) or type(cursor) is not int or cursor < 0:
             raise unavailable
         visible = [
-            call for call in calls
-            if isinstance(call, dict) and not call.get("hidden") and call.get("proposal_id") == proposal_id
+            call
+            for call in calls
+            if isinstance(call, dict)
+            and not call.get("hidden")
+            and call.get("proposal_id") == proposal_id
             and call.get("tool") in ("office.commit", "office.prepare")
         ]
         if not visible:
@@ -705,17 +708,24 @@ class OfficeClient:
         command = execution.get("command_id")
         receipt = execution.get("receipt_id")
         resource_id = resource.get("resource_id")
-        if not isinstance(resource_id, str) or not resource_id or any(
-            call.get("resource_id") != resource_id
-            or call.get("command_id") not in (None, command)
-            or call.get("receipt_id") not in (None, receipt)
-            for call in visible
+        if (
+            not isinstance(resource_id, str)
+            or not resource_id
+            or any(
+                call.get("resource_id") != resource_id
+                or call.get("command_id") not in (None, command)
+                or call.get("receipt_id") not in (None, receipt)
+                for call in visible
+            )
         ):
             raise unavailable
         owner = execution.get("owner_status")
         human = approval.get("human_status")
         if owner == "committed" and (
-            not isinstance(receipt, str) or not receipt or not isinstance(command, str) or not command
+            not isinstance(receipt, str)
+            or not receipt
+            or not isinstance(command, str)
+            or not command
             or human not in ("approved", "automatic")
         ):
             raise unavailable
@@ -725,8 +735,13 @@ class OfficeClient:
             or any(call.get("receipt_id") == receipt and call.get("receipt_verified") is True for call in visible)
         )
         return {
-            "session_id": session_id, "last_seq": cursor, "proposal_id": proposal_id, "resource_id": resource_id,
-            "human_status": human, "owner_status": owner, "verified": verified,
+            "session_id": session_id,
+            "last_seq": cursor,
+            "proposal_id": proposal_id,
+            "resource_id": resource_id,
+            "human_status": human,
+            "owner_status": owner,
+            "verified": verified,
             "command_id": command if human in ("approved", "automatic") else None,
             "receipt_id": receipt if owner == "committed" else None,
         }

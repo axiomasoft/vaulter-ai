@@ -47,11 +47,17 @@ def _recovery_reply(request: Any) -> Reply:
         if request.path.endswith("/hidden"):
             return Reply.json({"data": {"session_id": "hidden", "last_seq": 8, "tool_calls": [{"hidden": True}]}})
         return Reply.json({"data": {"session_id": "s", "last_seq": 8, "tool_calls": [call]}})
-    return Reply.json({"data": {
-        "proposal_id": "p", "resource": {"resource_id": "r"}, "approval": {"human_status": "approved"},
-        "execution": {"owner_status": "committed", "command_id": "c", "receipt_id": "receipt"},
-        "verification": {"mode": "current", "status": "passed"},
-    }})
+    return Reply.json(
+        {
+            "data": {
+                "proposal_id": "p",
+                "resource": {"resource_id": "r"},
+                "approval": {"human_status": "approved"},
+                "execution": {"owner_status": "committed", "command_id": "c", "receipt_id": "receipt"},
+                "verification": {"mode": "current", "status": "passed"},
+            }
+        }
+    )
 
 
 class SyncStreamTest(unittest.TestCase):
@@ -63,7 +69,6 @@ class SyncStreamTest(unittest.TestCase):
             with self.assertRaises(OfficeProtocolError):
                 client.recover_chat_receipt("hidden", "p")
         self.assertEqual([req.method for req in server.requests], ["GET", "GET", "GET"])
-
 
     def test_decodes_events_and_flushes_the_unterminated_last_one(self) -> None:
         with LoopbackServer(_stream_reply) as server:
@@ -85,7 +90,6 @@ class AsyncStreamTest(unittest.IsolatedAsyncioTestCase):
             client = AsyncOfficeClient(server.operations_url, dict)
             result = await client.recover_chat_receipt("s", "p")
         self.assertEqual((result["command_id"], result["receipt_id"]), ("c", "receipt"))
-
 
     async def test_async_stream_yields_the_same_events(self) -> None:
         with LoopbackServer(_stream_reply) as server:
