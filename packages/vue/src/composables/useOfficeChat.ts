@@ -1,4 +1,4 @@
-import { computed, getCurrentInstance, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import {
   normalizeChatSelection,
   OfficeWorkspaceApiError,
@@ -97,7 +97,11 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
   let subscription: ChatEventSubscription | null = null
   let fragmentCounter = 0
-  let fragmentSnapshotSeq = 0
+  let sessionGeneration = 0
+  let snapshotTicket = 0
+  const proposalTickets = new Map<string, number>()
+  const recoveryAttempts = new Map<string, number>()
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null
   let proposalEpoch = 0
   let disposed = false
   let streamGeneration = 0
@@ -123,6 +127,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (disposed) return
     const sameSession = sessionId.value === details.session_id
     const canRestoreFragments = resetCursor || !sameSession || details.last_seq >= lastSeq.value
+    if (!canRestoreFragments && !details.tool_calls.some((c) => c.hidden)
+      && !details.messages.some((m) => 'hidden' in m && m.hidden)
+      && !details.live_fragments?.some((f) => f.hidden)) return
     session.value = details
     sessionId.value = details.session_id
     provider.value = details.provider
@@ -164,7 +171,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       if (verifiedReceipt(tc)) {
         nextVerified[tc.run_id] = true
       }
-      if (tc.receipt_verification_failed ?? tc.state === 'committed') {
+      if (tc.receipt_verification_failed === true) {
         nextFailedVerify[tc.run_id] = true
       }
       return tc
@@ -173,9 +180,10 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (details.live_fragments?.some((fragment) => fragment.hidden)) {
       foundHidden = true
     }
+    hasHiddenContent.value = foundHidden
     if (foundHidden) {
       options.onAccessInvalidated?.()
-      hasHiddenContent.value = true
+      selection.value = null
       proposalEpoch += 1
       // Scrub cached selection & proposal cards associated with hidden runs or revoked scope.
       const nextProposals: Record<string, ProposalDetails> = {}
@@ -192,7 +200,6 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     }
 
     if (details.live_fragments && canRestoreFragments) {
-      fragmentSnapshotSeq = details.last_seq
       liveFragments.value = details.live_fragments.map((fragment) => ({
         ...fragment,
         id: `snapshot-${fragment.seqs[0]}`,
@@ -200,7 +207,6 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       }))
       interruptedByRun.value = {}
     } else if (resetCursor || !sameSession) {
-      fragmentSnapshotSeq = 0
       liveFragments.value = []
       interruptedByRun.value = {}
     } else {
@@ -212,51 +218,75 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       }
     }
 
-    if (Object.keys(nextWaiting).length > 0 || foundHidden) {
-      approvalWaitingByRun.value = foundHidden ? nextWaiting : { ...approvalWaitingByRun.value, ...nextWaiting }
-    }
-    if (Object.keys(nextCommitted).length > 0 || foundHidden) {
-      ownerCommittedByRun.value = foundHidden ? nextCommitted : { ...ownerCommittedByRun.value, ...nextCommitted }
-    }
-    if (Object.keys(nextVerified).length > 0 || foundHidden) {
-      verifiedByRun.value = foundHidden ? nextVerified : { ...verifiedByRun.value, ...nextVerified }
-    }
-    if (foundHidden) {
-      verifiedOutcomeByRun.value = {}
-    }
-    if (Object.keys(nextFailedVerify).length > 0 || foundHidden) {
-      verificationFailedByRun.value = foundHidden ? nextFailedVerify : { ...verificationFailedByRun.value, ...nextFailedVerify }
+    approvalWaitingByRun.value = nextWaiting
+    ownerCommittedByRun.value = nextCommitted
+    verifiedByRun.value = nextVerified
+    verificationFailedByRun.value = nextFailedVerify
+    if (foundHidden) verifiedOutcomeByRun.value = {}
+    if (!sameSession || !activeRunId.value || !details.runs.some((run) => run.run_id === activeRunId.value)) {
+      activeRunId.value = details.runs.at(-1)?.run_id ?? null
     }
 
-    if (!sameSession) {
-      // The previous session's run and cards must not stay bound. An in-flight
-      // getProposal from that session is dropped with the epoch.
-      proposalEpoch += 1
-      const visibleIds = new Set<string>()
-      for (const tc of details.tool_calls) {
-        if (!('hidden' in tc && tc.hidden === true) && tc.proposal_id) {
-          visibleIds.add(tc.proposal_id)
-        }
-      }
-      const kept: Record<string, ProposalDetails> = {}
-      for (const [pid, prop] of Object.entries(proposalsById.value)) {
-        if (visibleIds.has(pid)) {
-          kept[pid] = prop
-        }
-      }
-      proposalsById.value = kept
-      activeRunId.value = details.runs[details.runs.length - 1]?.run_id ?? null
-    } else if (!activeRunId.value && details.runs.length > 0) {
-      activeRunId.value = details.runs[details.runs.length - 1]?.run_id ?? null
+    const visible = new Set<string>()
+    for (const call of details.tool_calls) {
+      if (!call.hidden && call.proposal_id) visible.add(call.proposal_id)
     }
+    const kept: Record<string, ProposalDetails> = {}
+    proposalEpoch += 1
+    proposalTickets.clear()
+    for (const id of visible) {
+      const card = proposalsById.value[id]
+      const receipt = knownReceipt(id)
+      if (card && (!receipt || card.execution.receipt_id === receipt)) kept[id] = card
+      if (autoLoadProposals && (!kept[id] || card?.approval.decision === 'pending'
+        || card?.execution.owner_status !== 'committed' || card.verification.status === 'unverified')) {
+        void fetchProposalSafe(id)
+      }
+    }
+    proposalsById.value = kept
+  }
 
-    if (autoLoadProposals && typeof client.getProposal === 'function') {
-      for (const tc of details.tool_calls) {
-        if (!('hidden' in tc && tc.hidden === true) && tc.proposal_id && !proposalsById.value[tc.proposal_id]) {
-          void fetchProposalSafe(tc.proposal_id)
+  function knownReceipt(id: string): string | null {
+    for (const call of toolCalls.value) {
+      if (!call.hidden && call.proposal_id === id && call.receipt_id) return call.receipt_id
+    }
+    return null
+  }
+
+  // The model stream is optional after approval. Reconcile only through authenticated reads.
+  function recoverReceipt(id: string): void {
+    if (!recoveryAttempts.has(id)) recoveryAttempts.set(id, 0)
+    scheduleRecovery()
+  }
+
+  function scheduleRecovery(): void {
+    if (recoveryTimer !== null || disposed || !sessionId.value) return
+    const pending = Array.from(recoveryAttempts).filter(([id, attempt]) => (
+      attempt < 5 && !knownReceipt(id) && proposalsById.value[id]?.execution.owner_status !== 'rejected'
+    ))
+    if (!pending.length) return
+    const generation = sessionGeneration
+    const delay = 500 * (2 ** Math.min(...pending.map(([, attempt]) => attempt)))
+    recoveryTimer = setTimeout(async () => {
+      if (generation !== sessionGeneration || disposed) return
+      let needed = false
+      for (const [id, attempt] of recoveryAttempts) {
+        if (attempt < 5 && !knownReceipt(id) && proposalsById.value[id]?.execution.owner_status !== 'rejected') {
+          recoveryAttempts.set(id, attempt + 1)
+          needed = true
         }
       }
-    }
+      try {
+        if (needed) await refreshSession()
+      } catch {
+        // A transient read can be retried within the same bounded window.
+      } finally {
+        if (generation === sessionGeneration) {
+          recoveryTimer = null
+          scheduleRecovery()
+        }
+      }
+    }, delay)
   }
 
   async function fetchProposalSafe(proposalId: string): Promise<void> {
@@ -264,14 +294,20 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       return
     }
     const epoch = proposalEpoch
+    const ticket = (proposalTickets.get(proposalId) ?? 0) + 1
+    proposalTickets.set(proposalId, ticket)
+    const current = () => !disposed && epoch === proposalEpoch && proposalTickets.get(proposalId) === ticket
     try {
       const prop = await client.getProposal(proposalId)
-      if (epoch !== proposalEpoch) {
-        return
-      }
+      if (!current()) return
+      const receipt = knownReceipt(proposalId)
+      if (prop.proposal_id !== proposalId || (receipt && receipt !== prop.execution.receipt_id)) return
       proposalsById.value = {
         ...proposalsById.value,
         [proposalId]: prop,
+      }
+      if (prop.approval.decision === 'approved' && !receipt && prop.execution.owner_status !== 'rejected') {
+        recoverReceipt(proposalId)
       }
       const rid = prop.run?.run_id
       if (rid) {
@@ -280,19 +316,17 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         } else if (prop.approval.decision !== 'pending') {
           approvalWaitingByRun.value = { ...approvalWaitingByRun.value, [rid]: false }
         }
-        if (prop.execution.owner_status === 'committed') {
+        if (prop.execution.owner_status === 'committed' && prop.execution.receipt_id) {
           ownerCommittedByRun.value = { ...ownerCommittedByRun.value, [rid]: true }
         }
-        if (prop.verification.status === 'passed' && prop.execution.receipt_id) {
+        if (prop.verification.status === 'passed' && prop.verification.mode === 'at_commit' && prop.execution.receipt_id) {
           verifiedByRun.value = { ...verifiedByRun.value, [rid]: true }
         } else if (prop.verification.status === 'failed') {
           verificationFailedByRun.value = { ...verificationFailedByRun.value, [rid]: true }
         }
       }
     } catch {
-      if (epoch !== proposalEpoch) {
-        return
-      }
+      if (!current()) return
       const copy = { ...proposalsById.value }
       delete copy[proposalId]
       proposalsById.value = copy
@@ -303,19 +337,20 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (sessionId.value) {
       return sessionId.value
     }
+    const generation = sessionGeneration
     loading.value = true
     error.value = null
     try {
       const created = await client.createChatSession(
         retentionSeconds !== undefined ? { retentionSeconds } : {},
       )
-      applySessionSnapshot(created)
+      if (generation === sessionGeneration) applySessionSnapshot(created)
       return created.session_id
     } catch (err) {
-      error.value = normalizeError(err)
-      throw error.value
+      if (generation === sessionGeneration) error.value = normalizeError(err)
+      throw normalizeError(err)
     } finally {
-      loading.value = false
+      if (generation === sessionGeneration) loading.value = false
     }
   }
 
@@ -327,34 +362,38 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (!id) {
       throw new OfficeWorkspaceApiError('No chat session id specified.', 400, 'invalid_input', false, 'fail')
     }
+    if (id !== sessionId.value && !fromStream) beginSessionChange(id)
+    const ticket = ++snapshotTicket
+    const current = () => !disposed && ticket === snapshotTicket && sessionId.value === id
+      && (!fromStream || fromStream.generation === streamGeneration)
     loading.value = true
     if (!fromStream?.preserveErrorOnStart) {
       error.value = null
     }
     try {
       const details = await client.getChatSession(id)
-      if (!fromStream || fromStream.generation === streamGeneration) {
+      if (details.session_id !== id) throw new Error('Chat session ID mismatch.')
+      if (current()) {
         error.value = null
         applySessionSnapshot(details, fromStream?.resetCursor)
       }
       return details
     } catch (err) {
       const apiError = normalizeError(err)
-      if (!fromStream || fromStream.generation === streamGeneration) {
+      if (current()) {
         error.value = apiError
-        if (apiError.status === 410 || apiError.status === 404) {
+        if (apiError.status === 410 || apiError.status === 404 || apiError.status === 403) {
           clearSessionContent()
         }
       }
       throw apiError
     } finally {
-      loading.value = false
+      if (ticket === snapshotTicket) loading.value = false
     }
   }
 
   function handleSseEvent(event: ChatSseEvent): void {
-    if ((event.type === 'assistant.delta' || event.type === 'assistant.interrupted') &&
-        event.seq !== null && event.seq <= fragmentSnapshotSeq) {
+    if (event.type !== 'hidden' && event.type !== 'reset' && event.seq !== null && event.seq <= lastSeq.value) {
       return
     }
     if (event.seq !== null && event.seq > lastSeq.value) {
@@ -439,7 +478,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       case 'tool.requested': {
         const callId = typeof event.data.call_id === 'string' ? event.data.call_id : ''
         const toolName = typeof event.data.tool === 'string' ? event.data.tool : ''
-        if (callId !== '' && !toolCalls.value.some((tc) => tc.call_id === callId)) {
+        if (callId !== '' && !toolCalls.value.some((tc) => tc.call_id === callId && tc.run_id === eventRunId)) {
           toolCalls.value = [
             ...toolCalls.value,
             {
@@ -467,7 +506,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
           activeRunId.value = eventRunId
         }
         toolCalls.value = toolCalls.value.map((tc) => (
-          tc.call_id === callId && !('hidden' in tc && tc.hidden === true)
+          tc.call_id === callId && tc.run_id === eventRunId && !('hidden' in tc && tc.hidden === true)
             ? { ...tc, state: 'awaiting_approval', proposal_id: proposalId || tc.proposal_id }
             : tc
         ))
@@ -482,12 +521,18 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         const proposalId = typeof event.data.proposal_id === 'string' ? event.data.proposal_id : null
         const commandId = typeof event.data.command_id === 'string' ? event.data.command_id : null
         const receiptId = typeof event.data.receipt_id === 'string' ? event.data.receipt_id : null
+        if (!receiptId) return
+        if (proposalId && proposalsById.value[proposalId]?.approval.decision === 'pending') {
+          const cards = { ...proposalsById.value }
+          delete cards[proposalId]
+          proposalsById.value = cards
+        }
         if (eventRunId) {
           approvalWaitingByRun.value = { ...approvalWaitingByRun.value, [eventRunId]: false }
           ownerCommittedByRun.value = { ...ownerCommittedByRun.value, [eventRunId]: true }
         }
         toolCalls.value = toolCalls.value.map((tc) => (
-          tc.call_id === callId && !('hidden' in tc && tc.hidden === true)
+          tc.call_id === callId && tc.run_id === eventRunId && !('hidden' in tc && tc.hidden === true)
             ? {
               ...tc,
               state: 'committed',
@@ -511,7 +556,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         const verification = (event.data.verification ?? {}) as Record<string, unknown>
         const nestedResult = (verification.result ?? verification) as Record<string, unknown>
         const outcome = typeof nestedResult.outcome === 'string' ? nestedResult.outcome : null
-        const verified = outcome === 'passed' && !!receiptId && verification.ok === true
+        if (!receiptId || (nestedResult.mode && nestedResult.mode !== 'at_commit')
+          || (nestedResult.receipt_id && nestedResult.receipt_id !== receiptId)) return
+        const verified = outcome === 'passed' && verification.ok === true
         if (eventRunId) {
           approvalWaitingByRun.value = { ...approvalWaitingByRun.value, [eventRunId]: false }
           ownerCommittedByRun.value = { ...ownerCommittedByRun.value, [eventRunId]: true }
@@ -523,7 +570,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
           }
         }
         toolCalls.value = toolCalls.value.map((tc) => (
-          tc.call_id === callId && !('hidden' in tc && tc.hidden === true)
+          tc.call_id === callId && tc.run_id === eventRunId && !('hidden' in tc && tc.hidden === true)
             ? {
               ...tc,
               state: verified ? 'verified' : 'committed',
@@ -563,6 +610,15 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       case 'hidden': {
         options.onAccessInvalidated?.()
         hasHiddenContent.value = true
+        proposalEpoch += 1
+        recoveryAttempts.clear()
+        proposalsById.value = {}
+        toolCalls.value = []
+        selection.value = null
+        ownerCommittedByRun.value = {}
+        verifiedByRun.value = {}
+        verificationFailedByRun.value = {}
+        approvalWaitingByRun.value = {}
         const targetSeq = event.seq
         let collapsedAny = false
         liveFragments.value = liveFragments.value.map((frag) => {
@@ -603,7 +659,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   function connectStream(targetSessionId?: string, startCursor?: number): void {
     if (disposed) return
     const id = targetSessionId ?? sessionId.value
-    if (!id) {
+    if (!id || id !== sessionId.value) {
       return
     }
     disconnectStream()
@@ -613,6 +669,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       let needsSnapshot = false
       subscription = client.connectChatEvents(id, {
         cursor,
+        snapshotCursor: () => lastSeq.value,
         baseReconnectDelayMs: options.baseReconnectDelayMs,
         maxReconnectAttempts: options.maxReconnectAttempts,
         onOpen: async () => {
@@ -658,7 +715,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
           needsSnapshot = true
           streamConnected.value = false
           error.value = apiError
-          if (apiError.status === 410 || apiError.status === 404) {
+          if (apiError.status === 410 || apiError.status === 404 || apiError.status === 403) {
             clearSessionContent()
           } else if (apiError.retryable) {
             void refreshSession(id, { generation, preserveErrorOnStart: true }).catch(() => undefined)
@@ -669,8 +726,30 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     subscribe(startCursor ?? lastSeq.value)
   }
 
-  function clearSessionContent(): void {
-    options.onAccessInvalidated?.()
+  function beginSessionChange(id: string | null): void {
+    clearSessionContent(false)
+    error.value = null
+    sessionId.value = id
+  }
+
+  function clearSessionContent(revoked = true): void {
+    disconnectStream()
+    if (revoked) options.onAccessInvalidated?.()
+    if (recoveryTimer !== null) clearTimeout(recoveryTimer)
+    recoveryTimer = null
+    recoveryAttempts.clear()
+    sessionGeneration += 1
+    snapshotTicket += 1
+    proposalTickets.clear()
+    provider.value = null
+    lastSeq.value = 0
+    lastDecisionWon.value = null
+    hasHiddenContent.value = revoked
+    sending.value = false
+    loading.value = false
+    submittingProposalIds.value = []
+    cancellingRunIds.value = {}
+    retryingRunIds.value = {}
     proposalEpoch += 1
     session.value = null
     activeRunId.value = null
@@ -694,11 +773,12 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       throw new OfficeWorkspaceApiError('Message cannot be empty.', 400, 'invalid_input', false, 'fail')
     }
 
+    const generation = sessionGeneration
     sending.value = true
     error.value = null
     try {
       const id = await ensureSession()
-      if (disposed) throw new Error('Chat session is no longer active.')
+      if (disposed || generation !== sessionGeneration) throw new Error('Chat session is no longer active.')
       const msgId = customMessageId ?? generateMessageId()
       const activeSelection = normalizeChatSelection(customSelection !== undefined ? customSelection : selection.value)
       const scope = new Set(resourceIds.value)
@@ -714,6 +794,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         selection: activeSelection,
       })
 
+      if (disposed || generation !== sessionGeneration) return result.run_id
       activeRunId.value = result.run_id
       approvalWaitingByRun.value = { ...approvalWaitingByRun.value, [result.run_id]: false }
       ownerCommittedByRun.value = { ...ownerCommittedByRun.value, [result.run_id]: false }
@@ -740,10 +821,10 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
       return result.run_id
     } catch (err) {
-      error.value = normalizeError(err)
-      throw error.value
+      if (generation === sessionGeneration) error.value = normalizeError(err)
+      throw normalizeError(err)
     } finally {
-      sending.value = false
+      if (generation === sessionGeneration) sending.value = false
     }
   }
 
@@ -755,13 +836,15 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       submittingProposalIds.value = [...submittingProposalIds.value, proposalId]
     }
     error.value = null
-    const epoch = proposalEpoch
+    const generation = sessionGeneration
     try {
       const assigned = proposalsById.value[proposalId]?.execution.command_id
       const res = await client.decideProposal(proposalId, { digest, approved, commandId: commandId ?? assigned ?? undefined })
-      if (epoch !== proposalEpoch) {
-        return res
-      }
+      if (disposed || generation !== sessionGeneration || (hasHiddenContent.value && !proposalsById.value[proposalId])) return res
+      proposalTickets.set(proposalId, (proposalTickets.get(proposalId) ?? 0) + 1)
+      const receipt = knownReceipt(proposalId)
+      if (receipt && receipt !== res.proposal.execution.receipt_id) return res
+      if (res.proposal.approval.decision === 'approved' && !receipt) recoverReceipt(proposalId)
       lastDecisionWon.value = res.won
       proposalsById.value = {
         ...proposalsById.value,
@@ -770,19 +853,19 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       const rid = res.proposal.run?.run_id ?? activeRunId.value
       if (rid) {
         approvalWaitingByRun.value = { ...approvalWaitingByRun.value, [rid]: false }
-        if (res.proposal.execution.owner_status === 'committed') {
+        if (res.proposal.execution.owner_status === 'committed' && res.proposal.execution.receipt_id) {
           ownerCommittedByRun.value = { ...ownerCommittedByRun.value, [rid]: true }
         }
-        if (res.proposal.verification.status === 'passed' && res.proposal.execution.receipt_id) {
+        if (res.proposal.verification.status === 'passed' && res.proposal.verification.mode === 'at_commit' && res.proposal.execution.receipt_id) {
           verifiedByRun.value = { ...verifiedByRun.value, [rid]: true }
         }
       }
       return res
     } catch (err) {
-      error.value = normalizeError(err)
-      throw error.value
+      if (generation === sessionGeneration) error.value = normalizeError(err)
+      throw normalizeError(err)
     } finally {
-      submittingProposalIds.value = submittingProposalIds.value.filter((id) => id !== proposalId)
+      if (generation === sessionGeneration) submittingProposalIds.value = submittingProposalIds.value.filter((id) => id !== proposalId)
     }
   }
 
@@ -848,7 +931,19 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   if (getCurrentInstance()) {
+    const restoreVisibleSession = () => {
+      if (!document.hidden && sessionId.value && !disposed) {
+        void refreshSession().catch(() => undefined)
+      }
+    }
+    onMounted(() => {
+      document.addEventListener('visibilitychange', restoreVisibleSession)
+      window.addEventListener('focus', restoreVisibleSession)
+    })
     onBeforeUnmount(() => {
+      document.removeEventListener('visibilitychange', restoreVisibleSession)
+      window.removeEventListener('focus', restoreVisibleSession)
+      if (recoveryTimer !== null) clearTimeout(recoveryTimer)
       disposed = true
       disconnectStream()
     })
@@ -903,36 +998,22 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     }
   }
 
-  async function switchSession(targetSessionId: string): Promise<ChatSessionDetails> {
+  async function switchSession(targetSessionId: string, connect = true): Promise<ChatSessionDetails> {
     if (!targetSessionId) {
       throw new Error('Target session ID is required.')
     }
-    disconnectStream()
-    activeRunId.value = null
-    messages.value = []
-    liveFragments.value = []
-    runs.value = []
-    toolCalls.value = []
-    proposalsById.value = {}
-    lastSeq.value = 0
-    error.value = null
-    sessionId.value = targetSessionId
+    beginSessionChange(targetSessionId)
+    const generation = sessionGeneration
     const details = await refreshSession(targetSessionId)
-    connectStream(targetSessionId)
+    if (connect && generation === sessionGeneration) connectStream(targetSessionId)
     return details
   }
 
   async function openNewSession(): Promise<ChatSessionDetails> {
-    disconnectStream()
-    activeRunId.value = null
-    messages.value = []
-    liveFragments.value = []
-    runs.value = []
-    toolCalls.value = []
-    proposalsById.value = {}
-    lastSeq.value = 0
-    error.value = null
+    beginSessionChange(null)
+    const generation = sessionGeneration
     const created = await client.createChatSession()
+    if (disposed || generation !== sessionGeneration) return created
     applySessionSnapshot(created)
     if (!sessions.value.some((s) => s.session_id === created.session_id)) {
       sessions.value = [{ session_id: created.session_id, state: created.state, last_seq: created.last_seq }, ...sessions.value]
@@ -946,6 +1027,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (!sid || !client.archiveChatSession) {
       return
     }
+    const generation = sessionGeneration
     error.value = null
     try {
       await client.archiveChatSession(sid)
@@ -954,6 +1036,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         session.value = { ...session.value, state: 'archived' }
       }
     } catch (caught) {
+      if (generation !== sessionGeneration) throw caught
       error.value = caught instanceof OfficeWorkspaceApiError
         ? caught
         : new OfficeWorkspaceApiError(caught instanceof Error ? caught.message : String(caught), 500, 'unknown', false, 'stop')
@@ -968,18 +1051,21 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       return null
     }
     cancellingRunIds.value = { ...cancellingRunIds.value, [rid]: true }
+    const generation = sessionGeneration
     error.value = null
     try {
       const result = await client.cancelChatRun(sid, rid)
+      if (generation !== sessionGeneration) return result
       runs.value = runs.value.map((r) => (r.run_id === rid ? { ...r, state: result.state } : r))
       return result
     } catch (caught) {
+      if (generation !== sessionGeneration) throw caught
       error.value = caught instanceof OfficeWorkspaceApiError
         ? caught
         : new OfficeWorkspaceApiError(caught instanceof Error ? caught.message : String(caught), 500, 'unknown', false, 'stop')
       throw caught
     } finally {
-      cancellingRunIds.value = { ...cancellingRunIds.value, [rid]: false }
+      if (generation === sessionGeneration) cancellingRunIds.value = { ...cancellingRunIds.value, [rid]: false }
     }
   }
 
@@ -990,20 +1076,23 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       return null
     }
     retryingRunIds.value = { ...retryingRunIds.value, [rid]: true }
+    const generation = sessionGeneration
     error.value = null
     try {
       const result = await client.retryChatRun(sid, rid)
+      if (generation !== sessionGeneration) return result
       activeRunId.value = result.run_id
       await refreshSession(sid)
-      connectStream(sid)
+      if (generation === sessionGeneration) connectStream(sid)
       return result
     } catch (caught) {
+      if (generation !== sessionGeneration) throw caught
       error.value = caught instanceof OfficeWorkspaceApiError
         ? caught
         : new OfficeWorkspaceApiError(caught instanceof Error ? caught.message : String(caught), 500, 'unknown', false, 'stop')
       throw caught
     } finally {
-      retryingRunIds.value = { ...retryingRunIds.value, [rid]: false }
+      if (generation === sessionGeneration) retryingRunIds.value = { ...retryingRunIds.value, [rid]: false }
     }
   }
 

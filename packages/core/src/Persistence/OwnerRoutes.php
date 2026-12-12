@@ -52,7 +52,7 @@ final readonly class OwnerRoutes
      * @param  list<string>  $proposalIds
      * @return array<string, OwnerRoute>
      */
-    public function forProposalsInTransaction(CallContext $viewer, array $proposalIds): array
+    public function forProposalsInTransaction(CallContext $viewer, array $proposalIds, ?string $initiator = null): array
     {
         if ($proposalIds === []) {
             return [];
@@ -63,6 +63,7 @@ final readonly class OwnerRoutes
             $rows = $this->db->query('ai_owner_routes')
                 ->where('tenant_id', $viewer->tenantId)
                 ->where('project_scope', $viewer->projectScope)
+                ->when($initiator !== null, static fn ($query) => $query->where('effective_subject', $initiator))
                 ->whereIn('proposal_id', $chunk)
                 ->get();
             foreach ($rows as $row) {

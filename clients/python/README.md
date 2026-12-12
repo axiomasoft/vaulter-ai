@@ -85,3 +85,11 @@ python -m unittest discover -s tests
 
 The tests run against an in-process HTTP server and need no network.
 Proprietary. Part of the [Vaulter AI](../../README.md) monorepo.
+
+After a lost approval notification, call
+`client.recover_chat_receipt(session_id, proposal_id)` (or await it on
+`AsyncOfficeClient`). The helper uses GET on the authorized chat snapshot and
+proposal. It returns the cursor as `last_seq`, human and owner statuses, command,
+receipt and a separate `verified` flag. Pass that cursor to
+`stream_chat_events`. Hidden calls, missing proposals and inconsistent identities
+raise `OfficeProtocolError`. No decision, model request or write is retried.

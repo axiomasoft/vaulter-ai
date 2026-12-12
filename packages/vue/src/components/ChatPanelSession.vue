@@ -187,10 +187,7 @@ watch(() => props.resourceIds, (next) => {
 watch(() => props.sessionId, async (nextId, prevId) => {
   if (nextId && nextId !== prevId) {
     try {
-      await refreshSession(nextId)
-      if (props.autoConnect) {
-        connectStream(nextId)
-      }
+      await switchSession(nextId, props.autoConnect)
     } catch (err) {
       emit('error', err instanceof Error ? err.message : 'Failed to load chat session.')
     }
