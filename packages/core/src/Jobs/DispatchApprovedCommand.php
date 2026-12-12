@@ -189,7 +189,8 @@ final class DispatchApprovedCommand implements ShouldQueue
                 ->where($runsTable.'.tenant_id', $context->tenantId)
                 ->where($runsTable.'.project_scope', $context->projectScope)
                 ->where($runsTable.'.channel', 'chat')
-                ->whereNotIn($runsTable.'.state', ['completed', 'rejected'])
+                ->whereNotIn($runsTable.'.state', ['completed', 'rejected', 'cancelled'])
+                ->where($runsTable.'.cancel_requested', false)
                 ->distinct()
                 ->get([$callsTable.'.run_id']);
 

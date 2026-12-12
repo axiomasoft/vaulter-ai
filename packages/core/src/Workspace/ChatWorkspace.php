@@ -22,6 +22,7 @@ use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Core\Persistence\Runs;
@@ -53,6 +54,7 @@ final readonly class ChatWorkspace
         private Dispatcher $dispatcher,
         private ?ProviderSecretStore $secretStore = null,
         private ?ChatEventWakeup $wakeup = null,
+        private ?OwnerRoutes $routes = null,
     ) {}
 
     /** Host entry point for opening a chat in an already authenticated workspace. */
@@ -544,6 +546,25 @@ final readonly class ChatWorkspace
                 }
             }
 
+            // A delivered owner route can precede the chat worker or its final SSE event.
+            // Reconcile visible calls in a single scoped query without resuming the model.
+            $unresolved = [];
+            $commits = [];
+            foreach ($callRows as $callRow) {
+                $proposal = QueryRecord::raw($callRow, 'proposal_id');
+                if (! is_string($proposal)) {
+                    continue;
+                }
+                $operation = QueryRecord::str($callRow, 'tool_name');
+                if ($operation === OfficeOperation::Commit->value) {
+                    $commits[$proposal] = true;
+                }
+                if (QueryRecord::raw($callRow, 'receipt_id') === null
+                    && in_array($operation, [OfficeOperation::Commit->value, OfficeOperation::Prepare->value], true)) {
+                    $unresolved[$proposal] = $proposal;
+                }
+            }
+            $settlements = $this->routes?->forProposalsInTransaction($context, array_values($unresolved), $context->effectiveSubject) ?? [];
             foreach ($callRows as $callRow) {
                 $rid = QueryRecord::str($callRow, 'run_id');
                 $cid = QueryRecord::str($callRow, 'call_id');
@@ -566,13 +587,30 @@ final readonly class ChatWorkspace
                 if ($state === 'awaiting_approval' && isset($runsById[$rid]) && RunStateReducer::terminal($runsById[$rid]->state)) {
                     $state = 'finished';
                 }
+                $proposalId = QueryRecord::raw($callRow, 'proposal_id');
+                $commandId = QueryRecord::raw($callRow, 'command_id');
                 $receiptId = QueryRecord::raw($callRow, 'receipt_id');
+                $route = is_string($proposalId) ? ($settlements[$proposalId] ?? null) : null;
                 $result = $step?->compactResult['result'] ?? null;
+                $matchesCall = $route !== null && match ($step?->operation) {
+                    OfficeOperation::Commit => $step->proposalId === $route->proposalId,
+                    OfficeOperation::Prepare => ! isset($commits[$route->proposalId]) && is_array($result)
+                        && ($result['proposal_id'] ?? null) === $route->proposalId,
+                    default => false,
+                };
+                if ($matchesCall && $route?->receiptId !== null && $receiptId === null
+                    && $stepResource === $route->resourceId && ($commandId === null || $commandId === $route->commandId)
+                    && $this->canRead($runScopeByRunId[$rid] ?? [], $allowed)) {
+                    $state = 'committed';
+                    $commandId = $route->commandId;
+                    $receiptId = $route->receiptId;
+                }
                 $verification = $step?->compactResult['verification'] ?? null;
                 $verificationFailed = $step?->operation === OfficeOperation::Commit && $state === 'committed' && is_array($verification);
                 $receiptVerified = is_string($receiptId) && $state === 'verified' && (
                     $step?->operation === OfficeOperation::Commit
-                    || ($step?->operation === OfficeOperation::Verify && is_array($result) && ($result['outcome'] ?? null) === 'passed')
+                    || ($step?->operation === OfficeOperation::Verify && is_array($result) && ($result['outcome'] ?? null) === 'passed'
+                        && ($result['mode'] ?? 'at_commit') === 'at_commit' && ($result['receipt_id'] ?? $receiptId) === $receiptId)
                 );
                 $callsOut[] = [
                     'call_id' => $cid,
@@ -582,8 +620,8 @@ final readonly class ChatWorkspace
                     'tool_version' => QueryRecord::str($callRow, 'tool_version'),
                     'state' => $state,
                     'resource_id' => $stepResource,
-                    'proposal_id' => QueryRecord::raw($callRow, 'proposal_id'),
-                    'command_id' => QueryRecord::raw($callRow, 'command_id'),
+                    'proposal_id' => $proposalId,
+                    'command_id' => $commandId,
                     'receipt_id' => $receiptId,
                     'receipt_verified' => $receiptVerified,
                     'receipt_verification_failed' => $verificationFailed,

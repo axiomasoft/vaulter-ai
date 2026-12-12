@@ -349,6 +349,14 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
       assert.ok(fullText.includes(receiptId), 'Expected owner receipt_id in reopened chat panel')
     }
 
+    const persistedReplies = pageA2.locator('[data-testid="chat-messages"] .vai-chat-message__content')
+    const beforeReload = await persistedReplies.allTextContents()
+    assert.equal(beforeReload.filter(text => text.includes('Квитанция:') || text.includes('подтверждено')).length, 1)
+    await pageA2.reload({ waitUntil: 'domcontentloaded' })
+    await pageA2.locator('[data-testid="chat-status-verified"]').waitFor({ state: 'visible', timeout: 25000 })
+    assert.deepEqual(await persistedReplies.allTextContents(), beforeReload)
+    assert.equal(await pageA2.locator('[data-testid="chat-status-waiting-approval"]').count(), 0)
+
     // 4. Revoke Writer's Drive grant -> reload Context A -> collapsed hidden state without leaked text or receipt.
     const revokeRes = await fetch(`${baseUrl}/_fixture/revoke`, {
       method: 'POST',

@@ -240,3 +240,19 @@ under the viewer's current permissions, rechecking the checkpoint and digest.
 The target event carries the block ID. The normal comment body is shared
 with document readers once approved, so confirm that the selected totals
 may be disclosed to that audience.
+
+### Recover after approval in a different tab
+
+Read the saved chat session on focus, reconnect and cursor reset. Resume the
+stream at its `last_seq`. A changed receipt can be visible even when the cursor
+did not advance. The snapshot joins an authorized owner route to its original
+call by subject, proposal and resource. It does not enqueue a turn or call the
+provider. The stored run can still be waiting for its worker to resume.
+
+Treat human approval, owner settlement and historical verification as three
+separate facts. A committed receipt can be shown before verification. Vue
+refreshes unresolved cards and makes at most five delayed snapshot reads per
+approval window. Operators can refresh again. MCP callers read
+`workspace_proposal_status` for the same `command_id` and `receipt_id`, then use
+`office_verify` in `at_commit` mode when proof is needed. Never retry a decision
+or send a new prompt to recover a missing notification.

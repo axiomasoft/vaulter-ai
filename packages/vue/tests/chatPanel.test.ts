@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ChatPanel,
   createOfficeWorkspaceClient,
+  useOfficeChat,
+  type ConnectChatEventsOptions,
   type ChatSessionDetails,
   type ProposalDetails,
 } from '../src'
@@ -835,5 +837,136 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
     expect(wrapper.find('[data-testid="chat-mode-readonly"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="chat-mode-journal"]').attributes('role')).toBe('status')
     wrapper.unmount()
+  })
+})
+
+
+describe('chat receipt recovery', () => {
+  const snapshot = (id: string, receipt: string | null = null): ChatSessionDetails => ({
+    session_id: id, state: 'active', profile_revision: 'rev', last_seq: 4,
+    provider: { configured: false, connection: '', driver: null, model: null, hint: null },
+    runs: [{ run_id: id, state: 'awaiting_approval', channel: 'chat', created_at: '', updated_at: '' }],
+    messages: [],
+    tool_calls: [{
+      call_id: 'same-local-id', run_id: id, step_id: 1, tool: 'office.commit', tool_version: '1',
+      state: receipt ? 'committed' : 'awaiting_approval', resource_id: 'doc-1', proposal_id: id,
+      receipt_id: receipt, command_id: receipt ? 'cmd' : null,
+    }],
+  })
+
+  it('keeps the active composer draft when a submission from a previous visit finishes', async () => {
+    let finish!: (value: { run_id: string; message_id: string }) => void
+    const client = {
+      ...createOfficeWorkspaceClient({ baseUrl: 'https://host.example' }),
+      getChatSession: async (id: string) => snapshot(id),
+      getProposal: async (id: string) => makePendingProposal(id, id),
+      postChatMessage: () => new Promise<{ run_id: string; message_id: string }>((resolve) => { finish = resolve }),
+    }
+    const wrapper = mount(ChatPanel, { props: { client, sessionId: 'A', autoConnect: false } })
+    const input = wrapper.get<HTMLTextAreaElement>('[data-testid="chat-input"]')
+    await input.setValue('A only')
+    await wrapper.get('[data-testid="chat-composer"]').trigger('submit')
+    await flushPromises()
+    await wrapper.setProps({ sessionId: 'B' })
+    expect(input.element.value).toBe('')
+    await input.setValue('B only')
+    await wrapper.setProps({ sessionId: 'A' })
+    expect(input.element.value).toBe('')
+    await input.setValue('new draft')
+    finish({ run_id: 'old', message_id: 'old' })
+    await flushPromises()
+    expect(input.element.value).toBe('new draft')
+    expect(wrapper.emitted('sent')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('discards late cards, sends and snapshots after a switch and deduplicates replayed deltas', async () => {
+    let finishCard!: (card: ProposalDetails) => void
+    let finishSend!: (reply: { message_id: string; run_id: string }) => void
+    let lateSnapshot!: (session: ChatSessionDetails) => void
+    let stream!: ConnectChatEventsOptions
+    const client = {
+      ...createOfficeWorkspaceClient({ baseUrl: 'https://host.example' }),
+      connectChatEvents: (_id: string, options: ConnectChatEventsOptions) => {
+        stream = options
+        return { lastSeq: 4, closed: false, close: vi.fn() }
+      },
+      getChatSession: (id: string) => id === 'A'
+        ? new Promise<ChatSessionDetails>((resolve) => { lateSnapshot = resolve })
+        : Promise.resolve(snapshot(id)),
+      postChatMessage: () => new Promise<{ message_id: string; run_id: string }>((resolve) => { finishSend = resolve }),
+      getProposal: (id: string) => id === 'A'
+        ? new Promise<ProposalDetails>((resolve) => { finishCard = resolve })
+        : Promise.resolve(makePendingProposal(id, id)),
+    }
+    const chat = useOfficeChat(client, { initialSession: snapshot('A') })
+    const pending = chat.sendMessage('A only')
+    const stale = chat.refreshSession()
+    await flushPromises()
+    await chat.switchSession('B')
+    finishSend({ run_id: 'A', message_id: 'old' })
+    finishCard(makePendingProposal('A', 'A'))
+    lateSnapshot(snapshot('A', 'receipt-A'))
+    await Promise.all([pending, stale])
+    for (const seq of [4, 5, 5]) {
+      stream.onEvent({ type: 'assistant.delta', seq, data: { run_id: 'B', text: 'once' } })
+    }
+    expect(chat.sessionId.value).toBe('B')
+    expect(chat.activeRunId.value).toBe('B')
+    expect(chat.messages.value).toEqual([])
+    expect(chat.liveFragments.value.map((fragment) => fragment.text)).toEqual(['once'])
+    expect(Object.keys(chat.proposalsById.value)).toEqual(['B'])
+    expect(chat.currentOwnerCommitted.value).toBe(false)
+    expect(stream.snapshotCursor?.()).toBe(5)
+    chat.disconnectStream()
+  })
+
+  it('follows independent delayed receipts after a reviewer approves both proposals elsewhere', async () => {
+    vi.useFakeTimers()
+    try {
+      let reads = 0
+      const session = () => {
+        const first = snapshot('A', reads >= 1 ? 'r1' : null)
+        first.tool_calls.push({ ...snapshot('B', reads >= 2 ? 'r2' : null).tool_calls[0]!, call_id: 'other' })
+        return first
+      }
+      const chat = useOfficeChat({
+        ...createOfficeWorkspaceClient({ baseUrl: 'https://host.example' }),
+        getChatSession: async () => { reads += 1; return session() },
+        getProposal: async (id) => {
+          const card = makePendingProposal(id, id)
+          card.approval.decision = 'approved'
+          card.execution.owner_status = 'pending_dispatch'
+          return card
+        },
+      }, { initialSession: session() })
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(reads).toBe(2)
+      expect(chat.toolCalls.value.map((call) => call.hidden ? null : call.receipt_id)).toEqual(['r1', 'r2'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('settles the same cursor from the owner while a cached card is pending and the provider is offline', async () => {
+    const client = {
+      ...createOfficeWorkspaceClient({ baseUrl: 'https://host.example' }),
+      getChatSession: async () => snapshot('A', 'receipt-A'),
+      getProposal: async () => makePendingProposal('A', 'A'),
+      postChatMessage: vi.fn(),
+      decideProposal: vi.fn(),
+    }
+    const chat = useOfficeChat(client, { initialSession: snapshot('A') })
+    await flushPromises()
+    expect(chat.currentWaitingApproval.value).toBe(true)
+    await chat.refreshSession()
+    expect(chat.lastSeq.value).toBe(4)
+    expect(chat.currentOwnerCommitted.value).toBe(true)
+    expect(chat.currentVerified.value).toBe(false)
+    expect(chat.currentVerificationFailed.value).toBe(false)
+    expect(chat.currentWaitingApproval.value).toBe(false)
+    expect(chat.activeProposals.value).toEqual([])
+    expect(client.postChatMessage).not.toHaveBeenCalled()
+    expect(client.decideProposal).not.toHaveBeenCalled()
   })
 })

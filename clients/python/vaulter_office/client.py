@@ -677,6 +677,60 @@ class OfficeClient:
     def get_chat_session(self, session_id: str) -> dict[str, Any]:
         return self._send_json(self._workspace_url(f"/chat/sessions/{quote(session_id, safe='')}"), method="GET")
 
+    def recover_chat_receipt(self, session_id: str, proposal_id: str) -> dict[str, Any]:
+        """Resume from authorized snapshots without reissuing a decision, command or model turn."""
+        session = self.get_chat_session(session_id).get("data")
+        unavailable = OfficeProtocolError(404, {"code": "resource_unavailable"})
+        if not isinstance(session, dict) or session.get("session_id") != session_id:
+            raise unavailable
+        calls = session.get("tool_calls")
+        cursor = session.get("last_seq")
+        if not isinstance(calls, list) or type(cursor) is not int or cursor < 0:
+            raise unavailable
+        visible = [
+            call for call in calls
+            if isinstance(call, dict) and not call.get("hidden") and call.get("proposal_id") == proposal_id
+            and call.get("tool") in ("office.commit", "office.prepare")
+        ]
+        if not visible:
+            raise unavailable
+        proposal = self.get_proposal(proposal_id).get("data")
+        if not isinstance(proposal, dict) or proposal.get("proposal_id") != proposal_id:
+            raise unavailable
+        execution = proposal.get("execution")
+        approval = proposal.get("approval")
+        resource = proposal.get("resource")
+        if not isinstance(execution, dict) or not isinstance(approval, dict) or not isinstance(resource, dict):
+            raise unavailable
+        command = execution.get("command_id")
+        receipt = execution.get("receipt_id")
+        resource_id = resource.get("resource_id")
+        if not isinstance(resource_id, str) or not resource_id or any(
+            call.get("resource_id") != resource_id
+            or call.get("command_id") not in (None, command)
+            or call.get("receipt_id") not in (None, receipt)
+            for call in visible
+        ):
+            raise unavailable
+        owner = execution.get("owner_status")
+        human = approval.get("human_status")
+        if owner == "committed" and (
+            not isinstance(receipt, str) or not receipt or not isinstance(command, str) or not command
+            or human not in ("approved", "automatic")
+        ):
+            raise unavailable
+        proof = proposal.get("verification")
+        verified = owner == "committed" and (
+            (isinstance(proof, dict) and proof.get("mode") == "at_commit" and proof.get("status") == "passed")
+            or any(call.get("receipt_id") == receipt and call.get("receipt_verified") is True for call in visible)
+        )
+        return {
+            "session_id": session_id, "last_seq": cursor, "proposal_id": proposal_id, "resource_id": resource_id,
+            "human_status": human, "owner_status": owner, "verified": verified,
+            "command_id": command if human in ("approved", "automatic") else None,
+            "receipt_id": receipt if owner == "committed" else None,
+        }
+
     def post_chat_message(
         self,
         session_id: str,
@@ -1013,6 +1067,9 @@ class AsyncOfficeClient:
 
     async def get_chat_session(self, session_id: str) -> dict[str, Any]:
         return await self._call(OfficeClient.get_chat_session, session_id)
+
+    async def recover_chat_receipt(self, session_id: str, proposal_id: str) -> dict[str, Any]:
+        return await self._call(OfficeClient.recover_chat_receipt, session_id, proposal_id)
 
     async def post_chat_message(
         self,

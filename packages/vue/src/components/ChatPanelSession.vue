@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import '../style.css'
 import { availableCommands } from '../api/capabilities'
 import { useOfficeChat } from '../composables/useOfficeChat'
@@ -120,6 +120,8 @@ onMounted(() => {
 })
 
 const draftText = ref('')
+let panelGeneration = 0
+onBeforeUnmount(() => { panelGeneration += 1 })
 
 const {
   sessionId: boundSessionId,
@@ -164,6 +166,10 @@ const {
   setSelection,
   setResourceIds,
 } = useOfficeChat(props.client, {
+  onSessionChange: () => {
+    panelGeneration += 1
+    draftText.value = ''
+  },
   onAccessInvalidated: () => {
     loadedCapabilities.value = null
     accessInvalidated.value = true
@@ -186,12 +192,12 @@ watch(() => props.resourceIds, (next) => {
 
 watch(() => props.sessionId, async (nextId, prevId) => {
   if (nextId && nextId !== prevId) {
-    try {
-      await refreshSession(nextId)
-      if (props.autoConnect) {
-        connectStream(nextId)
-      }
+    const pending = switchSession(nextId, props.autoConnect)
+  const generation = panelGeneration
+  try {
+    await pending
     } catch (err) {
+      if (generation !== panelGeneration) return
       emit('error', err instanceof Error ? err.message : 'Failed to load chat session.')
     }
   }
@@ -211,6 +217,7 @@ onMounted(async () => {
   if (!props.autoConnect) {
     return
   }
+  const generation = panelGeneration
   try {
     if (props.initialSession) {
       connectStream(props.initialSession.session_id, props.initialSession.last_seq)
@@ -225,6 +232,7 @@ onMounted(async () => {
       void loadSessions().catch(() => undefined)
     }
   } catch (err) {
+    if (generation !== panelGeneration) return
     emit('error', err instanceof Error ? err.message : 'Failed to initialize chat panel.')
   }
 })
@@ -235,33 +243,43 @@ async function handleSessionChange(event: Event): Promise<void> {
   if (!nextId || nextId === boundSessionId.value) {
     return
   }
+  const pending = switchSession(nextId)
+  const generation = panelGeneration
   try {
-    await switchSession(nextId)
+    await pending
   } catch (err) {
+    if (generation !== panelGeneration) return
     emit('error', err instanceof Error ? err.message : 'Failed to switch session.')
   }
 }
 
 async function handleNewSession(): Promise<void> {
+  const pending = openNewSession()
+  const generation = panelGeneration
   try {
-    await openNewSession()
+    await pending
   } catch (err) {
+    if (generation !== panelGeneration) return
     emit('error', err instanceof Error ? err.message : 'Failed to create session.')
   }
 }
 
 async function handleCancelRun(): Promise<void> {
+  const generation = panelGeneration
   try {
     await cancelRun()
   } catch (err) {
+    if (generation !== panelGeneration) return
     emit('error', err instanceof Error ? err.message : 'Failed to cancel run.')
   }
 }
 
 async function handleRetryRun(): Promise<void> {
+  const generation = panelGeneration
   try {
     await retryRun()
   } catch (err) {
+    if (generation !== panelGeneration) return
     emit('error', err instanceof Error ? err.message : 'Failed to retry run.')
   }
 }
@@ -271,22 +289,28 @@ async function handleSubmit(): Promise<void> {
   if (content.trim() === '') {
     return
   }
+  const generation = panelGeneration
   try {
     const runId = await sendMessage(content)
-    draftText.value = ''
+    if (generation !== panelGeneration) return
+    if (draftText.value === content) draftText.value = ''
     if (boundSessionId.value) {
       emit('sent', { runId, sessionId: boundSessionId.value })
     }
   } catch (err) {
+    if (generation !== panelGeneration) return
     emit('error', err instanceof Error ? err.message : 'Failed to send chat message.')
   }
 }
 
 async function handleDecide(payload: { proposalId: string; digest: string; approved: boolean }): Promise<void> {
+  const generation = panelGeneration
   try {
     const result = await decideProposal(payload.proposalId, payload.digest, payload.approved)
+    if (generation !== panelGeneration) return
     emit('decided', { proposalId: payload.proposalId, approved: payload.approved, won: result.won })
   } catch (err) {
+    if (generation !== panelGeneration) return
     emit('error', err instanceof Error ? err.message : 'Failed to submit proposal decision.')
   }
 }
