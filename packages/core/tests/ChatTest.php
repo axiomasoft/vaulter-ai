@@ -258,6 +258,9 @@ test('chat reads cancellation from the writer with the run owner scope', functio
     $session = $chat->open($context);
     $run = $chat->post($context, $session, 'm1', 'Please continue', []);
     expect($chat->cancel($context, $session, $run))->toBe('cancelled');
+    $cancelled = $chat->show($context, $session);
+    expect($cancelled['runs'][0]['state'])->toBe('cancelled')
+        ->and($chat->events($context, $session, $cancelled['last_seq']))->toBe([]);
 
     $connection = $db->connection();
     $transactions = 0;

@@ -225,6 +225,10 @@ test('human approval in another session settles owner commit and wakes ExecuteCh
     expect($this->app->make(ChatTurn::class)->execute($fixture->context, $runId, $firstLlm))->toBe(30)
         ->and($runs->find($fixture->context, $runId)?->state)->toBe('awaiting_approval');
 
+    $waiting = $chat->show($fixture->context, $session);
+    expect($waiting['runs'][0]['state'])->toBe('awaiting_approval')
+        ->and($chat->events($fixture->context, $session, $waiting['last_seq']))->toBe([]);
+
     // Step 2: Reviewer approves P while tab A is closed; swap LlmPort to resumed post-approval responder.
     $resumedLlm = new class implements LlmPort
     {
@@ -247,6 +251,12 @@ test('human approval in another session settles owner commit and wakes ExecuteCh
     // On sync queue, DispatchApprovedCommand settles owner route AND wakes ExecuteChatRun automatically!
     $events = $chat->events($fixture->context, $session, 0);
     $types = array_column($events, 'type');
+    $final = $chat->show($fixture->context, $session);
+    $tail = $chat->events($fixture->context, $session, $waiting['last_seq']);
+    expect($final['runs'][0]['state'])->toBe('completed')
+        ->and(array_column($final['tool_calls'], 'state'))->not->toContain('awaiting_approval')
+        ->and(array_column($tail, 'seq'))->toBe(range($waiting['last_seq'] + 1, $final['last_seq']))
+        ->and($chat->events($fixture->context, $session, $final['last_seq']))->toBe([]);
     expect($types)->toContain('tool.requested', 'approval.required', 'tool.committed', 'tool.verified', 'assistant.delta', 'run.finished')
         ->and($runs->find($fixture->context, $runId)?->state)->toBe('completed')
         ->and($this->app->make(VaulterDatabase::class)->connection()->table('v_ai_text_commands')->count())->toBe(1);

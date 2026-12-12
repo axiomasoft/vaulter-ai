@@ -363,8 +363,6 @@ final readonly class OfficeWorkspaceService
 
         $initiator = $this->resolveInitiatorForRun($viewer, $run);
         $resources = [];
-        $confirmedSteps = [];
-        $remainingSteps = [];
 
         foreach ($resourceIds as $resourceId) {
             $entry = $accessible[$resourceId] ?? null;
@@ -377,39 +375,14 @@ final readonly class OfficeWorkspaceService
                     'can_continue' => false,
                 ];
                 $resources[] = $hidden;
-                $remainingSteps[] = $hidden;
 
                 continue;
             }
 
-            $item = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
-            $resources[] = $item;
-            $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
-            $verification = is_array($item['verification'] ?? null) ? $item['verification'] : [];
-            $isConfirmed = $isStrict
-                ? ($item['status'] === 'completed'
-                    && ($verification['status'] ?? null) === 'passed'
-                    && ($verification['mode'] ?? null) === 'at_commit'
-                    && ($verification['outcome'] ?? null) === 'passed')
-                : in_array($item['status'], ['completed', 'committed'], true);
-            if ($isConfirmed) {
-                $confirmedSteps[] = $item;
-            } else {
-                $remainingSteps[] = $item;
-            }
+            $resources[] = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
         }
 
-        $awaitingApprovalCount = 0;
-        $conflictCount = 0;
-        foreach ($resources as $res) {
-            if ($res['status'] === 'awaiting_approval') {
-                $awaitingApprovalCount++;
-            } elseif ($res['status'] === 'conflict') {
-                $conflictCount++;
-            }
-        }
-
-        $computedState = $this->deriveRunState($run, $resources);
+        $projection = $this->stateReducer->project($run->state, $run->completion, $resources);
         $redactedSteps = [];
         foreach ($steps as $step) {
             $stepVisible = $step->resourceId === null || isset($accessible[$step->resourceId]);
@@ -434,20 +407,14 @@ final readonly class OfficeWorkspaceService
             'initiator' => $run->effectiveSubject,
             'channel' => $run->channel,
             'profile_revision' => $run->profileRevision,
-            'state' => $computedState,
+            'state' => $projection['state'],
             'created_at' => $run->createdAt->format('Y-m-d\TH:i:s\Z'),
             'updated_at' => $run->updatedAt->format('Y-m-d\TH:i:s\Z'),
-            'can_resume' => in_array($computedState, ['queued', 'running', 'partially_applied', 'reconcile'], true),
-            'summary' => [
-                'total_resources' => count($resources),
-                'confirmed_count' => count($confirmedSteps),
-                'remaining_count' => count($remainingSteps),
-                'awaiting_approval_count' => $awaitingApprovalCount,
-                'conflict_count' => $conflictCount,
-            ],
-            'confirmed_steps' => $confirmedSteps,
-            'remaining_steps' => $remainingSteps,
-            'resources' => $resources,
+            'can_resume' => $projection['can_resume'],
+            'summary' => $projection['summary'],
+            'confirmed_steps' => $projection['confirmed_steps'],
+            'remaining_steps' => $projection['remaining_steps'],
+            'resources' => $projection['resources'],
             'steps' => $redactedSteps,
         ];
     }
@@ -1310,117 +1277,6 @@ final readonly class OfficeWorkspaceService
     }
 
     /**
-     * @param  list<array<string, mixed>>  $resources
-     */
-    private function deriveRunState(OfficeRun $run, array $resources): string
-    {
-        $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
-        if ($isStrict) {
-            if ($run->completion->corrupted) {
-                return 'reconcile';
-            }
-            $hasAwaitingApproval = false;
-            $hasRunning = false;
-            $hasConflictOrFailed = false;
-            $hasUnverifiedWrite = false;
-            $hasPending = false;
-            /** @var list<string> $verifiedIds */
-            $verifiedIds = [];
-            foreach ($resources as $res) {
-                $status = $res['status'] ?? 'pending';
-                if ($status === 'awaiting_approval') {
-                    $hasAwaitingApproval = true;
-                } elseif (in_array($status, ['pending_dispatch', 'running'], true)) {
-                    $hasRunning = true;
-                } elseif (in_array($status, ['conflict', 'failed', 'unavailable'], true)) {
-                    $hasConflictOrFailed = true;
-                } elseif (in_array($status, ['completed', 'committed'], true)) {
-                    $verification = is_array($res['verification'] ?? null) ? $res['verification'] : [];
-                    $atCommitPassed = ($verification['status'] ?? null) === 'passed'
-                        && ($verification['mode'] ?? null) === 'at_commit'
-                        && ($verification['outcome'] ?? null) === 'passed';
-                    if ($atCommitPassed && is_string($res['resource_id'] ?? null)) {
-                        $verifiedIds[] = $res['resource_id'];
-                    } else {
-                        $hasUnverifiedWrite = true;
-                    }
-                } else {
-                    $hasPending = true;
-                }
-            }
-            if ($hasAwaitingApproval) {
-                return 'awaiting_approval';
-            }
-            if (($verifiedIds !== [] || $hasUnverifiedWrite) && $hasConflictOrFailed) {
-                return 'partially_applied';
-            }
-            if ($hasRunning || $hasUnverifiedWrite || $hasPending) {
-                return 'reconcile';
-            }
-            if ($run->completion->matchesTargets($verifiedIds)) {
-                return 'completed';
-            }
-            if ($verifiedIds === [] && $hasConflictOrFailed) {
-                return 'rejected';
-            }
-
-            return 'reconcile';
-        }
-
-        if ($resources === []) {
-            return $run->state;
-        }
-
-        $hasCompletedOrCommitted = false;
-        $hasAwaitingApproval = false;
-        $hasRunning = false;
-        $hasConflictOrFailed = false;
-        $hasPending = false;
-
-        foreach ($resources as $res) {
-            switch ($res['status']) {
-                case 'completed':
-                case 'committed':
-                    $hasCompletedOrCommitted = true;
-                    break;
-                case 'awaiting_approval':
-                    $hasAwaitingApproval = true;
-                    break;
-                case 'pending_dispatch':
-                case 'running':
-                    $hasRunning = true;
-                    break;
-                case 'conflict':
-                case 'failed':
-                case 'unavailable':
-                    $hasConflictOrFailed = true;
-                    break;
-                default:
-                    $hasPending = true;
-                    break;
-            }
-        }
-
-        if ($hasAwaitingApproval) {
-            return 'awaiting_approval';
-        }
-        if ($hasRunning) {
-            return 'reconcile';
-        }
-        if (! $hasCompletedOrCommitted && $hasConflictOrFailed) {
-            return 'rejected';
-        }
-        if ($hasCompletedOrCommitted && ($hasConflictOrFailed || $hasPending)) {
-            return 'partially_applied';
-        }
-        if ($hasCompletedOrCommitted) {
-            return 'completed';
-        }
-
-        return $run->state;
-    }
-
-    /**
      * @param  list<OfficeRunStep>  $steps
      * @return list<string>
      */
@@ -1450,7 +1306,7 @@ final readonly class OfficeWorkspaceService
             }
         }
 
-        return array_keys($ids);
+        return array_map(strval(...), array_keys($ids));
     }
 
     /**

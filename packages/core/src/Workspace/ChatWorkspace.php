@@ -20,6 +20,7 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
+use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
@@ -126,7 +127,7 @@ final readonly class ChatWorkspace
                 $this->sessionQuery($context, $sessionId)->update(['updated_at' => $this->db->utcTimestamp($now)]);
             }
 
-            if (! in_array($run->state, ['completed', 'rejected', 'cancelled'], true)) {
+            if (! RunStateReducer::terminal($run->state)) {
                 $this->dispatch($context, $run->runId);
             }
 
@@ -241,7 +242,7 @@ final readonly class ChatWorkspace
                     $input['content'], $input['resource_ids'], $this->db->decodeBinary(QueryRecord::raw($source, 'content_digest')), $input['selection']);
                 $this->sessionQuery($context, $sessionId)->update(['updated_at' => $this->db->utcTimestamp($now)]);
             }
-            if (! in_array($retry->state, ['completed', 'rejected', 'cancelled'], true)) {
+            if (! RunStateReducer::terminal($retry->state)) {
                 $this->dispatch($context, $retry->runId);
             }
 
@@ -526,7 +527,7 @@ final readonly class ChatWorkspace
                 $messages[] = $item;
             }
 
-            $runsById = $this->runs->findByIdsInTransaction($context, array_values($runIds));
+            $runsById = $this->runs->findByIdsInTransaction($context, array_values($runIds), includeInput: false);
             foreach (array_values($runIds) as $rid) {
                 $run = $runsById[$rid] ?? null;
                 if ($run !== null) {
@@ -562,6 +563,9 @@ final readonly class ChatWorkspace
                     continue;
                 }
                 $state = QueryRecord::str($callRow, 'state');
+                if ($state === 'awaiting_approval' && isset($runsById[$rid]) && RunStateReducer::terminal($runsById[$rid]->state)) {
+                    $state = 'finished';
+                }
                 $receiptId = QueryRecord::raw($callRow, 'receipt_id');
                 $result = $step?->compactResult['result'] ?? null;
                 $verification = $step?->compactResult['verification'] ?? null;
@@ -892,7 +896,7 @@ final readonly class ChatWorkspace
             $proposalId = $call['proposal_id'] ?? null;
             if (($call['state'] ?? null) === 'awaiting_approval'
                 && ((is_string($proposalId) && isset($settledProposals[$proposalId]))
-                    || ($runStates[$call['run_id']] ?? null) === 'rejected')) {
+                    || RunStateReducer::terminal($runStates[$call['run_id']] ?? ''))) {
                 $call['state'] = 'finished';
             }
         }

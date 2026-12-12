@@ -186,17 +186,7 @@ final readonly class Runs
                 return [];
             }
 
-            $rows = $this->db->query('ai_run_steps')
-                ->where('run_id', $runId)
-                ->orderBy('step_id')
-                ->get();
-
-            $steps = [];
-            foreach ($rows as $row) {
-                $steps[] = $this->hydrateStep($row);
-            }
-
-            return $steps;
+            return $this->orderedStepsInTransaction($runId);
         }, $viewer->tenantId);
     }
 
@@ -314,31 +304,12 @@ final readonly class Runs
             $stepQuery->update($updates);
         }
 
-        $reducer = new RunStateReducer;
         foreach (array_keys($touchedRuns) as $runId) {
             $runRow = $this->db->query('ai_runs')->where('run_id', $runId)->first();
             if ($runRow === null) {
                 continue;
             }
-            $hydratedRun = $this->hydrateRunRow($runRow);
-            $expectedResources = $this->extractExpectedResources($hydratedRun->input);
-            $stepRows = $this->db->query('ai_run_steps')->where('run_id', $runId)->orderBy('step_id')->get();
-            $hydratedSteps = [];
-            foreach ($stepRows as $stepRow) {
-                $hydratedSteps[] = $this->hydrateStep($stepRow);
-            }
-            $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources, completion: $hydratedRun->completion);
-            if ($nextState === 'completed' && $hydratedRun->channel === 'agentools') {
-                $nextState = 'reconcile';
-            }
-            $this->db->query('ai_runs')
-                ->where('run_id', $runId)
-                ->whereNull('lease_token')
-                ->where('cancel_requested', false)
-                ->update([
-                    'state' => $nextState,
-                    'updated_at' => $now,
-                ]);
+            $this->syncStateInTransaction($this->hydrateRunRow($runRow), $this->orderedStepsInTransaction($runId), $now);
         }
     }
 
@@ -407,7 +378,6 @@ final readonly class Runs
                 ->pluck($runsTable.'.run_id');
 
             $now = $this->db->utcTimestamp($this->db->clockNow($this->clock));
-            $reducer = new RunStateReducer;
             foreach ($runRows as $rawRunId) {
                 if (! is_string($rawRunId) || ! $this->isLowerUuid($rawRunId)) {
                     continue;
@@ -421,12 +391,7 @@ final readonly class Runs
                     continue;
                 }
                 $hydratedRun = $this->hydrateRunRow($runRow);
-                $expectedResources = $this->extractExpectedResources($hydratedRun->input);
-                $stepRows = $this->db->query('ai_run_steps')->where('run_id', $rawRunId)->orderBy('step_id')->get();
-                $hydratedSteps = [];
-                foreach ($stepRows as $stepRow) {
-                    $hydratedSteps[] = $this->hydrateStep($stepRow);
-                }
+                $hydratedSteps = $this->orderedStepsInTransaction($rawRunId);
                 $targetMode = is_array($compactResult['result'] ?? null) ? ($compactResult['result']['mode'] ?? 'at_commit') : 'at_commit';
                 $targetMarker = is_array($compactResult['result'] ?? null) && is_array($compactResult['result']['marker'] ?? null)
                     ? $compactResult['result']['marker']
@@ -484,17 +449,37 @@ final readonly class Runs
                         $hydratedSteps[] = $this->hydrateStep($newStepRow);
                     }
                 }
-                $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources, completion: $hydratedRun->completion);
-                $this->db->query('ai_runs')
-                    ->where('run_id', $rawRunId)
-                    ->whereNull('lease_token')
-                    ->where('cancel_requested', false)
-                    ->update([
-                        'state' => $nextState,
-                        'updated_at' => $now,
-                    ]);
+                $this->syncStateInTransaction($hydratedRun, $hydratedSteps, $now);
             }
         }, $context->tenantId);
+    }
+
+    /** @return list<OfficeRunStep> */
+    private function orderedStepsInTransaction(string $runId): array
+    {
+        $steps = [];
+        foreach ($this->db->query('ai_run_steps')->where('run_id', $runId)->orderBy('step_id')->get() as $row) {
+            $steps[] = $this->hydrateStep($row);
+        }
+
+        return $steps;
+    }
+
+    /** @param  list<OfficeRunStep>  $steps */
+    private function syncStateInTransaction(OfficeRun $run, array $steps, string $now): void
+    {
+        $state = (new RunStateReducer)->reduce(
+            $steps, expectedResources: $this->extractExpectedResources($run->input), completion: $run->completion,
+        );
+        // AgenTools finishes the provider turn after the owner has returned a receipt.
+        if ($state === 'completed' && $run->channel === 'agentools') {
+            $state = 'reconcile';
+        }
+        $this->db->query('ai_runs')
+            ->where('run_id', $run->runId)
+            ->whereNull('lease_token')
+            ->where('cancel_requested', false)
+            ->update(['state' => $state, 'updated_at' => $now]);
     }
 
     /**
@@ -1189,13 +1174,13 @@ final readonly class Runs
         return $this->hydrateRunRow($row, $context);
     }
 
-    private function hydrateRunRow(object $row, ?CallContext $context = null): OfficeRun
+    private function hydrateRunRow(object $row, ?CallContext $context = null, bool $includeInput = true): OfficeRun
     {
         $runId = QueryRecord::str($row, 'run_id');
         $tenantId = QueryRecord::str($row, 'tenant_id');
         $projectScope = QueryRecord::str($row, 'project_scope');
         $effectiveSubject = QueryRecord::str($row, 'effective_subject');
-        $inputRow = $this->db->query('ai_run_inputs')->where('run_id', $runId)->first();
+        $inputRow = $includeInput ? $this->db->query('ai_run_inputs')->where('run_id', $runId)->first() : null;
         $decodedInput = null;
         if ($inputRow !== null) {
             try {
@@ -1430,7 +1415,7 @@ final readonly class Runs
      * @param  list<string>  $runIds
      * @return array<string, OfficeRun>
      */
-    public function findByIdsInTransaction(CallContext $viewer, array $runIds): array
+    public function findByIdsInTransaction(CallContext $viewer, array $runIds, bool $includeInput = true): array
     {
         $out = [];
         if ($runIds === []) {
@@ -1445,7 +1430,7 @@ final readonly class Runs
                 ->get();
 
             foreach ($rows as $row) {
-                $run = $this->hydrateRunRow($row);
+                $run = $this->hydrateRunRow($row, includeInput: $includeInput);
                 $out[$run->runId] = $run;
             }
         }

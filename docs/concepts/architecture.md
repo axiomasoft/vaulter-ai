@@ -87,3 +87,28 @@ and expire by TTL (`vaulter-ai.limits.*`). Payloads that may contain document
 content (read-token dependencies, proposal payloads) are encrypted at rest
 with AES-256-GCM, bound to their table, scope and record identity as associated
 data (`PayloadCipher`), so a ciphertext copied to another row does not decrypt.
+
+### Run transitions and workspace snapshots
+
+| Recorded event | Ledger outcome | What the viewer can do |
+| --- | --- | --- |
+| New run or acquired lease | queued or running | Resume through the existing lease gate |
+| Human decision outstanding | awaiting_approval | Review the pending proposal |
+| Approved action in flight or receipt awaiting proof | reconcile | Resume using the saved command ID |
+| Confirmed write and failed target | partially_applied | Inspect the receipt and continue only the remaining work |
+| Rejection before any write | rejected | Inspect the cause |
+| Cancellation requested | Delegation and owner sync stop, chat emits cancelled and stores rejected when settled | Inspect earlier receipts |
+| All required receipts confirmed | completed | Inspect evidence |
+
+The reducer takes ordered ledger steps on writes. A workspace read feeds the
+same outcome rules with visible owner status, permissions and verification.
+A hidden resource counts as unavailable. A strict contract requires the
+recorded target fingerprint and matching proof at commit. A later current
+check describes drift separately. Legacy views with only pending resources
+retain the stored state. During overlapping legacy approval and dispatch,
+the ledger waits for dispatch and the viewer sees the outstanding approval.
+
+Chat keeps its own lifecycle for generating a response. Its snapshot uses the
+persisted run states and already loaded steps, with events through the session
+cursor. A finished run cannot offer an earlier pending approval again. Reading
+the snapshot never changes the run, its lease, or the cursor.

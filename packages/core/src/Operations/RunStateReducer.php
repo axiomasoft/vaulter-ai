@@ -144,27 +144,37 @@ final readonly class RunStateReducer
             }
         }
 
-        if ($hasInFlight || $hasWaitingOther) {
-            return 'reconcile';
-        }
-        if ($hasWaitingApproval) {
-            return 'awaiting_approval';
-        }
-        if ($committedCount === 0) {
-            if ($hasCommitFailed || $hasVerifyFailed || $executionFailed) {
-                return 'rejected';
-            }
-            if ($commitStepsCount > 0 || $hasRemainingResource) {
-                return 'reconcile';
-            }
+        return $this->legacyOutcome(
+            waiting: $hasWaitingApproval,
+            running: $hasInFlight || $hasWaitingOther,
+            written: $committedCount > 0,
+            failed: $hasCommitFailed || $hasVerifyFailed || $executionFailed,
+            remaining: $hasRemainingResource || $hasUnverifiedCommit,
+            fallback: $commitStepsCount > 0 || $hasRemainingResource ? 'reconcile' : 'completed',
+        );
+    }
 
-            return 'completed';
-        }
-        if ($hasCommitFailed || $hasVerifyFailed || $hasUnverifiedCommit || $hasRemainingResource || $executionFailed) {
-            return 'partially_applied';
-        }
-
-        return 'completed';
+    /**
+     * @template TFallback of string
+     * @param  TFallback  $fallback
+     * @return 'awaiting_approval'|'partially_applied'|'completed'|'rejected'|'reconcile'|TFallback
+     */
+    private function legacyOutcome(
+        bool $waiting,
+        bool $running,
+        bool $written,
+        bool $failed,
+        bool $remaining,
+        string $fallback,
+    ): string {
+        return match (true) {
+            $running => 'reconcile',
+            $waiting => 'awaiting_approval',
+            $written && ($failed || $remaining) => 'partially_applied',
+            $written => 'completed',
+            $failed => 'rejected',
+            default => $fallback,
+        };
     }
 
     /**
@@ -343,29 +353,114 @@ final readonly class RunStateReducer
                 }
 
                 if ($verifiedCurrent) {
-                    $verifiedResources[] = $resourceId;
+                    $verifiedResources[] = (string) $resourceId;
                 } else {
                     $hasInFlight = true;
                 }
             }
         }
 
-        if ($hasWaitingApproval) {
-            return 'awaiting_approval';
-        }
-        if ($hasWrite && ($hasFailed || $executionFailed)) {
-            return 'partially_applied';
-        }
-        if ($hasInFlight) {
-            return 'reconcile';
-        }
-        if ($completion->matchesTargets($verifiedResources)) {
-            return 'completed';
-        }
-        if (! $hasWrite && ($hasFailed || $executionFailed)) {
-            return 'rejected';
+        return $this->strictOutcome(
+            $completion, $verifiedResources, $hasWaitingApproval, $hasInFlight, $hasWrite, $hasFailed || $executionFailed,
+        );
+    }
+
+    /**
+     * @param  list<string>  $verifiedResources
+     * @return 'awaiting_approval'|'partially_applied'|'completed'|'rejected'|'reconcile'
+     */
+    private function strictOutcome(
+        RunCompletionContract $completion,
+        array $verifiedResources,
+        bool $waiting,
+        bool $running,
+        bool $written,
+        bool $failed,
+    ): string {
+        return match (true) {
+            $completion->corrupted => 'reconcile',
+            $waiting => 'awaiting_approval',
+            $written && $failed => 'partially_applied',
+            $running => 'reconcile',
+            $completion->matchesTargets($verifiedResources) => 'completed',
+            ! $written && $failed => 'rejected',
+            default => 'reconcile',
+        };
+    }
+
+    public static function terminal(string $state): bool
+    {
+        return in_array($state, ['completed', 'rejected', 'cancelled'], true);
+    }
+
+    /**
+     * Project already authorized owner observations. Never persist this viewer-specific state.
+     *
+     * @param  list<array<string, mixed>>  $resources
+     * @return array{state:string,can_resume:bool,summary:array<string,int>,confirmed_steps:list<array<string,mixed>>,remaining_steps:list<array<string,mixed>>,resources:list<array<string,mixed>>}
+     */
+    public function project(string $stored, ?RunCompletionContract $completion, array $resources): array
+    {
+        $strict = $completion !== null && $completion->name !== RunCompletionContract::LEGACY;
+        $waiting = $conflicts = 0;
+        $running = $failed = $written = $pending = false;
+        $confirmed = $remaining = $verified = [];
+        foreach ($resources as $index => $resource) {
+            $status = $resource['status'] ?? 'pending';
+            $accepted = false;
+            if ($status === 'awaiting_approval') {
+                $waiting++;
+            } elseif (in_array($status, ['pending_dispatch', 'running'], true)) {
+                $running = true;
+            } elseif (in_array($status, ['conflict', 'failed', 'unavailable'], true)) {
+                $failed = true;
+                if ($status === 'conflict') {
+                    $conflicts++;
+                }
+            } elseif (in_array($status, ['completed', 'committed'], true)) {
+                $written = true;
+                $proof = $resource['verification'] ?? null;
+                $accepted = ! $strict || ($status === 'completed' && is_array($proof)
+                    && ($proof['status'] ?? null) === 'passed' && ($proof['mode'] ?? null) === 'at_commit'
+                    && ($proof['outcome'] ?? null) === 'passed' && is_string($resource['resource_id'] ?? null));
+                if (! $accepted) {
+                    $pending = true;
+                } elseif ($strict && is_string($resource['resource_id'] ?? null)) {
+                    $verified[] = $resource['resource_id'];
+                }
+            } else {
+                $pending = true;
+            }
+            if ($accepted) {
+                $confirmed[] = $resource;
+            } else {
+                $remaining[$index] = $resource;
+            }
         }
 
-        return 'reconcile';
+        // A visible decision takes precedence over another dispatch in the legacy UI.
+        $state = $strict
+            ? $this->strictOutcome($completion, $verified, $waiting > 0, $running || $pending, $written, $failed)
+            : $this->legacyOutcome($waiting > 0, $running && $waiting === 0, $written, $failed, $pending, $stored);
+        if ($state === 'completed') {
+            foreach ($remaining as $index => $resource) {
+                $remaining[$index]['can_continue'] = $resources[$index]['can_continue'] = false;
+            }
+        }
+
+        return [
+            'state' => $state,
+            'can_resume' => in_array($state, ['queued', 'running', 'partially_applied', 'reconcile'], true),
+            'summary' => [
+                'total_resources' => count($resources),
+                'confirmed_count' => count($confirmed),
+                'remaining_count' => count($remaining),
+                'awaiting_approval_count' => $waiting,
+                'conflict_count' => $conflicts,
+            ],
+            'confirmed_steps' => $confirmed,
+            'remaining_steps' => array_values($remaining),
+            'resources' => $resources,
+        ];
     }
 }
