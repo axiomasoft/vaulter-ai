@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Str;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
+use Vaulter\Ai\Core\Contracts\PublishedEditionPolicy;
 use Vaulter\Ai\Core\Contracts\PublishedRevisionPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -261,4 +263,66 @@ test('host withdrawal closes stale index candidates, direct id, and citation eve
         ->and(publicationRead($reader, $working->node->id)->errorCode)->toBe(ErrorCode::ResourceUnavailable)
         ->and(publicationRead($reader, $citation->resource_id)->errorCode)->toBe(ErrorCode::ResourceUnavailable)
         ->and(publicationRead($actor, $working->node->id)->ok)->toBeTrue();
+});
+
+test('the edition service can authorize a viewer without Drive access to either the source or its private copy', function (): void {
+    Config::set('vaulter-ai.profiles.reader', ['publication' => 'published', 'additional_read_selectors' => ['search_citations']]);
+    $text = new TextCommandFixture($this->app);
+    $viewer = TestActor::query()->create(['name' => 'Subscriber', 'email' => 'subscriber@example.test']);
+    $reader = new CallContext('61', 'default', 'user/'.$viewer->getKey(), 'reader', driveId: $text->context->driveId, actor: $viewer);
+    $copy = Documents::in($text->drive)->create('Private holding copy', 'vaulter/rich-text', $text->snapshot()->content->toArray());
+    $checkpoint = Documents::in($text->drive)->content($copy);
+    $release = new PublishedRevision((string) Str::uuid(), $checkpoint->headRevisionId, 'Public terms');
+    $policy = new class($text, $copy->id, $viewer, $release) implements PublishedEditionPolicy
+    {
+        public bool $withdrawn = false;
+
+        public function __construct(
+            private readonly TextCommandFixture $text,
+            private readonly string $copyId,
+            private readonly TestActor $viewer,
+            private readonly PublishedRevision $release,
+        ) {}
+
+        public function allows(CallContext $context, ResourceEntry $resource, string $publicationState): bool
+        {
+            return $publicationState === 'published';
+        }
+
+        public function publicationCandidates(CallContext $context, string $driveId, string $query): iterable
+        {
+            yield $this->release->nodeId;
+        }
+
+        public function publication(CallContext $context, string $driveId, string $nodeId): ?PublishedRevision
+        {
+            return $nodeId === $this->release->nodeId ? $this->release : null;
+        }
+
+        public function readEdition(CallContext $context, string $driveId, PublishedRevision $edition): ?array
+        {
+            if ($this->withdrawn || $context->actor !== $this->viewer || $driveId !== $this->text->context->driveId || $edition !== $this->release) {
+                return null;
+            }
+            $publisher = $this->text->drive->actingAs($this->text->actor);
+            $copy = Documents::in($publisher)->content($this->copyId, $edition->revisionId);
+
+            return ['id' => $edition->nodeId, 'content' => $copy->content->toArray(), 'attachment' => false];
+        }
+    };
+    $this->app->instance(PublicationVisibilityPolicy::class, $policy);
+    $text->edit('p42', static fn (): array => [['type' => 'text', 'text' => 'Unreleased update']]);
+    $workspace = new CallContext('61', 'default', $reader->effectiveSubject, driveId: $reader->driveId, actor: $viewer);
+    foreach ([$copy->id, $text->node->id] as $privateId) {
+        expect(publicationRead($workspace, $privateId)->errorCode)->toBe(ErrorCode::ResourceUnavailable)
+            ->and(publicationRead($reader, $privateId)->errorCode)->toBe(ErrorCode::ResourceUnavailable);
+    }
+    $citation = publicationSearch($reader, 'working')->result->items[0];
+    expect(publicationSearch($reader, 'unreleased')->result->items)->toBe([])
+        ->and(publicationRead($reader, $release->nodeId)->ok)->toBeTrue()
+        ->and(publicationRead($reader, $citation->resource_id)->toJson())->toContain('working')
+        ->and(json_encode($citation))->not->toContain($text->node->id, $copy->id);
+    $policy->withdrawn = true;
+    expect(publicationSearch($reader, 'working')->result->items)->toBe([])
+        ->and(publicationRead($reader, $citation->resource_id)->errorCode)->toBe(ErrorCode::ResourceUnavailable);
 });

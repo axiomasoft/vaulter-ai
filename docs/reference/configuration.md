@@ -142,11 +142,36 @@ Implement `Vaulter\Ai\Core\Contracts\PublishedRevisionPolicy` on that class.
   Keep their existing policy. A published entry carries the pinned resource ID
   and `metadata['node_id']` for the working node.
 
-The Documents directory reads each named checkpoint under the current Drive
-actor and recomputes matches on visible blocks. The reader needs Drive view
-and a host release. Expose only the reader profile to that audience through
-your trusted context resolver. Restrict any separate raw Drive or Documents
-routes in the host as well.
+For a private Drive workspace the Documents directory reads the named
+checkpoint under the current actor. This mode requires both Drive view and
+the host release. Restrict any separate Drive or Documents routes in the host.
+
+For a separate publication audience, implement
+`Vaulter\Ai\Core\Contracts\PublishedEditionPolicy`. Set the trusted
+`CallContext::driveId` to the publication drive. Use the **public edition ID**
+as `PublishedRevision::nodeId`, with the pinned copy revision and public title.
+Yield only edition IDs from the candidate index. In the V09 host example
+`OfficePublications`, the policy can forward the selected edition as follows.
+
+```php
+public function readEdition(CallContext $context, string $driveId, PublishedRevision $edition): ?array
+{
+    if (! $context->actor instanceof \Illuminate\Contracts\Auth\Access\Authorizable) {
+        return null;
+    }
+    $publisher = $this->publishers->forTenantDrive($context->tenantId, $driveId);
+
+    return $this->publications->read($publisher, $context->actor, $edition->nodeId);
+}
+```
+
+The host resolves an authenticated publisher, checks the viewer's current
+audience, expiry, withdrawal and the integrity of the exact source and copy.
+There is no Drive grant to the viewer. Every lookup, including a cursor page,
+passes through this service. A missing or mismatched edition is unavailable.
+The immutable edition has its own marker `1/1` and a new release must get a
+new public ID. Attachment access remains with the host. Both modes recompute
+all matches from visible blocks.
 
 Only Office search and read are enabled for this profile. A direct node ID
 opens today's release. Follow a citation with the returned opaque

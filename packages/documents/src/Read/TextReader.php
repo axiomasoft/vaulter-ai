@@ -77,16 +77,13 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         if (! $actor instanceof Authorizable || $drive === null) {
             throw OfficeException::resourceUnavailable();
         }
-        $acting = $drive->actingAs($actor);
         $policy = $this->published?->policy($context);
         if ($policy !== null) {
-            $copy = $this->published->resolve($policy, $context, $acting, $resource->resourceId);
-            $revision = $copy[1]->revision ?? throw OfficeException::resourceUnavailable();
-
-            return new Marker($revision->epoch, $revision->stateVersion);
+            $copy = $this->published->resolve($policy, $context, $drive, $resource->resourceId);
+            return $copy[2] ?? throw OfficeException::resourceUnavailable();
         }
         try {
-            $meta = $this->documents->in($acting)->metadata($resource->resourceId);
+            $meta = $this->documents->in($drive->actingAs($actor))->metadata($resource->resourceId);
         } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
             throw OfficeException::resourceUnavailable();
         }
@@ -131,24 +128,21 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
             throw OfficeException::resourceUnavailable();
         }
 
-        $actingDrive = $drive->actingAs($actor);
         $policy = $this->published?->policy($context);
         if ($policy !== null) {
-            $copy = $this->published->resolve($policy, $context, $actingDrive, $resource->resourceId);
+            $copy = $this->published->resolve($policy, $context, $drive, $resource->resourceId);
             if ($copy === null || $afterReceipt !== null) {
                 throw OfficeException::resourceUnavailable();
             }
-            [$entry, $snapshot] = $copy;
-            $revision = $snapshot->revision ?? throw OfficeException::resourceUnavailable();
+            [$entry, $document, $marker] = $copy;
 
-            return $this->serveFromLiveSnapshot(
-                $context, $entry, $snapshot, $this->published->blocks($context, $snapshot),
-                $kind, $selector, $limit, $cursor, null,
-                new Marker($revision->epoch, $revision->stateVersion),
-                $entry->resourceId,
+            return $this->serveBlocks(
+                $context, $entry->resourceId, $marker, (int) $entry->schemaRevision,
+                $this->published->blocks($context, $document), [], $kind, $selector, $limit, $cursor,
             );
         }
 
+        $actingDrive = $drive->actingAs($actor);
         try {
             $meta = $this->documents->in($actingDrive)->metadata($resource->resourceId);
         } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
@@ -419,14 +413,10 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         ?string $cursor,
         ?Marker $requiredMarker,
         ?Marker $position = null,
-        ?string $releaseId = null,
     ): ReadPage {
-        if ($releaseId === null) {
-            $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
-        }
+        $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
         $marker = $position ?? new Marker($snapshot->epoch, $snapshot->stateVersion);
         $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
-        $schemaRevision = (string) $snapshot->schemaVersion;
         $protection = ContentProtectionPolicy::resolve($context);
         $hiddenModes = $protection->isEmpty()
             ? []
@@ -435,6 +425,26 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
                 static fn (string $mode): bool => $mode === 'hidden',
             );
 
+        return $this->serveBlocks($context, $snapshot->nodeId, $marker, $snapshot->schemaVersion, $blocks, $hiddenModes, $kind, $selector, $limit, $cursor);
+    }
+
+    /**
+     * @param list<ExtractedTextBlock> $blocks
+     * @param array<string,string> $hiddenModes
+     */
+    private function serveBlocks(
+        CallContext $context,
+        string $resourceId,
+        Marker $marker,
+        int $schemaVersion,
+        array $blocks,
+        array $hiddenModes,
+        string $kind,
+        stdClass $selector,
+        ?int $limit,
+        ?string $cursor,
+    ): ReadPage {
+        $schemaRevision = (string) $schemaVersion;
         if ($kind === 'text_outline') {
             $query = property_exists($selector, 'query') && is_string($selector->query) ? trim($selector->query) : '';
             $splitTerms = $query === '' ? [] : preg_split('/[^\p{L}\p{N}_-]+/u', mb_strtolower($query), -1, PREG_SPLIT_NO_EMPTY);
@@ -466,7 +476,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
 
             $afterOrdinal = -1;
             if ($cursor !== null) {
-                $afterOrdinal = $this->decodeLiveCursor($context, $releaseId ?? $snapshot->nodeId, $marker, $query, $cursor);
+                $afterOrdinal = $this->decodeLiveCursor($context, $resourceId, $marker, $query, $cursor);
             }
 
             $filtered = array_values(array_filter(
@@ -497,7 +507,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
                 $lastOrdinal = $b->ordinal;
             }
 
-            $nextCursor = $hasMore ? $this->encodeLiveCursor($context, $releaseId ?? $snapshot->nodeId, $marker, $query, $lastOrdinal) : null;
+            $nextCursor = $hasMore ? $this->encodeLiveCursor($context, $resourceId, $marker, $query, $lastOrdinal) : null;
 
             return new ReadPage(
                 marker: $marker,
@@ -554,7 +564,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
             selectorDependencies: [
                 'block_id' => $blockId,
                 'formatted_node' => $target->formattedNode,
-                'schema_version' => $snapshot->schemaVersion,
+                'schema_version' => $schemaVersion,
             ],
         );
     }
@@ -659,6 +669,9 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         ResourceEntry $resource,
         ?ContentProtectionPolicy $override = null,
     ): EditorContextSchema {
+        if ($this->published?->policy($context) !== null) {
+            throw OfficeException::resourceUnavailable();
+        }
         $protection = ContentProtectionPolicy::resolve($context, $resource, $override);
         $schema = TipTapSchema::richText();
 

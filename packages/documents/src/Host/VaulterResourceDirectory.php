@@ -70,9 +70,8 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                 return [];
             }
             foreach ($this->candidateDrives($context, $actor) as $drive) {
-                $acting = $drive->actingAs($actor);
                 foreach ($policy->publicationCandidates($context, $drive->snapshot()->id, $query) as $nodeId) {
-                    $copy = $this->published->resolve($policy, $context, $acting, $nodeId, $query);
+                    $copy = $this->published->resolve($policy, $context, $drive, $nodeId, $query);
                     if ($copy !== null) {
                         $found[$copy[0]->resourceId] = $copy[0];
                         if (count($found) >= $maxCandidates) {
@@ -154,7 +153,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
             if ($pendingNodeIds !== [] && count($pendingNodeIds) <= 8 && ! $needsUnicodeFallback) {
                 foreach ($pendingNodeIds as $nodeId => $hit) {
-                    $node = $this->findAuthorizedNode($acting, $nodeId);
+                    $node = $this->findAuthorizedNode($acting, (string) $nodeId);
                     if ($node === null || ! self::currentHit($node, $hit)) {
                         continue;
                     }
@@ -263,9 +262,8 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         }
         $entries = [];
         foreach ($this->candidateDrives($context, $actor) as $drive) {
-            $acting = $drive->actingAs($actor);
             foreach ($resourceIds as $resourceId) {
-                $copy = $this->published->resolve($policy, $context, $acting, $resourceId, $query);
+                $copy = $this->published->resolve($policy, $context, $drive, $resourceId, $query);
                 if ($copy !== null) {
                     $entries[$resourceId] = $copy[0];
                 }
