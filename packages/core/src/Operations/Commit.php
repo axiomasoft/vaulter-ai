@@ -122,6 +122,10 @@ final readonly class Commit
 
     private function authorizeNewEffect(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry): void
     {
+        // A later lock must still allow replay of an already recorded receipt.
+        if ($entry->isReadOnly()) {
+            throw OfficeException::unsupportedContent();
+        }
         $profile = $this->policy->profile($scope->context);
         if (! $profile->acceptsHostRevision($proposal->hostPolicyRevision, $scope->context)) {
             throw OfficeException::scopeChanged();

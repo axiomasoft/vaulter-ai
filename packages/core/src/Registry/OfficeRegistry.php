@@ -177,6 +177,10 @@ final class OfficeRegistry
         ResourceEntry $resource,
         ?CommandWriteCapability $writeCapability = null,
     ): array {
+        if ($resource->isReadOnly()) {
+            return [];
+        }
+
         $allowed = [];
         foreach ($policy->allowedCommands($context, $resource) as $name) {
             $cmd = $this->command($name);

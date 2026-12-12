@@ -65,7 +65,7 @@ final readonly class Prepare
             || ! $this->policy->allowsCommand($context, $resource, $name)) {
             throw OfficeException::resourceUnavailable();
         }
-        if ($this->writeCapability !== null && ! $this->writeCapability->canWrite($context, $resource, $descriptor)) {
+        if ($resource->isReadOnly() || ($this->writeCapability !== null && ! $this->writeCapability->canWrite($context, $resource, $descriptor))) {
             throw OfficeException::unsupportedContent();
         }
 
