@@ -185,10 +185,12 @@ test('live journal mode without the collaboration adapter excludes write tools a
         ->and($prepare->errorCode)->toBe(ErrorCode::UnsupportedContent);
 });
 
-test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in live journal mode', function (bool $compacted): void {
-    if ($compacted) {
-        app()->instance(LiveTextJournal::class, new class implements LiveTextJournal
+test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in live journal mode', function (?bool $compacted): void {
+    if ($compacted !== null) {
+        app()->instance(LiveTextJournal::class, new class($compacted) implements LiveTextJournal
         {
+            public function __construct(private bool $compacted) {}
+
             public function supportsLiveJournal(CallContext $context, ResourceEntry $resource, int $generation, int $version): bool
             {
                 return true;
@@ -201,7 +203,7 @@ test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in
 
             public function projected(CallContext $context, ResourceEntry $resource, int $generation, int $version): ?Marker
             {
-                return new Marker($generation, $version + 4);
+                return $this->compacted ? new Marker($generation, $version + 4) : null;
             }
         });
     }
@@ -256,14 +258,14 @@ test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in
     ]));
     expect($verify->ok)->toBeTrue()
         ->and($verify->result->outcome ?? null)->toBe('passed');
-    if ($compacted) {
+    if ($compacted !== null) {
         $reread = $fixture->call(OfficeOperation::Read, [
             'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
             'after_receipt' => $commit->result->receipt_id,
         ], $commenterCtx);
-        expect($read->result->marker->position)->toBe($fixture->snapshot()->stateVersion + 4)
+        expect($read->result->marker->position)->toBe($fixture->snapshot()->stateVersion + ($compacted ? 4 : 0))
             ->and($commit->result->marker->position)->toBe($read->result->marker->position)
             ->and($verify->result->marker->position)->toBe($read->result->marker->position)
             ->and($reread->result->marker->position)->toBe($read->result->marker->position);
     }
-})->with([false, true]);
+})->with([[null], [false], [true]]);

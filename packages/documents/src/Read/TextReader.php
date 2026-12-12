@@ -97,7 +97,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
             }
 
             return $live->projected($context, $resource, $meta->generation, $meta->stateVersion)
-                ?? throw OfficeException::projectionPending();
+                ?? new Marker($meta->generation, $meta->stateVersion);
         }
 
         return new Marker($meta->generation, $meta->stateVersion);
@@ -182,7 +182,8 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         $live = $this->live ?? $this->registry?->ownerFor(ReplaceExact::COMMAND, 'journal');
         if ($live instanceof LiveTextJournal) {
             $liveReceipt = $afterReceipt === null ? null : $live->receiptMarker($context, $resource, $afterReceipt);
-            if ($meta->writeMode === 'journal' && $afterReceipt !== null && $liveReceipt === null
+            $projection = $live->projected($context, $resource, $meta->generation, $meta->stateVersion);
+            if ($projection !== null && $meta->writeMode === 'journal' && $afterReceipt !== null && $liveReceipt === null
                 && $this->routes?->byReceipt($context, $resource->resourceId, $afterReceipt)?->ownerKey === DocumentCommentOwner::KEY) {
                 $liveReceipt = $this->commands->findCommittedReceipt($context, $resource->resourceId, $afterReceipt)['marker']
                     ?? throw OfficeException::resourceUnavailable();
@@ -190,7 +191,6 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
             if ($liveReceipt !== null && $liveReceipt->generation !== $meta->generation) {
                 throw OfficeException::generationChanged();
             }
-            $projection = $live->projected($context, $resource, $meta->generation, $meta->stateVersion);
             if ($projection !== null && ($afterReceipt === null || $liveReceipt !== null)) {
                 [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
 

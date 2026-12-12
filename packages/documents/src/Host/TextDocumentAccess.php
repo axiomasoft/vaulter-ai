@@ -73,7 +73,7 @@ final readonly class TextDocumentAccess
                 : $this->container->make(OfficeRegistry::class)->ownerFor(ReplaceExact::COMMAND, 'journal');
             if ($journal instanceof LiveTextJournal) {
                 return $journal->projected($context, $resource, $meta->generation, $meta->stateVersion)
-                    ?? throw OfficeException::projectionPending();
+                    ?? new Marker($meta->generation, $meta->stateVersion);
             }
         }
 
