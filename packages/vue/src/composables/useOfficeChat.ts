@@ -35,6 +35,7 @@ export interface ChatLiveFragment {
 
 export interface UseOfficeChatOptions {
   onAccessInvalidated?: () => void
+  onSessionChange?: () => void
   sessionId?: string | null
   initialSession?: ChatSessionDetails | null
   resourceIds?: string[]
@@ -739,6 +740,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     recoveryTimer = null
     recoveryAttempts.clear()
     sessionGeneration += 1
+    options.onSessionChange?.()
     snapshotTicket += 1
     proposalTickets.clear()
     provider.value = null

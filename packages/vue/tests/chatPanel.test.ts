@@ -854,6 +854,32 @@ describe('chat receipt recovery', () => {
     }],
   })
 
+  it('keeps the active composer draft when a submission from a previous visit finishes', async () => {
+    let finish!: (value: { run_id: string; message_id: string }) => void
+    const client = {
+      ...createOfficeWorkspaceClient({ baseUrl: 'https://host.example' }),
+      getChatSession: async (id: string) => snapshot(id),
+      getProposal: async (id: string) => makePendingProposal(id, id),
+      postChatMessage: () => new Promise<{ run_id: string; message_id: string }>((resolve) => { finish = resolve }),
+    }
+    const wrapper = mount(ChatPanel, { props: { client, sessionId: 'A', autoConnect: false } })
+    const input = wrapper.get<HTMLTextAreaElement>('[data-testid="chat-input"]')
+    await input.setValue('A only')
+    await wrapper.get('[data-testid="chat-composer"]').trigger('submit')
+    await flushPromises()
+    await wrapper.setProps({ sessionId: 'B' })
+    expect(input.element.value).toBe('')
+    await input.setValue('B only')
+    await wrapper.setProps({ sessionId: 'A' })
+    expect(input.element.value).toBe('')
+    await input.setValue('new draft')
+    finish({ run_id: 'old', message_id: 'old' })
+    await flushPromises()
+    expect(input.element.value).toBe('new draft')
+    expect(wrapper.emitted('sent')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('discards late cards, sends and snapshots after a switch and deduplicates replayed deltas', async () => {
     let finishCard!: (card: ProposalDetails) => void
     let finishSend!: (reply: { message_id: string; run_id: string }) => void
