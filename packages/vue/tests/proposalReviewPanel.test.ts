@@ -449,3 +449,27 @@ it('shows the scoped estimate and preserves the exact workbook checkpoint when n
     },
   })
 })
+
+it('explains changed table membership and shows the previous protected result before a formula fill', () => {
+  const wrapper = mount(ProposalCard, {
+    props: {
+      proposal: makeProposal({
+        compatibility: { state: 'conflict', reason: 'scope_changed', next_action: 'reread' },
+        diff: {
+          kind: 'sheet_fill_formula', sheet_id: 'summary', table_id: 'monthly', scope: 'current_rows',
+          row_ids: ['jan'], destination_column_id: 'change', destination_column_letter: 'D',
+          left_column_letter: 'C', right_column_letter: 'B', formula_template: '=C{row}-B{row}',
+          inputs: [{
+            row_id: 'jan', left: 10, right: 15,
+            change: { address: 'D4', before: 0, expression: '=C4-B4', operator: '-', result: -5, protected: true },
+          }],
+        },
+      }),
+    },
+  })
+  expect(wrapper.get('[data-testid="diff-sheet-rows"]').text()).toContain('Все текущие строки')
+  expect(wrapper.get('[data-testid="diff-sheet-change"]').text()).toContain('Строка защищена')
+  expect(wrapper.get('[data-testid="diff-sheet-change"]').text()).toContain('Было 0')
+  expect(wrapper.get('[data-testid="diff-sheet-result"]').text()).toContain('10 - 15 = -5')
+  expect(wrapper.get('[data-testid="proposal-compatibility-hint"]').text()).toContain('Перечитайте строки')
+})

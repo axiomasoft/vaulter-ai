@@ -23,6 +23,7 @@ use Vaulter\Ai\Sheets\Commands\FillFormula;
 use Vaulter\Ai\Sheets\Commands\FillFormulaAddition;
 use Vaulter\Ai\Sheets\Commands\FormulaSum;
 use Vaulter\Ai\Sheets\Host\DriveWorkbookOperations;
+use Vaulter\Ai\Sheets\Host\FormulaTargets;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
@@ -84,13 +85,26 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             }
         }
 
+        if ($alreadyRecorded === null || ($alreadyRecorded['state'] ?? null) === 'running') {
+            $metadata = $this->access->metadata($scope->context, $resource);
+            if (($conditions['write_mode'] ?? 'snapshot') !== 'snapshot' || ($resource->writeMode ?? 'snapshot') !== 'snapshot'
+                || ($metadata?->writeMode ?? 'snapshot') !== 'snapshot') {
+                return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::PreconditionFailed);
+            }
+            $rows = $this->requireConditionStringList($conditions, 'row_ids');
+            $table = $this->requireConditionString($conditions, 'table_id');
+            if ($rows !== $plan->targets || count(array_unique($rows)) !== count($rows)
+                || ($conditions['protected_row_ids'] ?? []) !== [] || FormulaTargets::protectedRows($resource, $table, $rows) !== []) {
+                return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::PreconditionFailed);
+            }
+        }
+
         $wbCommand = $this->buildWorkbookCommand($ownerCommandId, $plan, $conditions);
 
         if ($alreadyRecorded === null || ($alreadyRecorded['state'] ?? null) === 'running') {
             $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($scope->resourceId));
-            if ($plan->command === FillFormulaAddition::COMMAND
-                && (! $workbooks->supportsAddition() || ! is_array($catalog['commands'] ?? null)
-                    || ! in_array('fill_formula', $catalog['commands'], true))) {
+            if (($plan->command === FillFormulaAddition::COMMAND && ! $workbooks->supportsAddition())
+                || ! is_array($catalog['commands'] ?? null) || ! in_array('fill_formula', $catalog['commands'], true)) {
                 throw OfficeException::unsupportedContent();
             }
             $liveMarker = WorkbookProblemMapper::marker($catalog['marker'] ?? null);
@@ -257,6 +271,9 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $rightColId = $this->requireConditionString($conditions, 'right_column_id');
         $rowIds = $this->requireConditionStringList($conditions, 'row_ids');
 
+        if (! in_array($scope, ['fixed_members', 'current_rows'], true)) {
+            throw OfficeException::preconditionFailed('Unknown formula scope.');
+        }
         if ($op === BinaryFormula::Add && $scope !== 'fixed_members') {
             throw OfficeException::preconditionFailed('Sealed addition requires fixed_members scope.');
         }

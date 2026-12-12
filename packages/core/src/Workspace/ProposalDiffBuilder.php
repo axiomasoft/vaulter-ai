@@ -138,8 +138,10 @@ final readonly class ProposalDiffBuilder
         }
 
         $inputs = [];
+        $symbol = $addition ? '+' : '-';
+        $protected = is_array($pre['protected_row_ids'] ?? null) ? $pre['protected_row_ids'] : [];
         if (is_array($pre['expected_inputs'] ?? null)) {
-            foreach ($rowIds as $rowId) {
+            foreach ($rowIds as $index => $rowId) {
                 $rowInput = $pre['expected_inputs'][$rowId] ?? null;
                 if (is_array($rowInput)) {
                     $leftNum = is_array($rowInput['left'] ?? null) ? ($rowInput['left']['number'] ?? null) : null;
@@ -152,12 +154,23 @@ final readonly class ProposalDiffBuilder
                     if ($addition && $input['left'] !== null && $input['right'] !== null) {
                         $input['expected_after'] = $input['left'] + $input['right'];
                     }
+                    $row = $pre['prepared_rows'][$index] ?? null;
+                    if (is_int($row) && $row > 0 && $input['left'] !== null && $input['right'] !== null) {
+                        $before = $pre['expected_destination'][$index] ?? null;
+                        $input['change'] = [
+                            'address' => $destLetter.$row,
+                            'before' => $before['formula'] ?? $before['number'] ?? $before['boolean'] ?? $before['text'] ?? null,
+                            'expression' => "={$leftLetter}{$row}{$symbol}{$rightLetter}{$row}",
+                            'operator' => $symbol,
+                            'result' => $addition ? $input['left'] + $input['right'] : $input['left'] - $input['right'],
+                            'protected' => in_array($rowId, $protected, true),
+                        ];
+                    }
                     $inputs[] = $input;
                 }
             }
         }
 
-        $symbol = $addition ? '+' : '-';
         $template = $leftLetter !== '' && $rightLetter !== ''
             ? "={$leftLetter}{row}{$symbol}{$rightLetter}{row}"
             : ($addition ? 'add' : 'subtract');

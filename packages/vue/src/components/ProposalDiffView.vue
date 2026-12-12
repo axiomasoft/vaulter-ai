@@ -162,10 +162,26 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
         · формула <code>{{ diff.formula_template }}</code>
       </div>
       <div class="vai-diff__rows" data-testid="diff-sheet-rows">
-        Строки: {{ diff.row_ids.join(', ') }}
+        <strong>{{ diff.row_ids.length }} стр.</strong>
+        <template v-if="diff.scope === 'current_rows'">
+          Все текущие строки. При изменении состава потребуется новое решение.
+        </template>
+        <template v-else>
+          Только выбранные строки. Новые строки в запись не попадут.
+        </template>
+        {{ diff.row_ids.join(', ') }}
       </div>
       <template v-for="input in diff.inputs" :key="input.row_id">
-        <div v-if="input.expected_after !== undefined" data-testid="diff-sheet-result">
+        <div v-if="input.change" class="vai-diff__row" data-testid="diff-sheet-change">
+          <strong>{{ input.row_id }} · {{ input.change.address }}</strong>
+          <span v-if="input.change.protected" role="status">Строка защищена. Пакет не будет записан.</span>
+          <span>Было <code>{{ input.change.before ?? 'пусто' }}</code></span>
+          <span>Формула <code>{{ input.change.expression }}</code></span>
+          <span data-testid="diff-sheet-result">
+            {{ input.row_id }}: {{ input.left }} {{ input.change.operator }} {{ input.right }} = {{ input.change.result }}
+          </span>
+        </div>
+        <div v-else-if="input.expected_after !== undefined" data-testid="diff-sheet-result">
           {{ input.row_id }}: {{ input.left }} + {{ input.right }} = {{ input.expected_after }}
         </div>
       </template>
