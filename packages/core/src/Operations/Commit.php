@@ -105,7 +105,13 @@ final readonly class Commit
 
     public function authorize(CommandScope $scope, StoredProposal $proposal): void
     {
-        $this->authorizeNewEffect($scope, $proposal, $this->editableResource($scope, $proposal));
+        $this->authorizePending($scope, $proposal, $this->editableResource($scope, $proposal), requireCurrent: true);
+    }
+
+    /** A reviewer can dismiss stale evidence while they can still see the source. */
+    public function authorizeRejection(CommandScope $scope, StoredProposal $proposal): void
+    {
+        $this->authorizePending($scope, $proposal, $this->editableResource($scope, $proposal), requireCurrent: false);
     }
 
     private function editableResource(CommandScope $scope, StoredProposal $proposal): ResourceEntry
@@ -122,18 +128,22 @@ final readonly class Commit
         return $entry;
     }
 
-    private function authorizeNewEffect(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry): void
+    private function authorizePending(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry, bool $requireCurrent): void
     {
         if (isset($proposal->plan->preconditions[RunAuthority::BINDING]) && $this->authority === null) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->authority?->assertPlan($scope->context, $proposal->plan);
+        if ($requireCurrent) {
+            $this->authority?->assertPlan($scope->context, $proposal->plan);
+        } else {
+            $this->authority?->assertRejection($scope->context, $proposal->plan);
+        }
         $citation = $proposal->plan->preconditions['citation'] ?? null;
         if (is_array($citation) && (! is_string($citation['resource_id'] ?? null)
             || $this->directory->findAccessible($scope->context, $citation['resource_id']) === null)) {
             throw OfficeException::resourceUnavailable();
         }
-        if (is_array($citation) && isset($citation['revision_marker'])
+        if ($requireCurrent && is_array($citation) && isset($citation['revision_marker'])
             && $this->authority?->citationCurrent($scope->context, $citation) !== true) {
             throw OfficeException::scopeChanged();
         }

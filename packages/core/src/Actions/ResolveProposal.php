@@ -126,19 +126,25 @@ final readonly class ResolveProposal
                 throw OfficeException::resourceUnavailable();
             }
             $scope = new CommandScope($initiator, $scope->resourceId, $scope->commandId, $scope->requestFingerprint);
-            $this->commit->authorize($scope, $proposal);
+            if ($approved) {
+                $this->commit->authorize($scope, $proposal);
+            } else {
+                $this->commit->authorizeRejection($scope, $proposal);
+            }
             // 2. Check expiry after acquiring the row lock using authoritative PG clock_timestamp().
             $now = $this->db->clockNow($this->clock);
             if (new DateTimeImmutable($plan->expiresAt) <= $now) {
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
 
-            if ($approved && ($workspace || isset($plan->preconditions['citation']['comparison']))
+            $formula = in_array($plan->command, ['sheet.fill_formula@1', 'sheet.fill_formula@2'], true);
+            if ($approved && ($workspace || $formula || isset($plan->preconditions['citation']['comparison']))
                 && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
                 throw new OfficeException($reason);
             }
 
-            // 3. Conditional CAS update from pending -> approved/rejected.
+            // Comparing pinned workbooks can take us past expiry while holding the row lock.
+            $now = $this->db->clockNow($this->clock);
             if (! $this->proposals->decide($initiator, $scope->resourceId, $proposalId, $approver->effectiveSubject, $approved, $now, $scope->commandId)) {
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }

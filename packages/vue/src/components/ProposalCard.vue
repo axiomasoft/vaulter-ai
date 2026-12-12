@@ -291,6 +291,9 @@ function submitDecision(approved: boolean): void {
       <template v-if="proposal.diff?.kind === 'text_comment' && proposal.diff.citation?.kind === 'sheet_ref'">
         Сверьте строку сметы и целевой абзац. Для подтверждения нужно новое предложение.
       </template>
+      <template v-else-if="proposal.diff?.kind === 'sheet_fill_formula'">
+        Перечитайте строки и сравните новый состав, значения и формулы перед подтверждением.
+      </template>
       <template v-else>Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.</template>
       <template v-if="proposal.compatibility.reason"> ({{ proposal.compatibility.reason }})</template>
       <template v-if="proposal.compatibility.next_action === 'reread'"> [reread]</template>

@@ -31,9 +31,10 @@ final class SheetCommandWriteCapability implements CommandWriteCapability, Resol
         }
 
         $meta = $this->access->metadata($context, $resource);
-        $writeMode = $resource->writeMode ?? ($meta !== null ? $meta->writeMode : 'snapshot');
+        $writeMode = $meta?->writeMode ?? $resource->writeMode ?? 'snapshot';
 
         if (! $this->access->canEdit($context, $resource->resourceId)
+            || ($resource->writeMode !== null && $resource->writeMode !== 'snapshot')
             || $writeMode !== 'snapshot'
             || $this->registry->ownerFor($descriptor->command, 'snapshot') === null
             || ! $this->fallback->canWrite($context, $resource, $descriptor)) {
@@ -74,13 +75,17 @@ final class SheetCommandWriteCapability implements CommandWriteCapability, Resol
 
     public function writeMode(CallContext $context, ResourceEntry $resource): ?string
     {
-        if ($resource->writeMode !== null) {
+        if ($resource->writeMode !== null && $resource->writeMode !== 'snapshot') {
             return $resource->writeMode;
         }
 
         $meta = $this->access->metadata($context, $resource);
         if ($meta !== null) {
             return $meta->writeMode;
+        }
+
+        if ($resource->writeMode !== null) {
+            return $resource->writeMode;
         }
 
         return $this->fallback instanceof ResolvesResourceWriteMode

@@ -39,7 +39,7 @@ use Vaulter\Tenancy\RestoreTenantContext;
  * @phpstan-type ProjectionRow stdClass&object{
  *     id: string, tenant_id: string, project_scope: string, resource_id: string, proposal_id: string,
  *     initiator_subject: string, owner_key: string, fingerprint: string, source_version: int|numeric-string,
- *     phase: string, receipt_id: ?string, reason: ?string, attempts: int|numeric-string, lease_token: ?string,
+ *     phase: string, command_id: ?string, receipt_id: ?string, reason: ?string, attempts: int|numeric-string, lease_token: ?string,
  *     decided_at: ?string, decided_by_subject: ?string, occurred_at: string
  * }
  */
@@ -402,12 +402,30 @@ final readonly class ReviewReconciler
             : str_replace(['%', ':'], ['%25', '%3A'], $actor->type)
                 .':'.str_replace(['%', ':'], ['%25', '%3A'], (string) $actor->id);
 
+        // A decision can predate execution. Only a settled owner command establishes the
+        // executor, under the effective subject of the immutable route (never the queue user).
+        $evidence = [];
+        if (property_exists(OfficeMirrorState::class, 'executorSubject')) {
+            $settled = $phase === MirrorPhase::Committed && $row->receipt_id !== null && $row->command_id !== null;
+            $evidence = [
+                $settled ? self::identifier($row->initiator_subject) : null,
+                $decidedAt !== null ? self::identifier($proposal->decisionCommandId) : null,
+                $settled ? self::identifier($row->command_id) : null,
+            ];
+        }
+
         return new OfficeMirrorState(
             $row->tenant_id, $row->project_scope, $row->resource_id, $facts['document_id'], $row->proposal_id,
             (int) $row->source_version, $phase, $row->initiator_subject, $row->decided_by_subject, $decidedAt,
             $occurredAt, $plan->base->generation, $plan->base->position, $facts['schema'], $plan->digest, $row->receipt_id, $target,
-            $row->reason, $legacyAuthor,
+            $row->reason, $legacyAuthor, ...$evidence,
         );
+    }
+
+    private static function identifier(?string $value): ?string
+    {
+        return $value !== null && strlen($value) <= 255 && preg_match('~\A[-A-Za-z0-9._:/@+%]+\z~D', $value) === 1
+            ? $value : null;
     }
 
     private function backfill(ProposalMirrorPort $port, string $tenant, int $limit): void

@@ -205,17 +205,44 @@ final readonly class RunAuthority
 
     public function assertPlan(CallContext $context, PreparedPlan $plan): void
     {
+        $mandate = $this->boundMandate($context, $plan);
+        if ($mandate !== null) {
+            $this->checkSources($context, $mandate);
+            $this->binding($context, $mandate, $plan);
+        }
+    }
+
+    /** A rejection can close an obsolete plan, but cannot outlive or expand the grant. */
+    public function assertRejection(CallContext $context, PreparedPlan $plan): void
+    {
+        $mandate = $this->boundMandate($context, $plan);
+        if ($mandate === null) {
+            return;
+        }
+        if ($plan->approval !== ApprovalMode::Human || ! in_array($plan->command, $mandate->commands($plan->resourceId), true)) {
+            throw OfficeException::resourceUnavailable();
+        }
+        $directory = $this->app->make(ResourceDirectory::class);
+        foreach (array_keys($mandate->sources) as $id) {
+            if ($directory->findAccessible($context, (string) $id, 'view') === null) {
+                throw OfficeException::resourceUnavailable();
+            }
+        }
+    }
+
+    private function boundMandate(CallContext $context, PreparedPlan $plan): ?RunMandate
+    {
         $saved = $plan->preconditions[self::BINDING] ?? null;
         $mandate = $this->current($context);
         if ($saved === null && $mandate === null) {
-            return;
+            return null;
         }
         if (! is_array($saved) || $mandate === null || ($saved['fingerprint'] ?? null) !== $mandate->fingerprint()
             || ($saved['run_id'] ?? null) !== $mandate->grant->runId) {
             throw OfficeException::scopeChanged();
         }
-        $this->checkSources($context, $mandate);
-        $this->binding($context, $mandate, $plan);
+
+        return $mandate;
     }
 
     /**
