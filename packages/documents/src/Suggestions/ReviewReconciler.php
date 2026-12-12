@@ -9,6 +9,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use PDOException;
 use Psr\Log\LoggerInterface;
 use stdClass;
@@ -67,12 +68,47 @@ final readonly class ReviewReconciler
         if ($port === null) {
             return 0;
         }
+        $active = RestoreTenantContext::current();
+        if ($active !== null && $tenant !== null && $active !== $tenant) {
+            throw new InvalidArgumentException('Review reconciliation cannot switch the active tenant.');
+        }
+        $tenant ??= $active;
+        if ($tenant === '') {
+            throw new InvalidArgumentException('Review maintenance requires a tenant.');
+        }
+
+        // Scheduled work can have a read-only host frame without hydrated queue metadata.
+        // Narrow the query before claiming any leases, including on the default schedule.
+        if ($tenant === null && ($host = $this->tenancy->hostResolver()) !== null) {
+            $tenant = $host->current();
+            if ($tenant === null) {
+                if ($retryFailed || $backfill) {
+                    throw new InvalidArgumentException('Review maintenance requires a tenant.');
+                }
+
+                return 0;
+            }
+        }
+
+        if ($tenant === '' || ($tenant === null && ($retryFailed || $backfill))) {
+            throw new InvalidArgumentException('Review maintenance requires a tenant.');
+        }
+
+        if ($tenant !== null) {
+            return $this->tenancy->run($tenant, fn (): int => $this->sweep($port, $tenant, $limit, $backfill, $retryFailed));
+        }
+
+        return $this->sweep($port, null, $limit, false, false);
+    }
+
+    private function sweep(ProposalMirrorPort $port, ?string $tenant, int $limit, bool $backfill, bool $retryFailed): int
+    {
         if ($retryFailed) {
             $this->queue($tenant)->where('attempts', '>=', self::MAX_ATTEMPTS)
                 ->update(['attempts' => 0, 'available_at' => $this->stamp(), 'last_error' => null]);
         }
         if ($backfill && $tenant !== null) {
-            $this->tenancy->handle((object) ['tenantId' => $tenant], fn () => $this->backfill($port, $tenant, $limit));
+            $this->backfill($port, $tenant, $limit);
         }
 
         /** @var iterable<ProjectionRow> $waiting */
@@ -80,7 +116,7 @@ final readonly class ReviewReconciler
             ->orderBy('reconcile_at')->orderBy('id')->limit($limit)->get();
         foreach ($waiting as $row) {
             try {
-                $this->tenancy->handle((object) ['tenantId' => $row->tenant_id], fn () => $this->recover($row));
+                $this->tenancy->run($row->tenant_id, fn () => $this->recover($row));
             } catch (PDOException) {
                 // Keep the observed version eligible for the next sweep.
                 $this->logger->warning('Office Review settlement lookup failed.', ['id' => $row->id, 'tenant' => $row->tenant_id]);
@@ -89,7 +125,7 @@ final readonly class ReviewReconciler
 
         $count = 0;
         while ($count < $limit && ($lease = $this->claim($tenant)) !== null) {
-            $this->tenancy->handle((object) ['tenantId' => $lease->tenant_id], fn () => $this->deliver($port, $lease));
+            $this->tenancy->run($lease->tenant_id, fn () => $this->deliver($port, $lease));
             $count++;
         }
 
@@ -104,7 +140,7 @@ final readonly class ReviewReconciler
             return null;
         }
 
-        return $this->tenancy->handle((object) ['tenantId' => $tenant], function () use ($tenant, $proposalId, $port): ?MirrorResult {
+        return $this->tenancy->run($tenant, function () use ($tenant, $proposalId, $port): ?MirrorResult {
             $pair = $this->db->transaction(function () use ($tenant, $proposalId): ?array {
                 /** @var ProjectionRow|null $row */
                 $row = $this->queue($tenant)->where('proposal_id', $proposalId)

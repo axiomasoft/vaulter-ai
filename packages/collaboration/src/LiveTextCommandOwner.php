@@ -33,7 +33,6 @@ use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Writing\TextReplacement;
 use Vaulter\Collaboration\Persistence\CommandJournal;
-use Vaulter\Collaboration\Persistence\LogTables;
 use Vaulter\Exceptions\Contracts\ProblemException;
 
 /** Adapts Office text commands to the strict journal's trusted PHP entry points. */
@@ -46,7 +45,6 @@ final readonly class LiveTextCommandOwner implements GuardedCommandOwner, LiveTe
     public function __construct(
         private CommandJournal $journal,
         private TextDocumentAccess $access,
-        private LogTables $tables,
         private OfficeDatabase $officeDb,
         private Clock $clock,
     ) {
@@ -146,34 +144,23 @@ final readonly class LiveTextCommandOwner implements GuardedCommandOwner, LiveTe
     public function lookup(BoundOwnerRoute $bound): ?OwnerCommandState
     {
         $route = $bound->route;
-        if ($route->ownerKey !== $this->key() || ! ctype_digit($bound->tenantId) || ! hash_equals(
+        if ($route->ownerKey !== $this->key() || ! hash_equals(
             $route->fingerprint,
             RequestFingerprint::of(ReplaceExact::COMMAND, $route->proposalId, $bound->planDigest),
         )) {
             return null;
         }
-        // Check running first so a concurrent journal settlement is visible to one of the two reads.
-        if ($route->receiptId === null) {
-            $running = $this->tables->table('collaboration_commands')->useWritePdo()->where([
-                'tenant_id' => $bound->tenantId,
-                'project_scope' => $bound->projectScope,
-                'effective_subject' => $bound->initiatorSubject,
-                'resource_id' => $route->resourceId,
-                'document_id' => $bound->documentId,
-                'generation' => $bound->generation,
-                'command_id' => $route->commandId,
-                'proposal_id' => $route->proposalId,
-                'state' => 'running',
-            ])->value('proposal_digest');
-            if (hash_equals($bound->planDigest, bin2hex($this->officeDb->decodeBinary($running)))) {
-                return new OwnerCommandState('running', null, null, null, null);
-            }
-        }
-        $record = $this->journal->officeSettlement(
+        $record = $this->journal->officeCommand(
             $bound->tenantId, $bound->projectScope, $bound->initiatorSubject, $route->resourceId, $bound->documentId,
             $bound->generation, $route->commandId, $route->proposalId, $bound->planDigest,
         );
-        if ($record === null || ($route->receiptId !== null && $route->receiptId !== $record['receipt_id'])) {
+        if ($record === null) {
+            return null;
+        }
+        if (! isset($record['finalized_at'])) {
+            return $route->receiptId === null ? new OwnerCommandState('running', null, null, null, null) : null;
+        }
+        if ($route->receiptId !== null && $route->receiptId !== $record['receipt_id']) {
             return null;
         }
         $outcome = $this->outcome($route->commandId, $record);
