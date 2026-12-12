@@ -524,7 +524,11 @@ test('installed executor follows the same human decision and verification contra
             $session = $chat->open($writer);
             $runId = $chat->post($writer, $session, 'parity-'.$key, 'Update payment days from 15 to 30.', [$id]);
             expect($turn->execute($writer, $runId, $provider))->toBe(30);
-            $steps = $runs->listSteps($writer, $runId);
+            // Usage events are journaled as office.status steps; the parity check is about the tool steps.
+            $steps = array_values(array_filter(
+                $runs->listSteps($writer, $runId),
+                static fn ($step): bool => $step->operation !== OfficeOperation::Status,
+            ));
             expect(array_map(static fn ($step) => $step->operation->value, $steps))->toBe(['office.read', 'office.prepare', 'office.commit']);
             $read = json_decode($steps[0]->resumeInput['tool_input'], true, flags: JSON_THROW_ON_ERROR);
             $input = json_decode($steps[1]->resumeInput['tool_input'], true, flags: JSON_THROW_ON_ERROR);
