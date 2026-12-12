@@ -193,9 +193,9 @@ watch(() => props.resourceIds, (next) => {
 watch(() => props.sessionId, async (nextId, prevId) => {
   if (nextId && nextId !== prevId) {
     const pending = switchSession(nextId, props.autoConnect)
-  const generation = panelGeneration
-  try {
-    await pending
+    const generation = panelGeneration
+    try {
+      await pending
     } catch (err) {
       if (generation !== panelGeneration) return
       emit('error', err instanceof Error ? err.message : 'Failed to load chat session.')
