@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Config;
 use Vaulter\Ai\Core\Contracts\RunReportAccess;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -129,4 +130,29 @@ test('pruning defers an unknown owner result until the original receipt can be r
     expect($settled['step']->receiptId)->toBe($applied->result->receipt_id);
     $this->artisan('office:prune-data')->assertSuccessful();
     expect($runs->find($ctx, $run->runId)->input)->toBeNull();
+});
+
+test('prune rechecks owner recovery after waiting for the run lock', function (): void {
+    $fixture = new TextCommandFixture($this->app);
+    Config::set('vaulter-ai.profiles.documents.run_context_ttl_seconds', 5);
+    $ctx = $fixture->context;
+    $runs = app(Runs::class);
+    $run = $runs->createOrFind($ctx, 'agentools', 'lock-snapshot', '1', ['intent' => 'required']);
+    $step = $runs->recordStep($ctx, $run->runId, OfficeOperation::Commit, 'waiting',
+        resourceId: $fixture->node->id, resumeInput: ['digest' => 'retained'], safeError: 'approval_required');
+    $db = app(OfficeDatabase::class);
+    $published = false;
+    $db->connection()->listen(function (QueryExecuted $event) use ($db, $run, $step, &$published): void {
+        if ($published || ! str_contains($event->sql, 'context_pruned_at') || ! str_contains($event->sql, 'order by')) {
+            return;
+        }
+        // Model the state first visible to a new statement after lock acquisition.
+        $published = true;
+        $db->query('ai_run_steps')->where('run_id', $run->runId)->where('step_id', $step->stepId)
+            ->update(['state' => 'dispatched', 'safe_error' => null]);
+    });
+    $this->fixedClock->advanceSeconds(6);
+    $this->artisan('office:prune-data')->assertSuccessful();
+    expect($published)->toBeTrue()
+        ->and($runs->findStep($ctx, $run->runId, $step->stepId)->resumeInput['digest'])->toBe('retained');
 });

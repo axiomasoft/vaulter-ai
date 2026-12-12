@@ -106,7 +106,14 @@ final class PruneOfficeData extends Command
         if ($db->connection()->getSchemaBuilder()->hasTable($db->table('ai_tool_calls'))) {
             $candidates->whereNotIn('run_id', $db->query('ai_tool_calls')->select('run_id')->whereIn('proposal_id', $dispatches));
         }
-        $rows = $candidates->orderBy('context_until')->orderBy('run_id')->limit($limit)->lockForUpdate()->get();
+        $locked = (clone $candidates)->orderBy('context_until')->orderBy('run_id')
+            ->limit($limit)->lockForUpdate()->pluck('run_id');
+        if ($locked->isEmpty()) {
+            return 0;
+        }
+        // PostgreSQL may have waited for a step writer after taking the first statement's snapshot.
+        // Re-evaluate both exclusion queries in a fresh statement while holding the run locks.
+        $rows = $candidates->whereIn('run_id', $locked)->get();
         foreach ($rows as $row) {
             $id = QueryRecord::str($row, 'run_id');
             $changes = ['context_pruned_at' => $stamp];
