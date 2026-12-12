@@ -645,6 +645,14 @@ it('scopes an unqualified scheduled run before claiming any host-owned work', fu
             ->and($rows->value('lease_token'))->toBeNull()
             ->and((int) $rows->value('delivered_version'))->toBe(0);
     }
+    expect(fn () => $reconciler->run('61', 1))->toThrow(InvalidArgumentException::class)
+        ->and($rows->value('lease_token'))->toBeNull();
+
+    // A host may install its own resolver instance without a configured resolver class.
+    app()->instance(TenancyOptions::class, new TenancyOptions(true));
+    expect($reconciler->run(null, 1))->toBe(0);
     $host->tenant = '61';
-    expect($reconciler->run(null, 1))->toBe(1);
+    expect($reconciler->run(null, 1))->toBe(1)
+        ->and(RestoreTenantContext::current())->toBeNull()
+        ->and(app(TenantResolver::class))->toBe($host);
 });

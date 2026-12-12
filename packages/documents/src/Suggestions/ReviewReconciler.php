@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents\Suggestions;
 
-use Closure;
 use DateTimeImmutable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Context;
 use InvalidArgumentException;
 use PDOException;
 use Psr\Log\LoggerInterface;
@@ -28,9 +26,6 @@ use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Writing\DriveDocumentMutation;
 use Vaulter\Ai\Documents\Writing\TextProposalCompatibility;
-use Vaulter\Configuration\TenancyOptions;
-use Vaulter\Contracts\Tenancy\HostTenantResolver;
-use Vaulter\Contracts\Tenancy\TenantResolver;
 use Vaulter\Documents\Exceptions\DocumentStatePendingException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Review\Contracts\LegacyAttachResult;
@@ -83,16 +78,15 @@ final readonly class ReviewReconciler
 
         // Scheduled work can have a read-only host frame without hydrated queue metadata.
         // Narrow the query before claiming any leases, including on the default schedule.
-        $configured = $this->container->make(TenancyOptions::class)->resolver;
-        if ($tenant === null && $configured !== null && is_a($configured, HostTenantResolver::class, true)) {
-            $host = $this->container->make(TenantResolver::class);
-            if (! $host instanceof HostTenantResolver || ($tenant = $host->current()) === null) {
+        if ($tenant === null && ($host = $this->tenancy->hostResolver()) !== null) {
+            $tenant = $host->current();
+            if ($tenant === null) {
                 return 0;
             }
         }
 
         if ($tenant !== null) {
-            return $this->withinTenant($tenant, fn (): int => $this->sweep($port, $tenant, $limit, $backfill, $retryFailed));
+            return $this->tenancy->run($tenant, fn (): int => $this->sweep($port, $tenant, $limit, $backfill, $retryFailed));
         }
 
         return $this->sweep($port, null, $limit, false, false);
@@ -113,7 +107,7 @@ final readonly class ReviewReconciler
             ->orderBy('reconcile_at')->orderBy('id')->limit($limit)->get();
         foreach ($waiting as $row) {
             try {
-                $this->withinTenant($row->tenant_id, fn () => $this->recover($row));
+                $this->tenancy->run($row->tenant_id, fn () => $this->recover($row));
             } catch (PDOException) {
                 // Keep the observed version eligible for the next sweep.
                 $this->logger->warning('Office Review settlement lookup failed.', ['id' => $row->id, 'tenant' => $row->tenant_id]);
@@ -122,23 +116,11 @@ final readonly class ReviewReconciler
 
         $count = 0;
         while ($count < $limit && ($lease = $this->claim($tenant)) !== null) {
-            $this->withinTenant($lease->tenant_id, fn () => $this->deliver($port, $lease));
+            $this->tenancy->run($lease->tenant_id, fn () => $this->deliver($port, $lease));
             $count++;
         }
 
         return $count;
-    }
-
-    /**
-     * @template T
-     *
-     * @param  Closure(): T  $callback
-     * @return T
-     */
-    private function withinTenant(string $tenant, Closure $callback): mixed
-    {
-        // Queue middleware consumes hydrated context. A synchronous sweep must return it to its caller.
-        return Context::scope(fn () => $this->tenancy->handle((object) ['tenantId' => $tenant], $callback));
     }
 
     /** @param ProjectionRow $row */
