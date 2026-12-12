@@ -62,7 +62,8 @@ final readonly class OfficeCapabilities
         }
 
         foreach ($profile->commands as $name) {
-            if ($this->registry->command($name) !== null) {
+            $command = $this->registry->command($name);
+            if ($command !== null && $this->registry->reader($command->descriptor()->resourceType) !== null) {
                 $commands[] = $name;
             }
         }
@@ -100,6 +101,8 @@ final readonly class OfficeCapabilities
      *   selectors: list<string>,
      *   commands: list<string>,
      *   command_permissions: array<string, string>,
+     *   approval?: string,
+     *   unavailable_reason?: string,
      *   operations: list<string>,
      *   limits: array{read_max_rows: int, read_max_bytes: int, range_max_cells: ?int}
      * }
@@ -126,25 +129,42 @@ final readonly class OfficeCapabilities
             }
         }
 
-        $commands = [];
-        $commandPermissions = [];
-        $permCache = ['view' => true];
-        foreach ($this->registry->allowedDescriptors($context, $this->policy, $entry, $this->writeCapability) as $descriptor) {
-            $perm = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
-            if (! array_key_exists($perm, $permCache)) {
-                $permCache[$perm] = $this->directory->findAccessible($context, $resourceId, $perm) !== null;
-            }
-            if ($permCache[$perm]) {
-                $commands[] = $descriptor->command;
-                $commandPermissions[$descriptor->command] = $perm;
-            }
-        }
-        $commands = array_values(array_unique($commands));
-        $readOnly = $commands === [];
         $rawMode = $entry->writeMode;
         if ($rawMode === null && $this->writeCapability instanceof ResolvesResourceWriteMode) {
             $rawMode = $this->writeCapability->writeMode($context, $entry);
         }
+        $commands = [];
+        $commandPermissions = [];
+        $permCache = ['view' => true];
+        $descriptors = $rawMode === 'read_only'
+            ? []
+            : $this->registry->allowedDescriptors($context, $this->policy, $entry);
+        $hasPermission = false;
+        foreach ($descriptors as $descriptor) {
+            $perm = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
+            if (! array_key_exists($perm, $permCache)) {
+                $permCache[$perm] = $this->directory->findAccessible($context, $resourceId, $perm) !== null;
+            }
+            // Some owners check edit rights themselves. Check ACL first to distinguish
+            // a denied action from one the installed owner cannot perform.
+            if (! $permCache[$perm]) {
+                continue;
+            }
+            $hasPermission = true;
+            if ($this->writeCapability !== null && ! $this->writeCapability->canWrite($context, $entry, $descriptor)) {
+                continue;
+            }
+            $commands[] = $descriptor->command;
+            $commandPermissions[$descriptor->command] = $perm;
+        }
+        $commands = array_values(array_unique($commands));
+        $readOnly = $commands === [];
+        // Never identify a denied command or publish the raw mode of a protected resource.
+        $reason = match (true) {
+            $rawMode === 'read_only' => 'read_only',
+            $descriptors !== [] && ! $hasPermission => 'permission_required',
+            default => 'no_supported_commands',
+        };
         $writeMode = $readOnly ? 'read_only' : ($rawMode === 'journal' ? 'journal' : 'snapshot');
 
         $operations = [OfficeOperation::Read->value];
@@ -162,6 +182,7 @@ final readonly class OfficeCapabilities
             'resource_type' => $entry->resourceType->value,
             'write_mode' => $writeMode,
             'read_only' => $readOnly,
+            ...($readOnly ? ['unavailable_reason' => $reason] : ['approval' => $profile->approval->value]),
             'selectors' => $selectors,
             'commands' => $commands,
             'command_permissions' => $commandPermissions,

@@ -32,10 +32,17 @@ final readonly class McpController
         private CallTool $callTool,
     ) {}
 
+    private function configString(string $key, string $default): string
+    {
+        $value = $this->config->get($key, $default);
+
+        return is_scalar($value) ? (string) $value : $default;
+    }
+
     public function metadata(): JsonResponse
     {
-        $resourceUri = (string) $this->config->get('vaulter-ai-mcp.resource_uri', '');
-        $issuer = (string) $this->config->get('vaulter-ai-mcp.issuer', '');
+        $resourceUri = $this->configString('vaulter-ai-mcp.resource_uri', '');
+        $issuer = $this->configString('vaulter-ai-mcp.issuer', '');
 
         return new JsonResponse([
             'resource' => $resourceUri,
@@ -52,7 +59,7 @@ final readonly class McpController
 
     public function handle(Request $request): JsonResponse|Response
     {
-        $resourceUri = (string) $this->config->get('vaulter-ai-mcp.resource_uri', '');
+        $resourceUri = $this->configString('vaulter-ai-mcp.resource_uri', '');
         $allowedOrigins = $this->config->get('vaulter-ai-mcp.allowed_origins', []);
         if (! is_array($allowedOrigins)) {
             $allowedOrigins = [];
@@ -95,7 +102,8 @@ final readonly class McpController
             return new JsonResponse(['error' => 'not_acceptable'], 406);
         }
 
-        $maxBytes = (int) $this->config->get('vaulter-ai-mcp.max_body_bytes', 1_048_576);
+        $limit = $this->config->get('vaulter-ai-mcp.max_body_bytes', 1_048_576);
+        $maxBytes = is_numeric($limit) ? (int) $limit : 1_048_576;
         $rawBody = McpHeaders::readBoundedBody($request, $maxBytes);
         if ($rawBody === null) {
             return new JsonResponse(['error' => 'payload_too_large'], 413);
@@ -112,10 +120,12 @@ final readonly class McpController
             return $this->rpcError(null, -32600, 'Invalid Request', 400);
         }
 
-        $isNotification = ! property_exists($rpc, 'id');
-        $rpcId = $isNotification ? null : $rpc->id;
-        if (! $isNotification && ! is_string($rpcId) && ! is_int($rpcId)) {
-            return $this->rpcError(null, -32600, 'Invalid Request', 400);
+        $rpcId = null;
+        if (property_exists($rpc, 'id')) {
+            $rpcId = $rpc->id;
+            if (! is_string($rpcId) && ! is_int($rpcId)) {
+                return $this->rpcError(null, -32600, 'Invalid Request', 400);
+            }
         }
 
         $method = $rpc->method;
@@ -132,7 +142,7 @@ final readonly class McpController
             return $this->rpcError($rpcId, -32602, 'Invalid params: missing protocolVersion', 400);
         }
 
-        if ($isNotification) {
+        if ($rpcId === null) {
             // Notifications use NotificationMetaObject; accepted & ignored -> 202 empty body.
             return new Response('', 202);
         }
@@ -171,7 +181,7 @@ final readonly class McpController
         // 8. Dispatch method.
         return match ($method) {
             'server/discover' => $this->handleDiscover($rpcId),
-            'tools/list' => $this->handleToolsList($rpcId, $principal),
+            'tools/list' => $this->handleToolsList($rpcId, $principal, $meta),
             'tools/call' => $this->handleToolsCall($rpcId, $principal, (string) $toolName, $params->arguments ?? new stdClass, $meta),
             default => $this->rpcError($rpcId, -32601, 'Method not found', 404),
         };
@@ -179,8 +189,8 @@ final readonly class McpController
 
     private function handleDiscover(string|int $rpcId): JsonResponse
     {
-        $serverName = (string) $this->config->get('vaulter-ai-mcp.server_name', 'vaulter-office');
-        $serverVersion = (string) $this->config->get('vaulter-ai-mcp.server_version', '0.1.0');
+        $serverName = $this->configString('vaulter-ai-mcp.server_name', 'vaulter-office');
+        $serverVersion = $this->configString('vaulter-ai-mcp.server_version', '0.1.0');
 
         $result = (object) [
             'resultType' => 'complete',
@@ -204,13 +214,30 @@ final readonly class McpController
         ]);
     }
 
-    private function handleToolsList(string|int $rpcId, McpPrincipal $principal): JsonResponse
+    private function handleToolsList(string|int $rpcId, McpPrincipal $principal, stdClass $meta): JsonResponse
     {
-        $tools = $this->catalog->forPrincipal($principal);
+        $target = 'com.axiomasoft/officeResourceId';
+        if (property_exists($meta, $target)) {
+            $id = $meta->{$target};
+            if (! is_string($id) || $id === '') {
+                return $this->rpcError($rpcId, -32602, 'Invalid resource identifier', 400);
+            }
+            try {
+                $list = $this->catalog->forResource($principal, $id);
+            } catch (OfficeException $e) {
+                return $this->rpcError($rpcId, -32602, $e->errorCode->value, 400);
+            }
+            $tools = $list['tools'];
+            $caps = $list['capabilities'];
+            $caps['command_permissions'] = (object) $caps['command_permissions'];
+        } else {
+            $tools = $this->catalog->forPrincipal($principal);
+        }
 
         $result = (object) [
             'resultType' => 'complete',
             'tools' => $tools,
+            ...(isset($caps) ? ['_meta' => (object) ['com.axiomasoft/officeCapabilities' => $caps]] : []),
             'cacheScope' => 'private',
             'ttlMs' => 0,
         ];
@@ -237,13 +264,14 @@ final readonly class McpController
     private function extractBearerToken(Request $request): ?string
     {
         $auth = $request->headers->get('Authorization');
-        if (! is_string($auth) || ! preg_match('/\ABearer\s+(\S+)\z/i', trim($auth), $m)) {
+        if (! is_string($auth) || preg_match('/\ABearer\s+(\S+)\z/i', trim($auth), $m) !== 1) {
             return null;
         }
 
         return $m[1];
     }
 
+    /** @param array<string, string> $headers */
     private function rpcSuccess(string|int $rpcId, stdClass $result, array $headers = []): JsonResponse
     {
         $payload = (object) [

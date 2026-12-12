@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import '../style.css'
+import { availableCommands } from '../api/capabilities'
 import { useOfficeChat, type OfficeChatCompatibleClient } from '../composables/useOfficeChat'
 import type { ChatEditorSelection, ChatPanelMessages, ChatSessionDetails, NavigateRefPayload, ResourceCapabilities } from '../api/types'
 import ProposalCard from './ProposalCard.vue'
 
 const DEFAULT_MESSAGES: ChatPanelMessages = {
   title: 'AI Ассистент',
+  readOnlyMode: 'Режим только для чтения.',
+  permissionRequired: 'Для изменений нужны дополнительные права.',
+  noSupportedCommands: 'Для этого документа нет доступных команд изменения.',
+  journalMode: 'Совместный режим.',
+  commentsAvailable: 'Можно предложить комментарий.',
+  humanApproval: 'Для применения предложения требуется подтверждение человека.',
   sessionLabel: 'Сессия:',
   newSessionFallback: 'новая',
   newSessionButton: 'Новая сессия',
@@ -97,21 +104,31 @@ const emit = defineEmits<{
 }>()
 
 const loadedCapabilities = ref<ResourceCapabilities | null>(null)
-const effectiveCapabilities = computed<ResourceCapabilities | null>(() => (
-  props.resourceCapabilities ?? loadedCapabilities.value
-))
+const effectiveCapabilities = computed(() => {
+  const caps = props.resourceCapabilities ?? loadedCapabilities.value
+  return props.resourceIds[0] && caps?.resource_id !== props.resourceIds[0] ? null : caps
+})
+const commands = computed(() => effectiveCapabilities.value ? availableCommands(effectiveCapabilities.value) : [])
+const unavailableReason = computed(() => {
+  const caps = effectiveCapabilities.value
+  if (!caps || commands.value.length) return null
+  return caps.unavailable_reason ?? (caps.read_only || caps.write_mode === 'read_only' ? 'read_only' : 'no_supported_commands')
+})
 
-async function refreshResourceCapabilities(resourceId: string | undefined): Promise<void> {
-  if (props.resourceCapabilities !== null || !resourceId || !props.client.getCapabilities) {
+onMounted(() => {
+  watch([() => props.client, () => props.resourceIds[0], () => props.resourceCapabilities], async ([client, id, explicit], _, onCleanup) => {
     loadedCapabilities.value = null
-    return
-  }
-  try {
-    loadedCapabilities.value = await props.client.getCapabilities(resourceId)
-  } catch {
-    loadedCapabilities.value = null
-  }
-}
+    if (explicit || !id || !client.getCapabilities) return
+    let current = true
+    onCleanup(() => { current = false })
+    try {
+      const caps = await client.getCapabilities(id)
+      if (current && caps.resource_id === id) loadedCapabilities.value = caps
+    } catch {
+      // Hosts without discovery can still read and chat.
+    }
+  }, { immediate: true })
+})
 
 const draftText = ref('')
 
@@ -172,7 +189,6 @@ watch(() => props.selection, (next) => {
 
 watch(() => props.resourceIds, (next) => {
   setResourceIds(next)
-  void refreshResourceCapabilities(next[0])
 }, { deep: true })
 
 watch(() => props.sessionId, async (nextId, prevId) => {
@@ -199,7 +215,6 @@ const visibleSelection = computed<ChatEditorSelection | null>(() => {
 })
 
 onMounted(async () => {
-  void refreshResourceCapabilities(props.resourceIds[0])
   if (!props.autoConnect) {
     return
   }
@@ -415,20 +430,25 @@ async function handleDecide(payload: { proposalId: string; digest: string; appro
     </div>
 
     <div
-      v-if="effectiveCapabilities && (effectiveCapabilities.read_only || effectiveCapabilities.write_mode === 'read_only')"
+      v-if="unavailableReason"
       role="status"
       class="vai-chat-panel__status-banner vaulter-ai-banner"
       data-testid="chat-mode-readonly"
+      :data-reason="unavailableReason"
     >
-      Режим только для чтения (<code>read_only</code>): правки содержимого отключены, доступны чтение и комментарии.
+      <template v-if="unavailableReason === 'permission_required'">{{ m.permissionRequired }}</template>
+      <template v-else-if="unavailableReason === 'read_only'">{{ m.readOnlyMode }}</template>
+      <template v-else>{{ m.noSupportedCommands }}</template>
     </div>
     <div
-      v-else-if="effectiveCapabilities?.write_mode === 'journal'"
+      v-else-if="effectiveCapabilities?.write_mode === 'journal' || commands.includes('text.add_comment@1') || effectiveCapabilities?.approval === 'human'"
       role="status"
       class="vai-chat-panel__status-banner vaulter-ai-banner"
-      data-testid="chat-mode-journal"
+      :data-testid="effectiveCapabilities?.write_mode === 'journal' ? 'chat-mode-journal' : 'chat-mode-snapshot'"
     >
-      Совместный режим (<code>journal</code>): используйте чтение и рецензирование предложений.
+      <span v-if="effectiveCapabilities?.write_mode === 'journal'">{{ m.journalMode }} </span>
+      <span v-if="commands.includes('text.add_comment@1')">{{ m.commentsAvailable }} </span>
+      <span v-if="effectiveCapabilities?.approval === 'human'" data-testid="chat-mode-approval">{{ m.humanApproval }}</span>
     </div>
 
     <div v-if="hasHiddenContent" class="vai-chat-panel__alert vai-chat-panel__alert--redacted vaulter-ai-banner vaulter-ai-banner--warning" data-testid="chat-redacted-banner">

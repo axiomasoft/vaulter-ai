@@ -1,3 +1,4 @@
+export { availableCommands } from './api/capabilities'
 export { createOfficeWorkspaceClient, normalizeChatSelection, OfficeWorkspaceApiError } from './api/client'
 export type {
   ChatEventSubscription,

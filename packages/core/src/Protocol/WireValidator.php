@@ -92,6 +92,51 @@ final class WireValidator
         return $this->schema;
     }
 
+    /**
+     * Build isolated v1 schemas for discovery. Enabling patches alone would leave
+     * unrelated baseline selectors and commands in the resulting alternatives.
+     *
+     * @param  list<string>  $selectors
+     * @param  list<string>  $commands
+     */
+    public function forDiscovery(array $selectors, array $commands, bool $searchCitations = false): self
+    {
+        $features = [...$selectors, ...$commands];
+        if ($searchCitations) {
+            $features[] = 'search_citations';
+        }
+        $copy = new self($this->schemaPath, features: $features);
+        $defs = $copy->schema->{'$defs'} ?? null;
+        if (! $defs instanceof stdClass) {
+            throw new RuntimeException('Office schema definitions are missing.');
+        }
+        foreach (['selector', 'readData', 'prepareInput', 'describeResult'] as $name) {
+            $definition = $defs->{$name} ?? null;
+            $branches = $definition instanceof stdClass ? ($definition->oneOf ?? null) : null;
+            if (! is_array($branches)) {
+                throw new RuntimeException("Office discovery alternatives are missing for {$name}.");
+            }
+            $read = $name === 'selector' || $name === 'readData';
+            $choices = [];
+            foreach ($branches as $branch) {
+                $ref = $branch instanceof stdClass ? ($branch->{'$ref'} ?? null) : null;
+                $choice = is_string($ref) && str_starts_with($ref, '#/$defs/')
+                    ? ($defs->{substr($ref, strlen('#/$defs/'))} ?? null)
+                    : $branch;
+                $properties = $choice instanceof stdClass ? ($choice->properties ?? null) : null;
+                $field = $properties instanceof stdClass ? ($properties->{$read ? 'kind' : 'command'} ?? null) : null;
+                $value = $field instanceof stdClass ? ($field->const ?? null) : null;
+                if (in_array($value, $read ? $selectors : $commands, true)) {
+                    $choices[] = $branch;
+                }
+            }
+            $defs->{$name} = $choices === [] ? (object) ['not' => new stdClass] : (object) ['oneOf' => $choices];
+        }
+        $defs->command = $commands === [] ? (object) ['not' => new stdClass] : (object) ['enum' => $commands];
+
+        return $copy;
+    }
+
     public function withSheetRange(): self
     {
         if ($this->sheetRange) {

@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -373,12 +373,21 @@ class OfficeClient:
             ("write_mode", str),
             ("read_only", bool),
             ("command_permissions", dict),
+            ("approval", str),
+            ("unavailable_reason", str),
         )
         malformed = (
             any(key not in data for key in required_keys)
             or data["resource_id"] != resource_id
-            or not isinstance(data["operations"], list)
+            or type(data["version"]) is not int
+            or not isinstance(data["limits"], dict)
+            or not isinstance(data["resource_type"], str)
+            or any(
+                not isinstance(data[key], list) or not all(isinstance(item, str) for item in data[key])
+                for key in ("operations", "selectors", "commands")
+            )
             or any(key in data and not isinstance(data[key], kind) for key, kind in optional_types)
+            or not all(isinstance(permission, str) for permission in data.get("command_permissions", {}).values())
             or (
                 schema_for is not None
                 and (not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"])
@@ -387,6 +396,21 @@ class OfficeClient:
         if malformed:
             raise OfficeProtocolError(status, decoded)
         return cast("dict[str, Any]", data)
+
+    @staticmethod
+    def available_commands(caps: dict[str, Any], supported: Collection[str]) -> list[str]:
+        """Only offer exact command versions supported locally and by this resource."""
+        if (
+            caps.get("version") != 1
+            or caps.get("read_only")
+            or caps.get("unavailable_reason")
+            or caps.get("write_mode", "snapshot") not in {"snapshot", "journal"}
+            or caps.get("approval", "human") not in {"human", "automatic"}
+            or "office.prepare" not in caps.get("operations", [])
+        ):
+            return []
+        known = frozenset(supported)
+        return [name for name in caps.get("commands", []) if name in known]
 
     def call(self, operation: str, payload_input: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
         envelope = {
@@ -771,6 +795,10 @@ class AsyncOfficeClient:
         schema_for: str | None = None,
     ) -> dict[str, Any] | None:
         return await self._call(OfficeClient.capabilities, resource_id, schema_for=schema_for)
+
+    @staticmethod
+    def available_commands(caps: dict[str, Any], supported: Collection[str]) -> list[str]:
+        return OfficeClient.available_commands(caps, supported)
 
     async def call(self, operation: str, payload_input: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
         return await self._call(OfficeClient.call, operation, payload_input, version=version)

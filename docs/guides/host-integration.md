@@ -78,3 +78,73 @@ collaboration journal so concurrent editors see the change.
 `axiomasoft/vaulter-ai-sheets` exposes Vaulter Sheets tables. Formula fills
 are verified after recalculation; until then verification returns
 `calculation_pending`.
+
+## Connect Laravel AI to a text resource
+
+Follow [Installation](../getting-started/installation.md) for Core, Documents,
+Laravel AI, the model connection and the queue worker. Add this entry under
+`profiles` in `config/vaulter-ai.php`.
+
+```php
+'memo' => [
+    'executor' => 'laravel-ai',
+    'provider_connection' => 'office_model',
+    'commands' => ['text.add_comment@1', 'text.replace_exact@1'],
+    'approval' => 'human',
+    'revision' => 'memo-1',
+],
+```
+
+Choose `memo` in the host's authenticated `CallContextResolver`. For a known
+document, use the same context as the executor to inspect the available tools.
+
+```php
+use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
+
+$caps = app(OfficeCapabilities::class)->forResource($context, $documentId);
+$canComment = in_array('text.add_comment@1', $caps['commands'], true);
+```
+
+A snapshot writer with both permissions can suggest a replacement or a
+comment. A commenter can suggest only a comment. A live journal also needs a
+ready collaboration owner for replacements. With only Documents installed,
+comments still work there. A resource in `read_only` mode allows neither.
+Review buttons use the proposal's own `can_approve` and `can_reject` flags.
+
+## Discover actions in clients
+
+Request `GET /api/vaulter-ai/v1/capabilities?resource_id=memo-1` for the
+current actor. The v1 response adds two optional fields. When commands are
+available, `approval` is `human` or `automatic`. For an empty command list,
+`unavailable_reason` explains why.
+
+| Reason | What to show |
+| --- | --- |
+| `permission_required` | Additional rights are required. |
+| `read_only` | Changes are disabled for this resource. |
+| `no_supported_commands` | No supported action is available. |
+| `draft_unavailable` | MCP cannot draft with this token or approval policy. |
+
+Use `command_permissions` for each returned version, `selectors` for reads
+and `limits` to bound row, byte and range requests. Request
+`&schema_for=office.prepare` only when listed under `operations`. The schema
+includes only command versions available on this resource. Recheck after a
+resource, profile or access change. Each call checks authorization again.
+
+- In Vue, use `availableCommands(caps, ['text.add_comment@1'])` from
+  `@vaulter/ai-vue`. ChatPanel checks the first selected resource.
+- In Python, use `client.available_commands(caps, ['text.add_comment@1'])`.
+  Both helpers intersect exact command versions. Ignore unfamiliar optional
+  fields and keep reading supported selectors if no command matches.
+- For MCP `tools/list`, add `"com.axiomasoft/officeResourceId": "memo-1"` to
+  the usual `params._meta`. Read `result._meta["com.axiomasoft/officeCapabilities"]`
+  and the filtered tools. Drafts require `office.read`, `office.draft` and
+  human approval. MCP never offers direct commit. Omit the resource key for
+  the profile-wide catalog. A legacy server can omit the result metadata.
+
+Upgrade Core before MCP, then roll out clients. Older servers can omit the
+new fields. Never infer automatic approval from their absence. To roll back,
+remove unsupported command versions from the profile, increment its revision,
+use the profile-wide catalog and roll back MCP before Core. No migration is
+needed. The shared [contract cases](../../tests/Fixtures/resource-capabilities-v1.json)
+cover all three roles and modes without Sheets.

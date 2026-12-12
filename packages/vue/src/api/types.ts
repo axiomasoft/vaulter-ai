@@ -9,6 +9,8 @@ export interface ResourceCapabilities {
   selectors: string[]
   commands: string[]
   command_permissions?: Record<string, string>
+  approval?: string
+  unavailable_reason?: string
   operations: string[]
   limits: {
     read_max_rows: number
@@ -481,6 +483,12 @@ export interface ProposalReviewPanelMessages {
 }
 
 export interface ChatPanelMessages {
+  readOnlyMode?: string
+  permissionRequired?: string
+  noSupportedCommands?: string
+  journalMode?: string
+  commentsAvailable?: string
+  humanApproval?: string
   title: string
   sessionLabel: string
   newSessionFallback: string

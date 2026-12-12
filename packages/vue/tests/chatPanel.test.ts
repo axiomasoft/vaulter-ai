@@ -763,9 +763,9 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
           write_mode: writeMode,
           read_only: writeMode === 'read_only',
           selectors: ['text_outline', 'text_block'],
-          commands: writeMode === 'read_only' ? ['text.add_comment@1'] : [],
-          command_permissions: { 'text.add_comment@1': 'comment' },
-          operations: ['office.search', 'office.read'],
+          commands: writeMode === 'read_only' ? [] : ['text.add_comment@1'],
+          command_permissions: writeMode === 'read_only' ? undefined : { 'text.add_comment@1': 'comment' },
+          operations: writeMode === 'read_only' ? ['office.read'] : ['office.read', 'office.prepare'],
           limits: { read_max_rows: 20, read_max_bytes: 16384, range_max_cells: null },
         }
       },
@@ -827,7 +827,7 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
         read_only: false,
         selectors: ['text_outline', 'text_block'],
         commands: ['text.add_comment@1'],
-        operations: ['office.search', 'office.read'],
+        operations: ['office.read', 'office.prepare'],
         limits: { read_max_rows: 20, read_max_bytes: 16384, range_max_cells: null },
       },
     })

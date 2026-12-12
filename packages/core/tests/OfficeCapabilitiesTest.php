@@ -124,6 +124,22 @@ test('OfficeCapabilities computes profile and per-resource capabilities with ACL
         ->and($editorDoc['limits']['range_max_cells'])->toBeNull();
 });
 
+test('an explicit resource lock wins even with a permissive host write capability', function (): void {
+    config()->set('vaulter-ai.profiles.default', [
+        'executor' => 'laravel-ai',
+        'approval' => 'automatic',
+        'commands' => ['text.replace_exact@1'],
+    ]);
+    [$editor, , $directory] = bindCapabilitiesDirectory($this);
+    $office = app(OfficeCapabilities::class);
+    expect($office->forResource($editor, 'doc-1')['approval'])->toBe('automatic');
+    $directory->put('61', 'default', 'user/editor', new ResourceEntry('doc-1', ResourceType::Text, 'Contract', 'read_only'), ['view', 'edit']);
+    $locked = $office->forResource($editor, 'doc-1');
+    expect($locked['commands'])->toBe([])
+        ->and($locked['unavailable_reason'])->toBe('read_only')
+        ->and($locked)->not->toHaveKey('approval');
+});
+
 test('GET /capabilities enforces headers, schema_for filtering, duplicate query guards, and ACL', function (): void {
     config()->set('vaulter-ai-sheets.range_read.enabled', true);
     config()->set('vaulter-ai-sheets.range_read.max_cells', 100);
