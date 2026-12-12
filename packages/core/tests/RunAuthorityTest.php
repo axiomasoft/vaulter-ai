@@ -5,13 +5,17 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
+use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\RunDelegationStoreInterface;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
+use Vaulter\Ai\Core\Operations\DispatchOfficeOperation;
+use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\CacheRunDelegations;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\Runs;
@@ -122,4 +126,41 @@ test('a completed run and an unbound subagent cannot start new work in an option
             ->and($text->call(OfficeOperation::Describe, ['command' => 'text.replace_exact@1'], $context)->errorCode)->toBe(ErrorCode::ResourceUnavailable);
     }
     expect($text->call(OfficeOperation::Read, $read, $human)->ok)->toBeTrue();
+});
+
+test('only the host may resume the exact approved step and verify its original receipt', function (): void {
+    Bus::fake([DispatchApprovedCommand::class]);
+    $text = new TextCommandFixture($this->app, automatic: false);
+    $human = $text->context;
+    $id = $text->node->id;
+    $agent = delegatedOfficeContext($human, [], [$id => ['text.replace_exact@1']]);
+    $runId = $agent->attributes['office_run_id'];
+    $read = $text->call(OfficeOperation::Read, ['selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42']], $agent);
+    $draft = $text->call(OfficeOperation::Prepare, [
+        'command' => 'text.replace_exact@1', 'read_token' => $read->result->read_token,
+        'arguments' => (object) ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+    ], $agent)->result;
+    $coordinator = app(StepCommitCoordinator::class);
+    $start = $coordinator->executeOrResume($agent, $runId, $id, $draft->proposal_id, $draft->digest, 'approved-recovery');
+    expect($start['response']->errorCode)->toBe(ErrorCode::ApprovalRequired);
+    app(ResolveProposal::class)->resolve(
+        new CommandScope($agent, $id, 'approved-recovery'), $draft->proposal_id, $draft->digest, $human, true,
+    );
+    expect($text->call(OfficeOperation::Commit, $text->commitInput($draft, 'approved-recovery'), $agent)->ok)->toBeFalse();
+    $recovered = $coordinator->resumeStep($agent, $runId, $start['step']->stepId);
+    $receipt = $recovered['step']->receiptId;
+    expect($recovered['response']->ok)->toBeTrue()
+        ->and($receipt)->toBeString()
+        ->and($text->call(OfficeOperation::Verify, ['receipt_id' => $receipt, 'mode' => 'at_commit'], $agent)->ok)->toBeFalse();
+    app(RunDelegationStoreInterface::class)->revoke($human->tenantId, $runId);
+    $again = $coordinator->resumeStep($agent, $runId, $start['step']->stepId);
+    $proof = fn (string $receiptId, string $mode) => DispatchOfficeOperation::forStep(
+        app(Office::class), $agent, $again['step'],
+        new OfficeRequest(1, OfficeOperation::Verify, (object) ['resource_id' => $id, 'receipt_id' => $receiptId, 'mode' => $mode]),
+    );
+    expect($again['response']->ok)->toBeTrue()
+        ->and($again['step']->receiptId)->toBe($receipt)
+        ->and($proof($receipt, 'at_commit')->ok)->toBeTrue()
+        ->and($proof($receipt, 'current')->ok)->toBeFalse()
+        ->and($proof('other-receipt', 'at_commit')->ok)->toBeFalse();
 });

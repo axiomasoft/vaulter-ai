@@ -24,6 +24,7 @@ use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Operations\DispatchOfficeOperation;
 use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
@@ -387,7 +388,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             }
 
             $startedAt = hrtime(true);
-            $response = $this->office->handle($context, new OfficeRequest(
+            $response = DispatchOfficeOperation::forStep($this->office, $context, $step, new OfficeRequest(
                 version: 1,
                 operation: OfficeOperation::Verify,
                 input: (object) [

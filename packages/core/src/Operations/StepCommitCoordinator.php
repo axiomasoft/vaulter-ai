@@ -320,7 +320,7 @@ final readonly class StepCommitCoordinator
             return $this->dispatchCommit($context, $step, $resourceId, $proposalId, $effectiveDigest, $startedAt);
         }
 
-        $statusResponse = $this->office->handle($context, new OfficeRequest(
+        $statusResponse = DispatchOfficeOperation::forStep($this->office, $context, $step, new OfficeRequest(
             version: 1,
             operation: OfficeOperation::Status,
             input: (object) [
@@ -438,7 +438,7 @@ final readonly class StepCommitCoordinator
         int $startedAt,
     ): array {
         $commandId = $step->commandId ?? throw OfficeException::temporarilyUnavailable();
-        $commitResponse = $this->office->handle($context, new OfficeRequest(
+        $commitResponse = DispatchOfficeOperation::forStep($this->office, $context, $step, new OfficeRequest(
             version: 1,
             operation: OfficeOperation::Commit,
             input: (object) [

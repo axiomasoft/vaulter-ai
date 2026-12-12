@@ -32,6 +32,7 @@ use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Operations\DispatchOfficeOperation;
 use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\DefaultProposalApprovalPolicy;
@@ -696,12 +697,15 @@ final readonly class OfficeWorkspaceService
 
     private function ensureAtCommitVerified(CallContext $initiator, string $runId, string $resourceId, string $receiptId): void
     {
-        if ($this->hasVerifiedReceipt($this->runs->listSteps($initiator, $runId), $receiptId)) {
+        $steps = $this->runs->listSteps($initiator, $runId);
+        if ($this->hasVerifiedReceipt($steps, $receiptId)) {
             return;
         }
 
         $startedAt = hrtime(true);
-        $response = $this->office->handle($initiator, new OfficeRequest(
+        $commit = array_find($steps, static fn (OfficeRunStep $step): bool => $step->operation === OfficeOperation::Commit
+            && $step->resourceId === $resourceId && $step->receiptId === $receiptId);
+        $response = DispatchOfficeOperation::forStep($this->office, $initiator, $commit, new OfficeRequest(
             version: 1,
             operation: OfficeOperation::Verify,
             input: (object) [

@@ -9,6 +9,7 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
+use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -39,6 +40,21 @@ final readonly class DispatchOfficeOperation implements Office
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
     {
+        return $this->dispatch($context, $request, null);
+    }
+
+    /** @internal Host reconciliation only. Neither HTTP nor model requests can supply a step. */
+    public static function forStep(Office $office, CallContext $context, ?OfficeRunStep $step, OfficeRequest $request): OfficeResponse
+    {
+        if ($office instanceof self && $step !== null && isset($context->attributes['office_run_id'])) {
+            return $office->dispatch($context, $request, $step);
+        }
+
+        return $office->handle($context, $request);
+    }
+
+    private function dispatch(CallContext $context, OfficeRequest $request, ?OfficeRunStep $step): OfficeResponse
+    {
         if ($request->version !== 1) {
             return $this->errorMapper->toResponse($request->operation, ErrorCode::UnsupportedVersion, 1);
         }
@@ -58,12 +74,12 @@ final readonly class DispatchOfficeOperation implements Office
                 throw OfficeException::resourceUnavailable();
             }
 
-            if ($request->operation === OfficeOperation::Commit && ($context->attributes['office_subagent'] ?? false) === true) {
+            if ($step !== null) {
+                ($this->authority ?? throw OfficeException::resourceUnavailable())->assertRecovery($context, $step, $request);
+            } elseif ($request->operation === OfficeOperation::Commit && ($context->attributes['office_subagent'] ?? false) === true) {
                 throw new OfficeException(ErrorCode::ApprovalRequired);
-            }
-
-            // Prepare also has direct staging callers (chat and bound MCP).
-            if ($request->operation !== OfficeOperation::Prepare) {
+            } elseif ($request->operation !== OfficeOperation::Prepare) {
+                // Prepare also has direct staging callers (chat and bound MCP).
                 $this->authority?->authorize($context, $request);
             }
 

@@ -19,6 +19,7 @@ use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Operations\CommandResult;
 use Vaulter\Ai\Core\Operations\Commit;
+use Vaulter\Ai\Core\Operations\DispatchOfficeOperation;
 use Vaulter\Ai\Core\Persistence\ApprovedDispatches;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
@@ -107,7 +108,7 @@ final class DispatchApprovedCommand implements ShouldQueue
                     $linkedRun = $commitStep !== null ? $runs->findInScope($context, $commitStep->runId) : null;
                     if ($office !== null && $linkedRun !== null && ! in_array($linkedRun->channel, ['agentools', 'chat'], true)) {
                         $startedAt = hrtime(true);
-                        $verifyResponse = $office->handle($context, new OfficeRequest(1, OfficeOperation::Verify, (object) [
+                        $verifyResponse = DispatchOfficeOperation::forStep($office, $context, $commitStep, new OfficeRequest(1, OfficeOperation::Verify, (object) [
                             'resource_id' => $scope->resourceId,
                             'receipt_id' => $outcome->receiptId,
                             'mode' => 'at_commit',

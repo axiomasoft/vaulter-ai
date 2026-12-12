@@ -15,9 +15,11 @@ use Vaulter\Ai\Core\Contracts\RunDelegationStoreInterface;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\OfficeRequest;
+use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\RunMandate;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -153,8 +155,47 @@ final readonly class RunAuthority
         return [
             'run_id' => $mandate->grant->runId,
             'fingerprint' => $mandate->fingerprint(),
+            'delegation_hash' => hash('sha256', $mandate->grant->delegationId),
             'sources' => array_map(static fn (Marker $marker): array => $marker->toArray(), $mandate->sources),
         ];
+    }
+
+    /**
+     * Only the host can reconcile a recorded command. A receipt can outlive
+     * the grant, while Commit rechecks the full mandate before any new effect.
+     */
+    public function assertRecovery(CallContext $context, OfficeRunStep $step, OfficeRequest $request): void
+    {
+        $delegation = $context->attributes['office_delegation_id'] ?? null;
+        if (($context->attributes['office_run_id'] ?? null) !== $step->runId || ! is_string($delegation) || $delegation === '') {
+            throw OfficeException::resourceUnavailable();
+        }
+        $saved = $this->app->make(Runs::class)->findStep($context, $step->runId, $step->stepId);
+        $input = $request->input;
+        if ($saved === null || $saved->operation !== OfficeOperation::Commit || $saved->resourceId === null
+            || $saved->resourceId !== ($input->resource_id ?? null) || $saved->proposalId === null || $saved->commandId === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+        $proposal = $this->app->make(Proposals::class)->find($context, $saved->resourceId, $saved->proposalId);
+        $binding = $proposal?->plan->preconditions[self::BINDING] ?? null;
+        if ($proposal === null || ! is_array($binding) || ($binding['run_id'] ?? null) !== $step->runId
+            || ($binding['delegation_hash'] ?? null) !== hash('sha256', $delegation)
+            || $proposal->plan->approval !== ApprovalMode::Human
+            || ($saved->resumeInput['digest'] ?? null) !== $proposal->plan->digest) {
+            throw OfficeException::resourceUnavailable();
+        }
+
+        $sameIntent = match ($request->operation) {
+            OfficeOperation::Commit => $saved->commandId === ($input->command_id ?? null)
+                && $saved->proposalId === ($input->proposal_id ?? null) && $proposal->plan->digest === ($input->digest ?? null),
+            OfficeOperation::Status => $saved->commandId === ($input->command_id ?? null),
+            OfficeOperation::Verify => $saved->receiptId !== null && $saved->receiptId === ($input->receipt_id ?? null)
+                && ($input->mode ?? null) === 'at_commit',
+            default => false,
+        };
+        if (! $sameIntent || ($proposal->decision === 'approved' && $proposal->decisionCommandId !== $saved->commandId)) {
+            throw OfficeException::resourceUnavailable();
+        }
     }
 
     public function assertPlan(CallContext $context, PreparedPlan $plan): void
