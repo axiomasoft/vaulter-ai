@@ -947,3 +947,33 @@ test('chat refuses a retention, cursor, resource list or selection outside its b
     }
     expect($this->app->make(OfficeDatabase::class)->query('ai_chat_messages')->count())->toBe(0);
 });
+
+test('a provider outage before preparation shows a safe manual fallback without dispatching a write', function (): void {
+    Bus::fake([ExecuteChatRun::class, DispatchApprovedCommand::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $id = $chat->post($context, $session, 'outage', 'Prepare a change', [$fixture->node->id]);
+    $offline = new ScriptedChatLlm(static function (array $messages) use ($fixture): iterable {
+        if (count($messages) === 1) {
+            yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+                'resource_id' => $fixture->node->id, 'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+            ], JSON_THROW_ON_ERROR)];
+
+            return;
+        }
+
+        throw OfficeException::temporarilyUnavailable('provider details must remain private');
+    });
+    expect(app(ChatTurn::class)->execute($context, $id, $offline))->toBe(5);
+    $events = $chat->events($context, $session, 0);
+    $view = $chat->show($context, $session);
+    expect(end($events)['data']['reason'])->toBe('provider_unavailable')
+        ->and($view['live_fragments'][0]['reason'])->toBe('provider_unavailable')
+        ->and(json_encode([$events, $view]))->not->toContain('provider details')
+        ->and(app(OfficeDatabase::class)->query('ai_proposals')->count())->toBe(0)
+        ->and(app(OfficeDatabase::class)->query('ai_owner_routes')->count())->toBe(0)
+        ->and($chat->cancel($context, $session, $id))->toBe('cancelled');
+    Bus::assertNotDispatched(DispatchApprovedCommand::class);
+});

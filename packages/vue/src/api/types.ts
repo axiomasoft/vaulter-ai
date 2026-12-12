@@ -347,6 +347,7 @@ export interface ChatSnapshotFragment {
   seqs: number[]
   text: string
   interrupted: boolean
+  reason?: 'provider_unavailable'
   hidden: boolean
 }
 

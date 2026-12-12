@@ -437,7 +437,7 @@ final readonly class ChatWorkspace
         return [$scope, $normalizedSelection, $digest];
     }
 
-    /** @return array{session_id:string, state:string, profile_revision:string, last_seq:int, provider:array{configured:bool, connection:string, driver:?string, model:?string, hint:?string}, runs:list<array<string,mixed>>, tool_calls:list<array<string,mixed>>, messages:list<array<string,mixed>>, next_before:?string, live_fragments:list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool}>} */
+    /** @return array{session_id:string, state:string, profile_revision:string, last_seq:int, provider:array{configured:bool, connection:string, driver:?string, model:?string, hint:?string}, runs:list<array<string,mixed>>, tool_calls:list<array<string,mixed>>, messages:list<array<string,mixed>>, next_before:?string, live_fragments:list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool, reason?:string}>} */
     public function show(CallContext $context, string $sessionId, ?string $before = null): array
     {
         return $this->db->transaction(function () use ($context, $sessionId, $before): array {
@@ -772,7 +772,7 @@ final readonly class ChatWorkspace
      * @param  list<string>  $runIds
      * @param  array<string, true>  $completedAssistantRuns
      * @param  array<string, ResourceEntry>  $allowed
-     * @return list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool}>
+     * @return list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool, reason?:string}>
      */
     private function liveFragments(CallContext $context, string $sessionId, int $lastSeq, array $runIds, array $completedAssistantRuns, array $allowed): array
     {
@@ -811,6 +811,12 @@ final readonly class ChatWorkspace
             $fragment['seqs'][] = $seq;
             $fragment['text'] .= $text;
             $fragment['interrupted'] = ! $hidden && $type === 'assistant.interrupted';
+            if ($fragment['interrupted']) {
+                $data = $this->eventPayload($context, $sessionId, $row, $seq, $type, $scope);
+                if (($data['reason'] ?? null) === 'provider_unavailable') {
+                    $fragment['reason'] = 'provider_unavailable';
+                }
+            }
         }
         if ($fragment !== null) {
             $fragments[] = $fragment;

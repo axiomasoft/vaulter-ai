@@ -44,7 +44,7 @@
         "scheduler"
       ],
       "executor": "laravel-ai",
-      "test_suites": ["laravel-ai", "stand-php", "browser", "python-remote"]
+      "test_suites": ["laravel-ai", "stand-php", "executor-parity", "browser", "python-remote"]
     },
     "ai-text-review": {
       "description": "AI SDK text proposals and the Editor Pro Review mirror with snapshot documents.",
@@ -142,7 +142,7 @@
         "scheduler"
       ],
       "executor": "agentools",
-      "test_suites": ["agentools", "stand-php", "browser", "python-remote"]
+      "test_suites": ["agentools", "stand-php", "executor-parity", "browser", "python-remote"]
     },
     "ai-sheets": {
       "description": "Isolated AI SDK core + documents + sheets + Laravel AI executor + Node runtime.",

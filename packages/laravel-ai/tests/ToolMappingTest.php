@@ -347,3 +347,16 @@ test('a scoped Laravel AI tool for a commenter only describes and prepares comme
     ])), true, flags: JSON_THROW_ON_ERROR);
     expect($result['ok'])->toBeTrue();
 });
+
+test('a resource-bound executor excludes search and refuses an out-of-scope document before reading', function (): void {
+    $text = new TextCommandFixture($this->app);
+    $tools = [];
+    foreach (app(LaravelOfficeExecutor::class)->toolsFor($text->context, resourceIds: ['another-document']) as $tool) {
+        $tools[$tool->name()] = $tool;
+    }
+    expect($tools)->not->toHaveKeys(['office_search', 'office_prepare']);
+    $reply = json_decode($tools['office_read']->handle(new Request([
+        'resource_id' => $text->node->id, 'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+    ])), true, flags: JSON_THROW_ON_ERROR);
+    expect($reply['error']['code'])->toBe('resource_unavailable');
+});

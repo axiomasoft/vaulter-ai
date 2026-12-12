@@ -159,3 +159,33 @@ remove unsupported command versions from the profile, increment its revision,
 use the profile-wide catalog and roll back MCP before Core. No migration is
 needed. The shared [contract cases](../../tests/Fixtures/resource-capabilities-v1.json)
 cover all three roles and modes without Sheets.
+
+### Comparing executors and protocol clients
+
+Install one executor for each worker. The two isolated text profiles use
+`tests/consumers/office/tests/executor-parity-v1.json` and a scripted provider.
+Both request one block, `p42`, and prepare `text.replace_exact@1` under
+`edit` permission. A rejection leaves the document intact. Approval by a
+reviewer binds a single owner command. Read the resulting receipt and verify
+it with `mode=at_commit` before reporting a successful change.
+
+| Client | Schema and execution |
+| --- | --- |
+| Laravel AI | Native typed properties or the optional JSON string envelope. A resource-bound tool excludes search and checks each target. |
+| AgenTools | Versioned descriptors and a scoped ToolPort. Replay checks the current resource and permission before returning a stored result. |
+| MCP | Read and draft scopes, human-only decisions through the host, no direct commit tool. Follow the proposal status for the assigned command ID. |
+| Python | HTTP discovery and Office operations. After a human decision, resume with the command ID assigned by the server. |
+
+The prepare fields are `resource_id`, `command`, `read_token` and `arguments`.
+Use discovery and describe for command-specific arguments. The text profiles
+enable only the replacement command. Comments require a host-enabled
+`text.add_comment@1` and comment permission. Formula commands require the
+Sheets adapter, and the chosen version must be in the local client and
+the resource catalog. Use the JSON string adapter for richer model schemas
+that cannot be expressed in the native tool format.
+
+If the provider disconnects before preparation, a scoped
+`assistant.interrupted` event carries `reason=provider_unavailable`.
+Cancel the pending request before continuing manually in the editor.
+Credentials and provider messages stay outside the event. When removing an
+executor, keep the Office SDK available for status, verification and review.

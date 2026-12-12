@@ -104,7 +104,11 @@ final readonly class OfficeToolPort implements ToolPort
         }
 
         $operation = OfficeOperation::fromToolName($tool);
-        $descriptor = $this->descriptors->descriptor($tool);
+        try {
+            $descriptor = $this->descriptors->descriptor($tool);
+        } catch (OfficeException) {
+            $descriptor = null;
+        }
         if ($operation === null || $descriptor === null) {
             return ToolExecutionResult::failure(new ToolError(
                 'vaulter.not_found.resource_unavailable',
@@ -115,18 +119,27 @@ final readonly class OfficeToolPort implements ToolPort
             ));
         }
 
+        // A port scoped to resources must not reach any other resource the caller can access,
+        // and search could only surface such resources, so it is refused too.
+        if ($this->scopedResourceIds !== null) {
+            $resourceId = $arguments['resource_id'] ?? null;
+            if ($operation === OfficeOperation::Search || ! is_string($resourceId)
+                || ! in_array($resourceId, $this->scopedResourceIds, true)) {
+                return $this->toToolResult($this->errorMapper->toResponse($operation, ErrorCode::ResourceUnavailable));
+            }
+        }
         $profile = $this->policy->profile($this->context);
         $input = $this->toStdClass($arguments);
         if ($operation === OfficeOperation::Prepare && $this->runId !== null) {
             $replayed = $this->replayPreparedStepIfPresent($input, $idempotencyKey);
             if ($replayed !== null) {
-                return $replayed;
+                return $this->authorizeReplay($operation, $input, $replayed);
             }
         }
         if ($operation === OfficeOperation::Read && $this->runId !== null) {
             $replayedRead = $this->replayReadStepIfPresent($input, $idempotencyKey);
             if ($replayedRead !== null) {
-                return $replayedRead;
+                return $this->authorizeReplay($operation, $input, $replayedRead);
             }
         }
 
@@ -163,15 +176,6 @@ final readonly class OfficeToolPort implements ToolPort
             return $this->toToolResult($this->errorMapper->toResponse($operation, $exception->errorCode));
         }
 
-        // A port scoped to resources must not reach any other resource the caller can access,
-        // and search could only surface such resources, so it is refused too.
-        if ($this->scopedResourceIds !== null) {
-            $resourceId = $arguments['resource_id'] ?? null;
-            if ($operation === OfficeOperation::Search || ! is_string($resourceId)
-                || ! in_array($resourceId, $this->scopedResourceIds, true)) {
-                return $this->toToolResult($this->errorMapper->toResponse($operation, ErrorCode::ResourceUnavailable));
-            }
-        }
         if (in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)) {
             $command = $arguments['command'] ?? null;
             if (! is_string($command) || ! in_array($command, $profile->commands, true)) {
@@ -218,6 +222,19 @@ final readonly class OfficeToolPort implements ToolPort
         return $this->toToolResult($response);
     }
 
+    private function authorizeReplay(OfficeOperation $operation, stdClass $input, ToolExecutionResult $result): ToolExecutionResult
+    {
+        if (! $result->isError() && $this->context !== null) {
+            try {
+                $this->authority?->authorize($this->context, new OfficeRequest(1, $operation, $input), $this->runId);
+            } catch (OfficeException $failure) {
+                return $this->toToolResult($this->errorMapper->toResponse($operation, $failure->errorCode));
+            }
+        }
+
+        return $result;
+    }
+
     /**
      * Replay a previously persisted successful office.prepare step within the same run/action key
      * (e.g. when resuming a ScenarioRunner run after human approval) after verifying live ACL and the original input.
@@ -261,8 +278,10 @@ final readonly class OfficeToolPort implements ToolPort
             return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::IdempotencyConflict));
         }
 
-        $entry = $this->directory->findAccessible($this->context, $resourceId, 'edit');
-        if ($entry === null || ! $this->policy->allowsCommand($this->context, $entry, $command)) {
+        $descriptor = $this->officeRegistry?->command($command)?->descriptor();
+        $entry = $this->directory->findAccessible($this->context, $resourceId, $descriptor?->requiredPermission ?? 'edit');
+        if ($entry === null || ! $this->policy->allowsCommand($this->context, $entry, $command)
+            || ($descriptor !== null && $this->writeCapability?->canWrite($this->context, $entry, $descriptor) === false)) {
             return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ResourceUnavailable));
         }
 
@@ -277,6 +296,11 @@ final readonly class OfficeToolPort implements ToolPort
         }
         if (! $this->policy->profile($this->context)->acceptsHostRevision($proposal->hostPolicyRevision, $this->context)) {
             return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ScopeChanged));
+        }
+        try {
+            $this->authority?->assertPlan($this->context, $proposal->plan);
+        } catch (OfficeException $failure) {
+            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, $failure->errorCode));
         }
         $readToken = $input->read_token ?? null;
         if (! is_string($readToken) || $proposal->readTokenHashHex === null

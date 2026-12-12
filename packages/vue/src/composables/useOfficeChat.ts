@@ -28,6 +28,7 @@ export interface ChatLiveFragment {
   text: string
   seqs: number[]
   interrupted: boolean
+  reason?: 'provider_unavailable'
   hidden: boolean
   finished: boolean
 }
@@ -404,6 +405,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       }
 
       case 'assistant.interrupted': {
+        const cause = event.data.reason === 'provider_unavailable' ? { reason: 'provider_unavailable' as const } : {}
         if (eventRunId) {
           interruptedByRun.value = { ...interruptedByRun.value, [eventRunId]: true }
         }
@@ -411,7 +413,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         liveFragments.value = liveFragments.value.map((frag, idx) => {
           if (idx === liveFragments.value.length - 1 && frag.run_id === eventRunId && !frag.hidden) {
             markedExisting = true
-            return { ...frag, interrupted: true }
+            return { ...frag, ...cause, interrupted: true }
           }
           return frag
         })
@@ -425,6 +427,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
               text: '',
               seqs: event.seq !== null ? [event.seq] : [],
               interrupted: true,
+              ...cause,
               hidden: false,
               finished: false,
             },

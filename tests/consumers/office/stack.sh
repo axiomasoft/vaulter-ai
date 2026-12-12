@@ -322,6 +322,7 @@ host_composer = {
 py_dst = run_dir / 'python'
 shutil.copytree(repo_root / 'clients' / 'python', py_dst / 'clients' / 'python', dirs_exist_ok=True, symlinks=False)
 shutil.copy2(stand_dir / 'tests' / 'remote_client.py', py_dst / 'tests' / 'remote_client.py')
+shutil.copy2(stand_dir / 'tests' / 'executor-parity-v1.json', py_dst / 'tests' / 'executor-parity-v1.json')
 
 images_map: dict[str, str] = {}
 for item in image_items:

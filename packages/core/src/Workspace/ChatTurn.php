@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Workspace;
 
+use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Context;
 use Throwable;
@@ -11,6 +12,7 @@ use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\LlmPort;
 use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -19,6 +21,7 @@ use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
 
+/** @phpstan-import-type LlmEvent from LlmPort */
 final readonly class ChatTurn
 {
     private const int MAX_TOOL_CALLS = 32;
@@ -205,7 +208,21 @@ final readonly class ChatTurn
                 $this->authority->checkSources($context, $mandate);
             }
             $hasUsage = false;
-            $stream = $llm->stream($messages, $this->tools->catalog($context, $scope), $profile, $cancelled);
+            $unavailable = function () use ($context, $session, $runId, $lease, $scope, $messages): void {
+                // A failed follow-up answer says nothing about an earlier write.
+                if (array_intersect(['office_prepare', 'office_commit'], array_column($messages, 'name')) !== []) {
+                    return;
+                }
+                $this->db->transaction(function () use ($context, $session, $runId, $lease, $scope): void {
+                    $this->ledger->lockRun($context, $runId, $lease);
+                    if (! $this->chat->cancellationRequested($context, $runId)) {
+                        $this->chat->appendOnceForRun($context, $session, $runId, 'assistant.interrupted', [
+                            'reason' => 'provider_unavailable',
+                        ], $scope);
+                    }
+                }, $context->tenantId);
+            };
+            $stream = $this->providerEvents($llm, $messages, $this->tools->catalog($context, $scope), $profile, $cancelled, $unavailable);
             foreach ($stream as $event) {
                 if ($cancelled()) {
                     throw OfficeException::temporarilyUnavailable();
@@ -312,10 +329,39 @@ final readonly class ChatTurn
 
             // A provider disconnect must leave the turn resumable.
             $this->flushDeltaBuffer($context, $session, $runId, $lease, $scope, $deltaBuffer, $deltaBufferStartedNs);
+            $unavailable();
             break;
         }
 
         throw OfficeException::temporarilyUnavailable();
+    }
+
+    /**
+     * Report failures from the provider only. Tool and storage failures have separate recovery paths.
+     *
+     * @param  list<array<string,mixed>>  $messages
+     * @param  array<string,array<string,mixed>>  $tools
+     * @param  Closure():bool  $cancelled
+     * @param  Closure():void  $unavailable
+     * @return iterable<LlmEvent>
+     */
+    private function providerEvents(
+        LlmPort $llm, array $messages, array $tools, HostProfile $profile, Closure $cancelled, Closure $unavailable,
+    ): iterable {
+        try {
+            foreach ($llm->stream($messages, $tools, $profile, $cancelled) as $event) {
+                if ($event['type'] === 'error' && $event['code'] === ErrorCode::TemporarilyUnavailable) {
+                    throw OfficeException::temporarilyUnavailable();
+                }
+                yield $event;
+            }
+        } catch (Throwable $failure) {
+            if (! $failure instanceof OfficeException || $failure->errorCode === ErrorCode::TemporarilyUnavailable) {
+                $unavailable();
+            }
+
+            throw $failure;
+        }
     }
 
     /** @param list<string> $scope */

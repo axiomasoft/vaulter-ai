@@ -132,6 +132,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             $this->authority->checkSources($context, $mandate);
             $resourceIds = $resourceIds === [] ? $mandate->resources() : array_values(array_intersect($resourceIds, $mandate->resources()));
         }
+        $scope = $resourceIds === [] && $mandate === null ? null : $resourceIds;
         $commands = $mandate === null ? null : [];
         if ($resourceIds !== [] && $this->registry !== null && $this->directory !== null) {
             $available = [];
@@ -159,6 +160,9 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
 
         $tools = [];
         foreach (OfficeOperation::cases() as $operation) {
+            if ($scope !== null && $operation === OfficeOperation::Search) {
+                continue;
+            }
             if ($mandate !== null && ! $mandate->permits($operation)) {
                 continue;
             }
@@ -178,6 +182,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                 directory: $this->directory,
                 writeCapability: $this->writeCapability,
                 scopedCommands: $commands,
+                scopedResourceIds: $scope,
             );
         }
 

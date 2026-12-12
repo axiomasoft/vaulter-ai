@@ -331,7 +331,7 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
         state: 'verified', resource_id: 'doc-1', proposal_id: null, command_id: 'cmd-1', receipt_id: 'rcpt-1',
       }],
       messages: [],
-      live_fragments: [{ run_id: runId, seqs: [1, 2], text: 'Unfinished draft', interrupted: true, hidden: false }],
+      live_fragments: [{ run_id: runId, seqs: [1, 2], text: 'Unfinished draft', interrupted: true, reason: 'provider_unavailable', hidden: false }],
     }
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).includes('/events')) {
@@ -345,6 +345,7 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
 
     await flushPromises()
     expect(wrapper.text()).toContain('Unfinished draft')
+    expect(wrapper.get('[data-testid="chat-provider-interrupted"]').text()).toContain('продолжить вручную')
     expect(wrapper.find('[data-testid="chat-status-interrupted"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-status-verified"]').exists()).toBe(false)
 

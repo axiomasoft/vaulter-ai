@@ -45,7 +45,10 @@ final readonly class OfficeTool implements Tool
         OfficeOperation::Verify->value => ['resource_id', 'receipt_id', 'mode'],
     ];
 
-    /** @param list<string>|null $scopedCommands */
+    /**
+     * @param  list<string>|null  $scopedCommands
+     * @param  list<string>|null  $scopedResourceIds
+     */
     public function __construct(
         private OfficeOperation $operation,
         private CallContext $context,
@@ -59,6 +62,7 @@ final readonly class OfficeTool implements Tool
         private ?ResourceDirectory $directory = null,
         private ?CommandWriteCapability $writeCapability = null,
         private ?array $scopedCommands = null,
+        private ?array $scopedResourceIds = null,
     ) {}
 
     public function name(): string
@@ -132,6 +136,10 @@ final readonly class OfficeTool implements Tool
             if (! in_array($key, $allowedKeys, true)) {
                 return $this->errorMapper->toResponse($this->operation, ErrorCode::InvalidInput)->toJson();
             }
+        }
+
+        if ($this->scopedResourceIds !== null && ! in_array($rawArgs['resource_id'] ?? null, $this->scopedResourceIds, true)) {
+            return $this->errorMapper->toResponse($this->operation, ErrorCode::ResourceUnavailable)->toJson();
         }
 
         if (in_array($this->operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)) {

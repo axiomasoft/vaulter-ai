@@ -419,7 +419,7 @@ async function handleDecide(payload: { proposalId: string; digest: string; appro
       class="vai-chat-panel__status-banner vaulter-ai-banner"
       data-testid="chat-degraded-provider"
     >
-      AI-провайдер не настроен; чтение и просмотр ресурсов остаются доступны.
+      Провайдер ИИ не настроен. Откройте ресурс в редакторе и продолжите работу вручную в пределах своих прав.
     </div>
 
     <div
@@ -514,6 +514,14 @@ async function handleDecide(payload: { proposalId: string; digest: string; appro
           <template v-else>
             <div v-if="frag.interrupted" class="vai-chat-fragment__badge" data-testid="chat-interrupted-fragment-badge">
               assistant.interrupted
+            </div>
+            <div
+              v-if="frag.reason === 'provider_unavailable' && !frag.finished && frag.run_id === activeRunId && canCancelActiveRun && !currentWaitingApproval"
+              role="status"
+              data-testid="chat-provider-interrupted"
+            >
+              До подготовки предложения прервалась связь с провайдером ИИ.
+              Чтобы продолжить вручную, отмените ожидающий запрос и откройте документ в редакторе.
             </div>
             <div v-if="frag.text" class="vai-chat-fragment__text">{{ frag.text }}</div>
           </template>
