@@ -133,7 +133,11 @@ final readonly class Commit
         if (isset($proposal->plan->preconditions[RunAuthority::BINDING]) && $this->authority === null) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->authority?->assertPlan($scope->context, $proposal->plan);
+        if ($requireCurrent) {
+            $this->authority?->assertPlan($scope->context, $proposal->plan);
+        } else {
+            $this->authority?->assertRejection($scope->context, $proposal->plan);
+        }
         $citation = $proposal->plan->preconditions['citation'] ?? null;
         if (is_array($citation) && (! is_string($citation['resource_id'] ?? null)
             || $this->directory->findAccessible($scope->context, $citation['resource_id']) === null)) {

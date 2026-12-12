@@ -90,6 +90,14 @@ test('a commenter cannot approve a stale or withdrawn source or extend a delegat
         'run' => app(OfficeDatabase::class)->query('ai_runs')->where('run_id', $agent->attributes['office_run_id'])->update(['cancel_requested' => true]),
     };
     expect(fn () => $decision($human))->toThrow(OfficeException::class);
+    $dismiss = fn (): bool => app(ResolveProposal::class)->resolve(
+        new CommandScope($agent, $text->node->id, 'comment-1'), $plan->proposal_id, $plan->digest, $human, false,
+    );
+    if (in_array($change, ['source', 'target'], true)) {
+        expect($dismiss())->toBeTrue();
+    } else {
+        expect($dismiss)->toThrow(OfficeException::class);
+    }
     if ($change === 'revoke') {
         expect(fn () => app(OfficeWorkspaceService::class)->showProposal($human, $plan->proposal_id))->toThrow(OfficeException::class);
     }
