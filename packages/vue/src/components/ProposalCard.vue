@@ -281,7 +281,10 @@ function submitDecision(approved: boolean): void {
     </div>
 
     <p v-if="proposal.compatibility?.state === 'conflict'" role="status" data-testid="proposal-compatibility-hint">
-      Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.
+      <template v-if="proposal.diff?.kind === 'sheet_fill_formula'">
+        Перечитайте строки и сравните новый состав, значения и формулы перед подтверждением.
+      </template>
+      <template v-else>Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.</template>
       <template v-if="proposal.compatibility.reason"> ({{ proposal.compatibility.reason }})</template>
       <template v-if="proposal.compatibility.next_action === 'reread'"> [reread]</template>
     </p>

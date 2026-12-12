@@ -103,3 +103,52 @@ test('fill formula seals operand formulas from the marker-aligned read, not the 
     expect($inputs['left']['formula'] ?? null)->toBeNull()
         ->and($inputs['right']['formula'] ?? null)->toBeNull();
 });
+
+test('the review uses stable IDs after a shift and requests a new comparison when membership or values change', function (): void {
+    $fixture = new SheetCommandFixture($this->app, automatic: false);
+    $compatibility = $this->app->make(\Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility::class);
+    $prepare = function (string $scope) use ($fixture) {
+        $read = $fixture->call(OfficeOperation::Read, [
+            'selector' => (object) [
+                'kind' => 'sheet_table', 'sheet_id' => 'expenses', 'table_id' => 'costs',
+                'columns' => ['plan', 'actual', 'delta'],
+                ...($scope === 'fixed_members' ? ['row_ids' => ['r-telecom', 'r-fees']] : []),
+            ],
+        ]);
+        $result = $fixture->call(OfficeOperation::Prepare, [
+            'command' => 'sheet.fill_formula@1', 'read_token' => $read->result->read_token,
+            'arguments' => (object) [
+                'sheet_id' => 'expenses', 'table_id' => 'costs', 'scope' => $scope,
+                'destination_column_id' => 'delta',
+                'expression' => (object) ['op' => 'subtract', 'left_column_id' => 'actual', 'right_column_id' => 'plan'],
+            ],
+        ]);
+        expect($result->ok)->toBeTrue();
+
+        return app(Proposals::class)->find($fixture->context, $fixture->node->id, $result->result->proposal_id);
+    };
+    $fixed = $prepare('fixed_members');
+    $all = $prepare('current_rows');
+    $diff = app(\Vaulter\Ai\Core\Workspace\ProposalDiffBuilder::class)->build($fixed);
+    expect($diff['inputs'][1]['change'])->toMatchArray([
+        'address' => 'D4', 'before' => 77, 'expression' => '=C4-B4', 'result' => 10, 'protected' => false,
+    ]);
+    $fixture->humanInsertRowBefore('expenses', 'costs', 'r-telecom', ['plan' => 1, 'actual' => 9]);
+    expect($compatibility->incompatibility($fixture->context, $fixed))->toBeNull()
+        ->and($compatibility->incompatibility($fixture->context, $all))->toBe(\Vaulter\Ai\Core\Enums\ErrorCode::ScopeChanged);
+    $fixture->humanSetNumber('expenses', 3, 3, (object) ['number' => 120], 121);
+    expect($compatibility->incompatibility($fixture->context, $fixed))->toBe(\Vaulter\Ai\Core\Enums\ErrorCode::PreconditionFailed)
+        ->and($fixed->plan->targets)->toBe(['r-telecom', 'r-fees']);
+});
+
+test('host restrictions only disclose selected rows and malformed restrictions never open the batch', function (): void {
+    $entry = static fn (mixed $policy) => new \Vaulter\Ai\Core\Data\ResourceEntry(
+        'sheet', \Vaulter\Ai\Core\Enums\ResourceType::Sheet, 'Costs', metadata: ['protected_formula_rows' => $policy],
+    );
+    $rows = ['first', 'second'];
+    expect(\Vaulter\Ai\Sheets\Host\FormulaTargets::protectedRows(
+        $entry(['costs' => ['unrelated', 'second']]), 'costs', $rows,
+    ))->toBe(['second']);
+    expect(fn () => \Vaulter\Ai\Sheets\Host\FormulaTargets::protectedRows($entry(['costs' => null]), 'costs', $rows))
+        ->toThrow(\Vaulter\Ai\Core\Exceptions\OfficeException::class);
+});

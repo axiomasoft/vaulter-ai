@@ -62,6 +62,14 @@ export interface SheetFormulaInputRow {
   left: number | null
   right: number | null
   expected_after?: number
+  change?: {
+    address: string
+    before: string | number | boolean | null
+    expression: string
+    operator: '+' | '-'
+    result: number
+    protected: boolean
+  }
 }
 
 export interface SheetFillFormulaDiff {

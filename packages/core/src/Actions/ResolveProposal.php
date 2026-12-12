@@ -133,7 +133,8 @@ final readonly class ResolveProposal
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
 
-            if ($workspace && $approved && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
+            $formula = in_array($plan->command, ['sheet.fill_formula@1', 'sheet.fill_formula@2'], true);
+            if (($workspace || $formula) && $approved && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
                 throw new OfficeException($reason);
             }
 
