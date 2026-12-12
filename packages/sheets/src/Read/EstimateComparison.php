@@ -84,7 +84,7 @@ final readonly class EstimateComparison implements EstimateSource
             'kind' => 'sheet_ref', 'resource_id' => $id,
             'sheet_id' => $selector['sheet_id'], 'table_id' => $selector['table_id'],
             'row_id' => $changed, 'column_id' => $columns[1],
-            'revision_marker' => $marker->toArray(), 'display_value' => (string) $price,
+            'revision_marker' => $marker->toArray(), 'display_value' => $after['displays'][$changed] ?? (string) $price,
             'revision_id' => $selector['revision_id'], 'calculated_position' => $marker->position,
             'value_digest' => $after['digest'],
             'comparison' => [
@@ -100,7 +100,7 @@ final readonly class EstimateComparison implements EstimateSource
 
     /**
      * @param  array{sheet_id:string,table_id:string,row_ids:list<string>,column_ids:list<string>}  $expected
-     * @return array{marker:Marker,digest:string,values:array<string,list<int>>}
+     * @return array{marker:Marker,digest:string,values:array<string,list<int>>,displays:array<string,string>}
      */
     private function snapshot(DriveEstimateSnapshots $reader, string $id, array $expected, string $revision): array
     {
@@ -118,7 +118,7 @@ final readonly class EstimateComparison implements EstimateSource
             || ! is_array($cells) || ! array_is_list($cells) || count($cells) !== count($expected['row_ids']) * 2) {
             throw OfficeException::scopeChanged();
         }
-        $values = [];
+        $values = $displays = [];
         $offset = 0;
         foreach ($expected['row_ids'] as $row) {
             foreach ($expected['column_ids'] as $column) {
@@ -128,10 +128,13 @@ final readonly class EstimateComparison implements EstimateSource
                     throw OfficeException::scopeChanged();
                 }
                 $values[$row][] = self::number($cell->value ?? null);
+                if ($column === $expected['column_ids'][1] && is_string($cell->display_text ?? null)) {
+                    $displays[$row] = $cell->display_text;
+                }
             }
         }
 
-        return ['marker' => $marker, 'digest' => $digest, 'values' => $values];
+        return ['marker' => $marker, 'digest' => $digest, 'values' => $values, 'displays' => $displays];
     }
 
     private static function id(mixed $id): void

@@ -193,7 +193,7 @@ executor, keep the Office SDK available for status, verification and review.
 ### Review an estimate before posting a comment
 
 Use a human-approval profile with `text.add_comment@1`, the Documents adapter
-and the Sheets adapter with checkpoint-aware semantic references. Supply the
+with `lockForRelatedWrite` and the Sheets adapter with checkpoint-aware semantic references. Supply the
 IDs of two Documents checkpoints for the same workbook and generation. Keep
 both revisions available under the host's retention policy. The newer revision
 must still match the calculated workbook head. The reader needs permission to

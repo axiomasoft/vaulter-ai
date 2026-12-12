@@ -122,6 +122,9 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                 return $existing;
             }
             $assertCanCommit();
+            if (isset($citation['comparison'])) {
+                $this->lockEstimate($scope->context, $resource, $citation);
+            }
 
             $meta = $this->access->metadata($scope->context, $resource);
             $conditions = $plan->preconditions;
@@ -318,6 +321,36 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
         }
 
         return ['text_exact' => $body, 'marks' => [$commentId, $anchorDigest]];
+    }
+
+    /** @param array<string,mixed> $citation */
+    private function lockEstimate(CallContext $context, ResourceEntry $target, array $citation): void
+    {
+        $id = $citation['resource_id'] ?? null;
+        $expected = $citation['revision_marker'] ?? null;
+        $source = is_string($id) ? $this->directory->findAccessible($context, $id) : null;
+        if ($source === null || $source->resourceType !== ResourceType::Sheet || ! is_array($expected)) {
+            throw OfficeException::resourceUnavailable();
+        }
+        // The costly checkpoint comparison ran before taking these locks. Lock in
+        // node order, fence the workbook head and then read the current block.
+        $resources = [$target, $source];
+        usort($resources, static fn (ResourceEntry $a, ResourceEntry $b): int => strcmp($a->resourceId, $b->resourceId));
+        try {
+            foreach ($resources as $resource) {
+                $documents = $this->documents->in($this->access->drive($context, $resource));
+                if (! method_exists($documents, 'lockForRelatedWrite')) {
+                    throw OfficeException::unsupportedContent();
+                }
+                $documents->lockForRelatedWrite($resource->resourceId);
+            }
+            $head = $this->access->metadata($context, $source);
+            if ($head->generation !== ($expected['generation'] ?? null) || $head->stateVersion !== ($expected['position'] ?? null)) {
+                throw OfficeException::scopeChanged();
+            }
+        } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException|ProfileRestrictionException) {
+            throw OfficeException::resourceUnavailable();
+        }
     }
 
     /** @param array<string, mixed>|null $citation */
