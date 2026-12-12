@@ -41,3 +41,17 @@ test('a stale action cannot survive the final projection or a cancellation', fun
         ->and($view['resources'][0]['can_continue'])->toBeFalse()
         ->and(RunStateReducer::terminal('cancelled'))->toBeTrue();
 });
+
+test('a late command observation never reopens a settled run', function (string $stored): void {
+    foreach (['running', 'pending_dispatch'] as $status) {
+        $resource = ['status' => $status, 'resource_id' => 'doc', 'can_continue' => true];
+        $view = (new RunStateReducer)->project($stored, null, [$resource]);
+        expect($view['state'])->toBe($stored)
+            ->and($view['can_resume'])->toBeFalse()
+            ->and($view['remaining_steps'][0]['can_continue'])->toBeFalse()
+            ->and($view['resources'][0]['can_continue'])->toBeFalse();
+        $strict = (new RunStateReducer)->project($stored, RunCompletionContract::requireVerified(['doc']), [$resource]);
+        expect($strict['can_resume'])->toBeFalse()
+            ->and($strict['resources'][0]['can_continue'])->toBeFalse();
+    }
+})->with(['completed', 'rejected', 'cancelled']);

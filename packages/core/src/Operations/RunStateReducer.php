@@ -442,7 +442,14 @@ final readonly class RunStateReducer
         $state = $strict
             ? $this->strictOutcome($completion, $verified, $waiting > 0, $running || $pending, $written, $failed)
             : $this->legacyOutcome($waiting > 0, $running && $waiting === 0, $written, $failed, $pending, $stored);
-        if ($state === 'completed') {
+        // An older resource observation cannot reopen a settled run. Missing access
+        // or strict evidence still prevents displaying an unproven completion.
+        $terminal = self::terminal($stored);
+        if ($stored === 'cancelled' || $stored === 'rejected'
+            || ($stored === 'completed' && ! $failed && ! $strict)) {
+            $state = $stored;
+        }
+        if ($terminal || $state === 'completed') {
             foreach ($remaining as $index => $resource) {
                 $remaining[$index]['can_continue'] = $resources[$index]['can_continue'] = false;
             }
@@ -450,7 +457,7 @@ final readonly class RunStateReducer
 
         return [
             'state' => $state,
-            'can_resume' => in_array($state, ['queued', 'running', 'partially_applied', 'reconcile'], true),
+            'can_resume' => ! $terminal && in_array($state, ['queued', 'running', 'partially_applied', 'reconcile'], true),
             'summary' => [
                 'total_resources' => count($resources),
                 'confirmed_count' => count($confirmed),
