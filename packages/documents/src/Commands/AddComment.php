@@ -134,11 +134,13 @@ final readonly class AddComment implements OfficeCommand
         if ($snapshot->type !== 'vaulter/rich-text' || ! $snapshot->content instanceof TipTapContent) {
             throw OfficeException::unsupportedContent();
         }
-        if ($snapshot->stateVersion < $token->marker->position) {
+        $marker = $this->access->commentMarker($context, $resource, $meta);
+        if ($snapshot->epoch !== $meta->generation || $snapshot->stateVersion !== $meta->stateVersion
+            || $marker->position < $token->marker->position) {
             throw OfficeException::projectionPending();
         }
 
-        if ($estimate instanceof EstimateEvidence && $snapshot->stateVersion !== $token->marker->position) {
+        if ($estimate instanceof EstimateEvidence && ! $marker->equals($token->marker)) {
             throw OfficeException::scopeChanged();
         }
 

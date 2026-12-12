@@ -137,7 +137,11 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                 if ($meta->schemaVersion !== ($conditions['schema'] ?? null)) {
                     throw OfficeException::schemaChanged();
                 }
-                if ($meta->stateVersion < $plan->base->position) {
+                if (isset($citation['comparison']) && ($conditions['write_mode'] ?? null) !== $meta->writeMode) {
+                    throw OfficeException::scopeChanged();
+                }
+                $marker = $this->access->commentMarker($scope->context, $resource, $meta);
+                if ($marker->position < $plan->base->position) {
                     throw OfficeException::projectionPending();
                 }
 
@@ -198,7 +202,6 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
             }
 
             $receipt = (string) Str::uuid7();
-            $marker = new Marker($meta->generation, $meta->stateVersion);
             $outcome = new CommandOutcome($scope->commandId, 'committed', $receipt, $marker);
             $this->commands->record($db, $scope, $plan->proposalId, $fingerprint, $meta->documentId, $outcome);
 
@@ -255,13 +258,14 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
             if ($meta->generation > $marker->generation) {
                 throw OfficeException::generationChanged();
             }
-            if ($meta->generation < $marker->generation || $meta->stateVersion < $marker->position) {
+            $current = $this->access->commentMarker($context, $resource, $meta);
+            if ($meta->generation < $marker->generation || $current->position < $marker->position) {
                 throw OfficeException::temporarilyUnavailable();
             }
             if ((string) $receipt['document_id'] !== $meta->documentId) {
                 throw OfficeException::resourceUnavailable();
             }
-            $marker = new Marker($meta->generation, $meta->stateVersion);
+            $marker = $current;
         }
 
         $citation = is_array($evidence['citation'] ?? null) ? $evidence['citation'] : null;

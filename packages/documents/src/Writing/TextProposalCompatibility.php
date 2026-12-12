@@ -66,9 +66,11 @@ final readonly class TextProposalCompatibility implements ProposalTargetCompatib
                 return ErrorCode::UnsupportedContent;
             }
             $snapshot = $this->access->content($initiator, $resource);
-            $position = $owner instanceof LiveTextJournal
-                ? $owner->projected($initiator, $resource, $snapshot->epoch, $snapshot->stateVersion)?->position
-                : $snapshot->stateVersion;
+            $position = match (true) {
+                $estimate => $this->access->commentMarker($initiator, $resource, $meta)->position,
+                $owner instanceof LiveTextJournal => $owner->projected($initiator, $resource, $snapshot->epoch, $snapshot->stateVersion)?->position,
+                default => $snapshot->stateVersion,
+            };
             if ($position === null || $position < $plan->base->position) {
                 return ErrorCode::ProjectionPending;
             }

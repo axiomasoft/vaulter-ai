@@ -18,6 +18,7 @@ use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Schema\EditorContextSchema;
@@ -29,6 +30,7 @@ use Vaulter\Ai\Documents\Persistence\TextCommands;
 use Vaulter\Ai\Documents\Projection\ExtractedTextBlock;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Projection\TextProjectionReader;
+use Vaulter\Ai\Documents\Writing\DocumentCommentOwner;
 use Vaulter\Documents\Content\TipTap\TipTapContent;
 use Vaulter\Documents\Content\TipTap\TipTapSchema;
 use Vaulter\Documents\Data\Snapshots\DocumentSnapshot;
@@ -62,6 +64,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         private ?OfficeRegistry $registry = null,
         private ?PublicationVisibilityPolicy $publicationVisibility = null,
         private ?PublishedText $published = null,
+        private ?OwnerRoutes $routes = null,
     ) {}
 
     public function resourceType(): ResourceType
@@ -179,6 +182,11 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         $live = $this->live ?? $this->registry?->ownerFor(ReplaceExact::COMMAND, 'journal');
         if ($live instanceof LiveTextJournal) {
             $liveReceipt = $afterReceipt === null ? null : $live->receiptMarker($context, $resource, $afterReceipt);
+            if ($meta->writeMode === 'journal' && $afterReceipt !== null && $liveReceipt === null
+                && $this->routes?->byReceipt($context, $resource->resourceId, $afterReceipt)?->ownerKey === DocumentCommentOwner::KEY) {
+                $liveReceipt = $this->commands->findCommittedReceipt($context, $resource->resourceId, $afterReceipt)['marker']
+                    ?? throw OfficeException::resourceUnavailable();
+            }
             if ($liveReceipt !== null && $liveReceipt->generation !== $meta->generation) {
                 throw OfficeException::generationChanged();
             }
