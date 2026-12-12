@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Composer\Autoload\ClassLoader;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
 use Vaulter\Ai\Collaboration\Tests\Support\LiveJournalTestCase;
@@ -27,6 +28,9 @@ use Vaulter\Ai\Documents\Suggestions\ReviewReconciler;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
+use Vaulter\Configuration\TenancyOptions;
+use Vaulter\Contracts\Tenancy\HostTenantResolver;
+use Vaulter\Contracts\Tenancy\TenantResolver;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Access\ValueObjects\Subject;
@@ -43,6 +47,7 @@ use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
 use Vaulter\EditorPro\Review\EditorProReviewServiceProvider;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\Tenancy\RestoreTenantContext;
 use Vaulter\Testing\Tenancy\MutableTenantResolver;
 
 if (! class_exists(EditorProReviewServiceProvider::class)) {
@@ -598,4 +603,48 @@ it('retains the encrypted payload through expiry until the terminal mirror is de
     $this->artisan('office:prune-data')->assertSuccessful();
     expect((clone $payload)->exists())->toBeFalse()
         ->and($this->db->query(OfficeReviewNotifications::TABLE)->count())->toBe(0);
+});
+
+it('keeps reconciliation inside the caller tenant before retry and claim writes', function (): void {
+    $this->fixture->prepare();
+    $rows = $this->db->query(OfficeReviewNotifications::TABLE);
+    $rows->update(['attempts' => 10]);
+    $reconciler = app(ReviewReconciler::class);
+
+    Context::scope(function () use ($reconciler, $rows): void {
+        expect(fn () => $reconciler->run('61', 1, retryFailed: true))->toThrow(InvalidArgumentException::class)
+            ->and($reconciler->run(null, 1))->toBe(0)
+            ->and((int) $rows->value('attempts'))->toBe(10)
+            ->and(RestoreTenantContext::current())->toBe('62');
+    }, [RestoreTenantContext::CONTEXT_KEY => '62']);
+
+    Context::scope(function () use ($reconciler): void {
+        expect($reconciler->run(null, 1, retryFailed: true))->toBe(1)
+            ->and(RestoreTenantContext::current())->toBe('61');
+    }, [RestoreTenantContext::CONTEXT_KEY => '61']);
+});
+
+it('scopes an unqualified scheduled run before claiming any host-owned work', function (): void {
+    $this->fixture->prepare();
+    $host = new class implements HostTenantResolver
+    {
+        public ?string $tenant = null;
+
+        public function current(): ?string
+        {
+            return $this->tenant;
+        }
+    };
+    app()->instance(TenantResolver::class, $host);
+    app()->instance(TenancyOptions::class, new TenancyOptions(true, $host::class));
+    $reconciler = app(ReviewReconciler::class);
+    $rows = $this->db->query(OfficeReviewNotifications::TABLE);
+    foreach ([null, '62'] as $active) {
+        $host->tenant = $active;
+        expect($reconciler->run(null, 1))->toBe(0)
+            ->and($rows->value('lease_token'))->toBeNull()
+            ->and((int) $rows->value('delivered_version'))->toBe(0);
+    }
+    $host->tenant = '61';
+    expect($reconciler->run(null, 1))->toBe(1);
 });
