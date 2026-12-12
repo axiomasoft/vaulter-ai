@@ -781,7 +781,9 @@ final readonly class OfficeWorkspaceService
 
     private function canViewProposal(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal, bool $resourceViewChecked = false): bool
     {
-        return ($resourceViewChecked || $this->approvalPolicy->canView($viewer, $resource, $proposal))
+        return ($resourceViewChecked
+            ? DefaultProposalApprovalPolicy::sourcesVisible($this->directory, $viewer, $proposal)
+            : $this->approvalPolicy->canView($viewer, $resource, $proposal))
             && (! $this->container->bound(ProposalTargetVisibility::class)
                 || $this->container->make(ProposalTargetVisibility::class)->canView($viewer, $resource, $proposal));
     }

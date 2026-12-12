@@ -23,6 +23,7 @@ use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Protocol\WireValidator;
@@ -50,6 +51,7 @@ final readonly class OfficeToolPort implements ToolPort
         private ?CommandWriteCapability $writeCapability = null,
         /** @var list<string>|null A null scope delegates to the caller’s current authorization. */
         private ?array $scopedResourceIds = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     /** @param list<ResourceEntry>|null $resources */
@@ -71,6 +73,7 @@ final readonly class OfficeToolPort implements ToolPort
             runId: $runId,
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
+            authority: $this->authority,
             scopedResourceIds: $resources === null ? null : array_map(static fn (ResourceEntry $entry): string => $entry->resourceId, $resources),
         );
     }
@@ -152,6 +155,12 @@ final readonly class OfficeToolPort implements ToolPort
                 false,
                 'Office tool arguments failed schema validation.',
             ));
+        }
+
+        try {
+            $this->authority?->current($this->context, $this->runId)?->check(new OfficeRequest(1, $operation, $argsObj));
+        } catch (OfficeException $exception) {
+            return $this->toToolResult($this->errorMapper->toResponse($operation, $exception->errorCode));
         }
 
         // A port scoped to resources must not reach any other resource the caller can access,

@@ -58,6 +58,49 @@ A profile is what a caller may do. `ConfigHostPolicy` reads it from
 
 Bind your own `HostPolicy` to decide per resource instead.
 
+### Delegating an Office run
+
+Select a dedicated worker profile with `require_run_delegation => true`. Existing
+non-delegated profiles remain usable by the authenticated host. The server
+chooses the profile and resource IDs. The user's text, workbook values and
+model arguments must never supply grants.
+
+Bind `Vaulter\Ai\Core\Contracts\RunDelegationStoreInterface` to
+`Vaulter\Ai\Core\Persistence\CacheRunDelegations` or a host implementation of
+`MeteredRunDelegationStore`. The cache adapter needs a shared cache with
+distributed locks, private to the application, supporting serialized
+`RunDelegation` values. On revocation call `revoke($tenantId, $runId)`.
+
+Create a run for the authenticated human. Obtain each source marker from a
+fresh authorized read. Issue the grant outside the model request and keep its
+identifier in trusted storage separate from the run input.
+
+```php
+$grant = $store->issue($human->tenantId, $run->runId, $human, 600, [
+    'max_calls' => 8,
+    'sources' => [$budgetNodeId => ['generation' => $generation, 'position' => $position]],
+    'targets' => [$noteNodeId => ['text.add_comment@1']],
+]);
+```
+
+For a summary pass an empty `targets` array. The budget counts accepted Office
+tool requests. Provider token and cost limits still belong to the chat profile.
+The default policy intersects commands with current permissions and enforces
+human approval for delegated proposals. The agent can read named resources
+and can describe and prepare named commands. It cannot search across the
+workspace, approve or commit. Keep a separate authenticated reviewer context.
+
+Both `RunContextResolver` and `ApprovedCommandContextResolver` must resolve
+the human's current context with `attributes['office_run_id']` and
+`attributes['office_delegation_id']` set to the trusted run and grant IDs.
+Keep the same tenant, subject, project, drive, profile, role and policy revision.
+A grant lives at most 900 seconds. The proposal expires with it or earlier.
+Source ACLs, source markers, target permission, target base and the grant are
+checked on preparation, decision and before a new owner effect. Changes require
+a fresh grant and preview. Existing receipts remain owner records.
+Returning to a read-only profile and revoking outstanding grants stops new
+work. No schema change is required.
+
 ### Published text
 
 Existing profiles continue to use `publication = workspace` and the existing

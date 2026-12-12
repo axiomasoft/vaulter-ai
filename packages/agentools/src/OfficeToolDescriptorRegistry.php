@@ -8,6 +8,7 @@ use AgenTools\Contracts\ToolDescriptorRegistry;
 use AgenTools\Tool\ActionProfile;
 use AgenTools\Tool\ToolAnnotations;
 use AgenTools\Tool\ToolDescriptor;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
@@ -40,6 +41,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
         private ?CommandWriteCapability $writeCapability = null,
         private ?ResourceDirectory $directory = null,
         private ?array $scopedResources = null,
+        private ?RunAuthority $authority = null,
     ) {
         $this->descriptors = $this->buildDescriptors();
     }
@@ -53,6 +55,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
             directory: $this->directory,
+            authority: $this->authority,
             scopedResources: $resource !== null ? [$resource] : null,
         );
     }
@@ -69,6 +72,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
             directory: $this->directory,
+            authority: $this->authority,
             scopedResources: $resources,
         );
     }
@@ -80,6 +84,10 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             return null;
         }
 
+        $mandate = $this->context === null ? null : $this->authority?->current($this->context);
+        if ($mandate !== null && ! $mandate->permits($canonical)) {
+            return null;
+        }
         if ($canonical === OfficeOperation::Search && ($this->scopedResources !== null || $this->resource !== null)) {
             return null;
         }

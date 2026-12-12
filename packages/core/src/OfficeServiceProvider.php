@@ -48,6 +48,7 @@ use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\PublicationProfiles;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\SearchPages;
 use Vaulter\Ai\Core\Persistence\SystemClock;
@@ -103,6 +104,7 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scoped(Proposals::class);
         $this->app->scoped(OwnerRoutes::class);
         $this->app->scoped(Runs::class);
+        $this->app->scoped(RunAuthority::class);
 
         $this->app->scoped(HostPolicy::class, ConfigHostPolicy::class);
         $this->app->scopedIf(ProposalApprovalPolicy::class, DefaultProposalApprovalPolicy::class);

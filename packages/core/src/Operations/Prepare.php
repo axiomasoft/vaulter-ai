@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Operations;
 
 use Closure;
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
@@ -20,6 +22,7 @@ use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -34,6 +37,7 @@ final readonly class Prepare
         private ?CommandWriteCapability $writeCapability = null,
         private ?ProposalSuggestionPort $suggestions = null,
         private ?ConfigRepository $config = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -49,6 +53,7 @@ final readonly class Prepare
      */
     public function stage(CallContext $context, OfficeRequest $request): Closure
     {
+        $mandate = $this->authority?->authorize($context, $request);
         $input = $request->input;
         $name = $input->command ?? null;
         $resourceId = $input->resource_id ?? null;
@@ -86,22 +91,36 @@ final readonly class Prepare
         if ($this->registry->owner($draft->ownerKey) === null) {
             throw OfficeException::temporarilyUnavailable();
         }
+        $expiresAt = $draft->expiresAt;
+        if ($mandate !== null) {
+            $deadline = new DateTimeImmutable($mandate->grant->expiresAt);
+            if ($deadline < new DateTimeImmutable($expiresAt)) {
+                $expiresAt = $deadline->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
+            }
+        }
         $result = (object) [
             'proposal_id' => $draft->proposalId,
             'base' => $draft->base->toStdClass(),
             'approval' => $draft->approval->value,
             'summary' => $draft->summary,
             'targets' => $draft->targets,
-            'expires_at' => $draft->expiresAt,
+            'expires_at' => $expiresAt,
         ];
         $result->digest = ProposalDigest::digest($input, $result);
+        $preconditions = $draft->preconditions;
+        if ($mandate !== null) {
+            $preconditions[RunAuthority::BINDING] = $this->authority->binding($context, $mandate, $draft);
+        }
         $plan = new PreparedPlan(
             $draft->proposalId, $draft->command, $draft->resourceId, $draft->base, $draft->approval,
-            $draft->summary, $draft->targets, $draft->expiresAt, $result->digest, $draft->ownerKey, $draft->preconditions,
+            $draft->summary, $draft->targets, $expiresAt, $result->digest, $draft->ownerKey, $preconditions,
         );
         $revision = $profile->revision;
 
         return function () use ($context, $resource, $token, $plan, $revision, $result): OfficeResponse {
+            if (isset($plan->preconditions[RunAuthority::BINDING])) {
+                $this->authority?->assertPlan($context, $plan);
+            }
             $notify = fn () => $this->suggestions?->onProposalPrepared($context, $resource, $plan);
             $transactional = $this->suggestions instanceof TransactionalProposalSuggestions;
             $this->proposals->store($context, $token, $plan, $revision, $transactional ? $notify : null);

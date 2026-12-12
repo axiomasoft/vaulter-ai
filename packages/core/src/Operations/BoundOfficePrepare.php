@@ -20,6 +20,7 @@ use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
@@ -41,10 +42,16 @@ final readonly class BoundOfficePrepare
         private OfficeDatabase $db,
         private Clock $clock,
         private WireErrorMapper $errorMapper,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request, string $runId, int $stepId): OfficeResponse
     {
+        try {
+            $this->authority?->current($context, $runId)?->check($request);
+        } catch (OfficeException $failure) {
+            return $this->errorMapper->toResponse(OfficeOperation::Prepare, $failure->errorCode);
+        }
         $record = json_decode(json_encode([
             'version' => $request->version,
             'operation' => $request->operation->value,

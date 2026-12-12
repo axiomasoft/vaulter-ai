@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Sheets\Read;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\CurrentResourceMarker;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -29,7 +30,7 @@ use Vaulter\Sheets\Contracts\WorkbookRangeReader;
  * Authorized ResourceReader for Vaulter spreadsheets supporting sheet_catalog, sheet_table, and opt-in
  * sheet_range selectors with stable ID resolution, bounded pagination, and after_receipt barriers.
  */
-final readonly class SheetReader implements ListsAdditionalReadSelectors, ResourceReader
+final readonly class SheetReader implements CurrentResourceMarker, ListsAdditionalReadSelectors, ResourceReader
 {
     /** @var list<string> */
     private const array RANGE_FIELDS = [
@@ -78,6 +79,14 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
         }
 
         return interface_exists(WorkbookRangeReader::class) ? ['sheet_range'] : [];
+    }
+
+    public function currentMarker(CallContext $context, ResourceEntry $resource): Marker
+    {
+        $workbooks = $this->access->workbooks($context, $resource);
+        $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($resource->resourceId));
+
+        return WorkbookProblemMapper::marker($catalog['marker'] ?? null);
     }
 
     public function read(

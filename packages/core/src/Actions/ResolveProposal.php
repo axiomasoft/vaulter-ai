@@ -71,6 +71,7 @@ final readonly class ResolveProposal
     ): bool {
         $initiator = $scope->context;
         if (($approver->attributes['office_subagent'] ?? null) === true
+            || isset($approver->attributes['office_run_id']) || isset($approver->attributes['office_delegation_id'])
             || $approver->tenantId !== $initiator->tenantId || $approver->projectScope !== $initiator->projectScope
             || $this->directory->findAccessible($approver, $scope->resourceId, 'view') === null) {
             throw OfficeException::resourceUnavailable();

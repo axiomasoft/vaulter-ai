@@ -29,6 +29,7 @@ use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -45,6 +46,7 @@ final readonly class Commit
         private ?ProposalApprovalPolicy $approvalPolicy = null,
         private ?ProposalSuggestionPort $suggestions = null,
         private ?ProposalCommitGuard $commitGuard = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -122,6 +124,15 @@ final readonly class Commit
 
     private function authorizeNewEffect(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry): void
     {
+        if (isset($proposal->plan->preconditions[RunAuthority::BINDING]) && $this->authority === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+        $this->authority?->assertPlan($scope->context, $proposal->plan);
+        $citation = $proposal->plan->preconditions['citation'] ?? null;
+        if (is_array($citation) && (! is_string($citation['resource_id'] ?? null)
+            || $this->directory->findAccessible($scope->context, $citation['resource_id']) === null)) {
+            throw OfficeException::resourceUnavailable();
+        }
         // A later lock must still allow replay of an already recorded receipt.
         if ($entry->isReadOnly()) {
             throw OfficeException::unsupportedContent();
@@ -222,6 +233,9 @@ final readonly class Commit
                 if ($dispatchLease !== null && ($dispatch === null || $dispatch->state !== 'leased' || $dispatch->lease_token !== $dispatchLease
                     || $this->db->parseUtcTimestamp($dispatch->lease_until) <= $this->clock->now())) {
                     throw OfficeException::temporarilyUnavailable();
+                }
+                if (isset($proposal->plan->preconditions[RunAuthority::BINDING]) || isset($proposal->plan->preconditions['citation'])) {
+                    $this->authorize($scope, $proposal);
                 }
                 if (! $proposal->hasPayload) {
                     throw OfficeException::resourceUnavailable();

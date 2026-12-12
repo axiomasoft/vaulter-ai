@@ -8,6 +8,7 @@ use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\CurrentResourceMarker;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -45,7 +46,7 @@ use Vaulter\Support\Identity;
  * Authorized ResourceReader for rich-text documents supporting text_outline and text_block selectors
  * with projection snapshot consistency, restore generation fencing, and after_receipt checks.
  */
-final readonly class TextReader implements ResourceReader
+final readonly class TextReader implements CurrentResourceMarker, ResourceReader
 {
     public function __construct(
         private Vaulter $vaulter,
@@ -66,6 +67,40 @@ final readonly class TextReader implements ResourceReader
     public function resourceType(): ResourceType
     {
         return ResourceType::Text;
+    }
+
+    public function currentMarker(CallContext $context, ResourceEntry $resource): Marker
+    {
+        $actor = $context->actor;
+        $driveId = $resource->driveId ?? $context->driveId;
+        $drive = $driveId !== null ? $this->vaulter->findDriveById($driveId) : null;
+        if (! $actor instanceof Authorizable || $drive === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+        $acting = $drive->actingAs($actor);
+        $policy = $this->published?->policy($context);
+        if ($policy !== null) {
+            $copy = $this->published->resolve($policy, $context, $acting, $resource->resourceId);
+            $revision = $copy[1]->revision ?? throw OfficeException::resourceUnavailable();
+
+            return new Marker($revision->epoch, $revision->stateVersion);
+        }
+        try {
+            $meta = $this->documents->in($acting)->metadata($resource->resourceId);
+        } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
+            throw OfficeException::resourceUnavailable();
+        }
+        if ($meta->writeMode === 'journal') {
+            $live = $this->live ?? $this->registry?->ownerFor(ReplaceExact::COMMAND, 'journal');
+            if (! $live instanceof LiveTextJournal) {
+                throw OfficeException::projectionPending();
+            }
+
+            return $live->projected($context, $resource, $meta->generation, $meta->stateVersion)
+                ?? throw OfficeException::projectionPending();
+        }
+
+        return new Marker($meta->generation, $meta->stateVersion);
     }
 
     public function read(

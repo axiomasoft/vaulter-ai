@@ -13,6 +13,7 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\PublicationProfiles;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 
@@ -33,6 +34,7 @@ final readonly class DispatchOfficeOperation implements Office
         private WireErrorMapper $errorMapper,
         private ?PublicationProfiles $publications = null,
         private ?ResourceDirectory $directory = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -54,6 +56,11 @@ final readonly class DispatchOfficeOperation implements Office
             if ($this->publications?->requiresPublishedCopy($context->profile, $this->directory) === true
                 && ! in_array($request->operation, [OfficeOperation::Search, OfficeOperation::Read], true)) {
                 throw OfficeException::resourceUnavailable();
+            }
+
+            // Prepare also has direct staging callers (chat and bound MCP).
+            if ($request->operation !== OfficeOperation::Prepare) {
+                $this->authority?->authorize($context, $request);
             }
 
             return match ($request->operation) {

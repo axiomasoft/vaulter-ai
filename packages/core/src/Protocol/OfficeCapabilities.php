@@ -14,6 +14,7 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -27,6 +28,7 @@ final readonly class OfficeCapabilities
         private ResourceDirectory $directory,
         private ConfigRepository $config,
         private ?CommandWriteCapability $writeCapability = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     /**
@@ -41,6 +43,7 @@ final readonly class OfficeCapabilities
     public function forProfile(CallContext $context): array
     {
         $profile = $this->policy->profile($context);
+        $mandate = $this->authority?->current($context);
         $selectors = [];
         $commands = [];
 
@@ -62,6 +65,9 @@ final readonly class OfficeCapabilities
         }
 
         foreach ($profile->commands as $name) {
+            if ($mandate !== null && ! in_array($name, $mandate->commands(), true)) {
+                continue;
+            }
             $command = $this->registry->command($name);
             if ($command !== null && $this->registry->reader($command->descriptor()->resourceType) !== null) {
                 $commands[] = $name;
@@ -81,6 +87,10 @@ final readonly class OfficeCapabilities
         }
         $operations[] = OfficeOperation::Status->value;
         $operations[] = OfficeOperation::Verify->value;
+
+        if ($mandate !== null) {
+            $operations = array_values(array_filter($operations, static fn (string $operation): bool => $mandate->permits(OfficeOperation::from($operation))));
+        }
 
         return [
             'version' => 1,
@@ -109,6 +119,10 @@ final readonly class OfficeCapabilities
      */
     public function forResource(CallContext $context, string $resourceId): array
     {
+        $mandate = $this->authority?->current($context);
+        if ($mandate !== null && ! in_array($resourceId, $mandate->resources(), true)) {
+            throw OfficeException::resourceUnavailable();
+        }
         $entry = $this->directory->findAccessible($context, $resourceId, 'view');
         if ($entry === null) {
             throw OfficeException::resourceUnavailable();
@@ -141,6 +155,9 @@ final readonly class OfficeCapabilities
             : $this->registry->allowedDescriptors($context, $this->policy, $entry);
         $hasPermission = false;
         foreach ($descriptors as $descriptor) {
+            if ($mandate !== null && ! in_array($descriptor->command, $mandate->commands($resourceId), true)) {
+                continue;
+            }
             $perm = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
             if (! array_key_exists($perm, $permCache)) {
                 $permCache[$perm] = $this->directory->findAccessible($context, $resourceId, $perm) !== null;
@@ -175,6 +192,10 @@ final readonly class OfficeCapabilities
         }
         $operations[] = OfficeOperation::Status->value;
         $operations[] = OfficeOperation::Verify->value;
+
+        if ($mandate !== null) {
+            $operations = array_values(array_filter($operations, static fn (string $operation): bool => $mandate->permits(OfficeOperation::from($operation))));
+        }
 
         return [
             'version' => 1,

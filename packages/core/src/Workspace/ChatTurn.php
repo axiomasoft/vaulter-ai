@@ -15,6 +15,7 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
 
@@ -41,6 +42,7 @@ final readonly class ChatTurn
         private HostPolicy $policy,
         private ?ConfigRepository $config = null,
         private ?ProviderSecretStore $secretStore = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     /** Returns the next delivery delay for a live or recoverable run. */
@@ -67,6 +69,13 @@ final readonly class ChatTurn
         try {
             $input = $this->chat->turnInput($context, $session, $runId);
             $scope = $input['resource_ids'];
+            $mandate = $this->authority?->current($context, $runId);
+            if ($mandate !== null) {
+                if (array_diff($scope, $mandate->resources()) !== []) {
+                    throw OfficeException::resourceUnavailable();
+                }
+                $this->authority->checkSources($context, $mandate);
+            }
             $userMessage = ['role' => 'user', 'content' => $input['content']];
             if ($input['selection'] !== null) {
                 $userMessage['selection'] = $input['selection'];
@@ -191,6 +200,10 @@ final readonly class ChatTurn
             return $requested;
         };
         while (! $cancelled()) {
+            $mandate = $this->authority?->current($context, $runId);
+            if ($mandate !== null) {
+                $this->authority->checkSources($context, $mandate);
+            }
             $hasUsage = false;
             $stream = $llm->stream($messages, $this->tools->catalog($context, $scope), $profile, $cancelled);
             foreach ($stream as $event) {
