@@ -22,12 +22,13 @@ final class FormulaTargets
         if (! is_array($policy)) {
             throw OfficeException::resourceUnavailable();
         }
-        $restricted = array_key_exists($table, $policy) ? $policy[$table] : [];
-        if (! is_array($restricted) || ! array_is_list($restricted)
-            || array_any($restricted, static fn (mixed $id): bool => ! is_string($id) || $id === '')) {
-            throw OfficeException::resourceUnavailable();
+        foreach ($policy as $id => $restricted) {
+            if (! is_string($id) || trim($id) === '' || ! is_array($restricted) || ! array_is_list($restricted)
+                || array_any($restricted, static fn (mixed $row): bool => ! is_string($row) || trim($row) === '')) {
+                throw OfficeException::resourceUnavailable();
+            }
         }
 
-        return array_values(array_intersect($rows, $restricted));
+        return array_values(array_intersect($rows, $policy[$table] ?? []));
     }
 }

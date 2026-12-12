@@ -3,6 +3,10 @@
 declare(strict_types=1);
 
 use stdClass;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\ResourceEntry;
+use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
@@ -149,6 +153,62 @@ test('host restrictions only disclose selected rows and malformed restrictions n
     expect(\Vaulter\Ai\Sheets\Host\FormulaTargets::protectedRows(
         $entry(['costs' => ['unrelated', 'second']]), 'costs', $rows,
     ))->toBe(['second']);
-    expect(fn () => \Vaulter\Ai\Sheets\Host\FormulaTargets::protectedRows($entry(['costs' => null]), 'costs', $rows))
-        ->toThrow(\Vaulter\Ai\Core\Exceptions\OfficeException::class);
+    foreach ([['costs' => null], ['r-telecom'], ['other' => [null]], ['' => ['first']]] as $policy) {
+        expect(fn () => \Vaulter\Ai\Sheets\Host\FormulaTargets::protectedRows($entry($policy), 'costs', $rows))
+            ->toThrow(\Vaulter\Ai\Core\Exceptions\OfficeException::class);
+    }
+});
+
+test('protecting one selected row between proposal and commit stops the entire owner write', function (): void {
+    $directory = new class($this->app->make(ResourceDirectory::class)) implements ResourceDirectory
+    {
+        public array $policy = [];
+
+        public function __construct(private ResourceDirectory $inner) {}
+
+        public function findAccessible(CallContext $context, string $resourceId, string $permission = 'view'): ?ResourceEntry
+        {
+            $entry = $this->inner->findAccessible($context, $resourceId, $permission);
+
+            return $entry === null ? null : new ResourceEntry(...array_replace(get_object_vars($entry), [
+                'metadata' => ['protected_formula_rows' => $this->policy] + $entry->metadata,
+            ]));
+        }
+
+        public function filterAccessible(CallContext $context, array $resourceIds, string $permission = 'view'): array
+        {
+            return $this->inner->filterAccessible($context, $resourceIds, $permission);
+        }
+
+        public function searchCandidates(CallContext $context, string $query, ?ResourceType $resourceType, int $maxCandidates): array
+        {
+            return $this->inner->searchCandidates($context, $query, $resourceType, $maxCandidates);
+        }
+    };
+    $this->app->instance(ResourceDirectory::class, $directory);
+    $fixture = new SheetCommandFixture($this->app, automatic: true);
+    $read = $fixture->call(OfficeOperation::Read, [
+        'selector' => (object) [
+            'kind' => 'sheet_table', 'sheet_id' => 'expenses', 'table_id' => 'costs',
+            'columns' => ['plan', 'actual', 'delta'], 'row_ids' => ['r-telecom', 'r-fees'],
+        ],
+    ]);
+    $prepared = $fixture->call(OfficeOperation::Prepare, [
+        'command' => 'sheet.fill_formula@1', 'read_token' => $read->result->read_token,
+        'arguments' => (object) [
+            'sheet_id' => 'expenses', 'table_id' => 'costs', 'scope' => 'fixed_members',
+            'destination_column_id' => 'delta',
+            'expression' => (object) ['op' => 'subtract', 'left_column_id' => 'actual', 'right_column_id' => 'plan'],
+        ],
+    ]);
+    expect($prepared->ok)->toBeTrue();
+    $before = $fixture->snapshot();
+    $directory->policy = ['costs' => ['r-fees']];
+    $outcome = $fixture->call(OfficeOperation::Commit, [
+        'command_id' => 'restricted-batch', 'proposal_id' => $prepared->result->proposal_id,
+        'digest' => $prepared->result->digest,
+    ]);
+    expect($outcome->ok && ($outcome->result->state ?? null) === 'committed')->toBeFalse()
+        ->and($fixture->snapshot()->stateVersion)->toBe($before->stateVersion)
+        ->and($fixture->snapshot()->contentHash)->toBe($before->contentHash);
 });
