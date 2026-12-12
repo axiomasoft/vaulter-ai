@@ -6,26 +6,41 @@ use App\Models\StandActor;
 use App\Models\StandOwner;
 use App\Providers\StandServiceProvider;
 use Carbon\Laravel\ServiceProvider;
+use Composer\InstalledVersions;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
+use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Facade;
 use Laravel\Ai\AiServiceProvider;
+use Laravel\Ai\ObjectSchema;
 use Packman\PackmanServiceProvider;
 use Packman\Plugins\Laravel\PluginsServiceProvider;
 use Packman\Schema\Laravel\SchemaServiceProvider;
 use Symfony\Component\HttpFoundation\Response;
+use Vaulter\Ai\AgenTools\OfficeToolDescriptorRegistry;
+use Vaulter\Ai\Core\Contracts\CallContextResolver;
+use Vaulter\Ai\Core\Contracts\LlmPort;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\OfficeRequest;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
+use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\OfficeServiceProvider;
+use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Core\Workspace\ChatTools;
+use Vaulter\Ai\Core\Workspace\ChatTurn;
+use Vaulter\Ai\Core\Workspace\ChatWorkspace;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
 use Vaulter\Ai\LaravelAi\LaravelAiServiceProvider;
+use Vaulter\Ai\LaravelAi\LaravelOfficeExecutor;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Documents\VaulterDocumentsServiceProvider;
 use Vaulter\Drive\Facades\Vaulter;
@@ -469,19 +484,19 @@ test('installed executor follows the same human decision and verification contra
     Facade::clearResolvedInstances();
     Facade::setFacadeApplication($app);
     try {
-        expect(Composer\InstalledVersions::isInstalled('axiomasoft/vaulter-ai-'.$executor))->toBeTrue()
-            ->and(Composer\InstalledVersions::isInstalled('axiomasoft/vaulter-ai-'.$other))->toBeFalse();
+        expect(InstalledVersions::isInstalled('axiomasoft/vaulter-ai-'.$executor))->toBeTrue()
+            ->and(InstalledVersions::isInstalled('axiomasoft/vaulter-ai-'.$other))->toBeFalse();
         // Deliver jobs explicitly to inspect the two sides of the human decision without a worker race.
-        Bus::fake([\Vaulter\Ai\Core\Jobs\ExecuteChatRun::class, DispatchApprovedCommand::class]);
-        $provider = $app->make(\Vaulter\Ai\Core\Contracts\LlmPort::class);
-        $chat = $app->make(\Vaulter\Ai\Core\Workspace\ChatWorkspace::class);
-        $turn = $app->make(\Vaulter\Ai\Core\Workspace\ChatTurn::class);
+        Bus::fake([ExecuteChatRun::class, DispatchApprovedCommand::class]);
+        $provider = $app->make(LlmPort::class);
+        $chat = $app->make(ChatWorkspace::class);
+        $turn = $app->make(ChatTurn::class);
         $workspace = $app->make(OfficeWorkspaceService::class);
-        $runs = $app->make(\Vaulter\Ai\Core\Persistence\Runs::class);
+        $runs = $app->make(Runs::class);
         $resolve = static function (string $token) use ($app): CallContext {
             $request = Request::create('/', server: ['HTTP_AUTHORIZATION' => 'Bearer '.$token]);
 
-            return $app->make(\Vaulter\Ai\Core\Contracts\CallContextResolver::class)->resolve($request);
+            return $app->make(CallContextResolver::class)->resolve($request);
         };
         $response = standRequest($app, 'POST', '/_fixture/seed', '', ['approval' => 'human'], [
             'X-Fixture-Token' => getenv('FIXTURE_TOKEN'), 'Content-Type' => 'application/json', 'Accept' => 'application/json',
@@ -492,17 +507,17 @@ test('installed executor follows the same human decision and verification contra
         foreach (['resource_id' => false, 'second_resource_id' => true] as $key => $approve) {
             $id = (string) $seed[$key];
             if ($executor === 'laravel-ai') {
-                $tools = $app->make(\Vaulter\Ai\LaravelAi\LaravelOfficeExecutor::class)->toolsFor($writer, resourceIds: [$id]);
+                $tools = $app->make(LaravelOfficeExecutor::class)->toolsFor($writer, resourceIds: [$id]);
                 $tool = array_find($tools, static fn ($tool) => $tool->name() === 'office_prepare');
-                $fields = $tool->schema(new \Illuminate\JsonSchema\JsonSchemaTypeFactory);
-                $required = (new Laravel\Ai\ObjectSchema($fields))->toSchema()['required'];
+                $fields = $tool->schema(new JsonSchemaTypeFactory);
+                $required = (new ObjectSchema($fields))->toSchema()['required'];
             } else {
-                $entry = $app->make(\Vaulter\Ai\Core\Contracts\ResourceDirectory::class)->findAccessible($writer, $id);
-                $tools = $app->make(\Vaulter\Ai\AgenTools\OfficeToolDescriptorRegistry::class)->forContext($writer, $entry);
+                $entry = $app->make(ResourceDirectory::class)->findAccessible($writer, $id);
+                $tools = $app->make(OfficeToolDescriptorRegistry::class)->forContext($writer, $entry);
                 $required = $tools->descriptor('office_prepare')->inputSchema['required'];
             }
             expect($required)->toEqualCanonicalizing($fixture['required']);
-            $schema = $app->make(\Vaulter\Ai\Core\Workspace\ChatTools::class)->catalog($writer, [$id])['office_prepare'];
+            $schema = $app->make(ChatTools::class)->catalog($writer, [$id])['office_prepare'];
             expect($schema['input_schema']->required)->toEqualCanonicalizing($fixture['required'])
                 ->and($schema['resource_ids'])->toBe([$id])
                 ->and($schema['command_metadata'][$id][$fixture['command']]['required_permission'])->toBe($fixture['permission']);
@@ -540,8 +555,8 @@ test('installed executor follows the same human decision and verification contra
             expect($writes())->toBe($fixture['writes_approved'])
                 ->and($commits)->toHaveCount(1)
                 ->and($commits[0]['receipt_verified'])->toBeTrue();
-            $proof = $app->make(Office::class)->handle($writer, new \Vaulter\Ai\Core\Data\OfficeRequest(
-                1, \Vaulter\Ai\Core\Enums\OfficeOperation::Verify, (object) [
+            $proof = $app->make(Office::class)->handle($writer, new OfficeRequest(
+                1, OfficeOperation::Verify, (object) [
                     'resource_id' => $id, 'receipt_id' => $commits[0]['receipt_id'], 'mode' => $fixture['verify']['mode'],
                 ],
             ));

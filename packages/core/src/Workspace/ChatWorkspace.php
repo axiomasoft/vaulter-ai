@@ -601,7 +601,7 @@ final readonly class ChatWorkspace
                         && ($result['proposal_id'] ?? null) === $route->proposalId,
                     default => false,
                 };
-                if ($matchesCall && $route?->receiptId !== null && $receiptId === null
+                if ($matchesCall && $route->receiptId !== null && $receiptId === null
                     && $stepResource === $route->resourceId && ($commandId === null || $commandId === $route->commandId)
                     && $this->canRead($runScopeByRunId[$rid] ?? [], $allowed)) {
                     $state = 'committed';

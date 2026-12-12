@@ -11,8 +11,8 @@ use Vaulter\Ai\Core\Exceptions\OfficeException;
 final readonly class RunMandate
 {
     /**
-     * @param array<string, Marker> $sources
-     * @param array<string, list<string>> $targets
+     * @param  array<string, Marker>  $sources
+     * @param  array<string, list<string>>  $targets
      */
     public function __construct(
         public RunDelegation $grant,
@@ -52,8 +52,10 @@ final readonly class RunMandate
             && ! in_array($request->input->command ?? null, $this->commands($id), true)) {
             throw OfficeException::resourceUnavailable();
         }
-        $citation = $request->input->arguments->citation ?? null;
-        if ($citation !== null && (! is_string($citation->resource_id ?? null) || ! isset($this->sources[$citation->resource_id]))) {
+        $args = $request->input->arguments ?? null;
+        $citation = is_object($args) ? ($args->citation ?? null) : null;
+        $citedId = is_object($citation) ? ($citation->resource_id ?? null) : null;
+        if ($citation !== null && (! is_string($citedId) || ! isset($this->sources[$citedId]))) {
             throw OfficeException::resourceUnavailable();
         }
     }

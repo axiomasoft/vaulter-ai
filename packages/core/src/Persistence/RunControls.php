@@ -26,9 +26,18 @@ final readonly class RunControls
     private function profile(CallContext $context): array
     {
         $profiles = $this->config->get('vaulter-ai.profiles');
-        $profile = is_array($profiles) ? ($profiles[$context->profile] ?? null) : [];
+        $profile = is_array($profiles) ? ($profiles[$context->profile] ?? null) : null;
+        if (! is_array($profile)) {
+            return [];
+        }
+        $normalized = [];
+        foreach ($profile as $key => $value) {
+            if (is_string($key)) {
+                $normalized[$key] = $value;
+            }
+        }
 
-        return is_array($profile) ? $profile : [];
+        return $normalized;
     }
 
     /** @return array<string, string> */

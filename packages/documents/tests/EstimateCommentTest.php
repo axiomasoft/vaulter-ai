@@ -52,7 +52,7 @@ test('one reviewed estimate follows the stable pear line and never moves to a ne
     });
     $documents = Documents::in($book->drive->actingAs($book->actor));
     $before = $documents->snapshot($book->node, 'Initial estimate');
-    $book->humanSetNumber('expenses', 3, 3, 5, 7);
+    $book->humanSetNumber('expenses', 3, 3, (object) ['number' => 5], 7);
     $book->humanInsertRowBefore('expenses', 'costs', 'apples', ['plan' => 0, 'actual' => 0]);
     $after = $documents->snapshot($book->node, 'Revised estimate');
     $original = $text->snapshot();
@@ -98,7 +98,7 @@ test('one reviewed estimate follows the stable pear line and never moves to a ne
     }
     if ($race !== 'none') {
         if ($race === 'price') {
-            $book->humanSetNumber('expenses', 4, 3, 7, 9);
+            $book->humanSetNumber('expenses', 4, 3, (object) ['number' => 7], 9);
         } else {
             $body = $original->content->toArray();
             $body['content'] = array_values(array_filter($body['content'], static fn (array $block): bool => $block['attrs']['blockId'] !== 'p42'));

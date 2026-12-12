@@ -90,6 +90,7 @@ test('text.add_comment@1 works for Commenter-only actors in snapshot and journal
     expect($read->ok)->toBeTrue();
     $readToken = $read->result->read_token;
 
+    $sheetMarker = $sheetFixture->catalog()['marker'];
     $validArgs = (object) [
         'block_id' => 'p42',
         'body' => 'Сверьте этот срок с таблицей расходов.',
@@ -101,7 +102,10 @@ test('text.add_comment@1 works for Commenter-only actors in snapshot and journal
             'table_id' => 'costs',
             'row_id' => 'r-telecom',
             'column_id' => 'actual',
-            'revision_marker' => (object) $sheetFixture->catalog()['marker'],
+            'revision_marker' => (object) [
+                'generation' => $sheetMarker->generation,
+                'position' => $sheetMarker->position,
+            ],
             'display_value' => '120',
         ],
     ];

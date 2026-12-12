@@ -211,7 +211,7 @@ final readonly class ChatTurn
             $hasUsage = false;
             $unavailable = function () use ($context, $session, $runId, $lease, $scope, $messages): void {
                 // A failed follow-up answer says nothing about an earlier write.
-                if (array_intersect(['office_prepare', 'office_commit'], array_column($messages, 'name')) !== []) {
+                if (array_intersect(['office_prepare', 'office_commit'], array_filter(array_column($messages, 'name'), is_string(...))) !== []) {
                     return;
                 }
                 $this->db->transaction(function () use ($context, $session, $runId, $lease, $scope): void {

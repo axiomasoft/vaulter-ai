@@ -32,7 +32,7 @@ final class ReconcileOfficeReview extends Command
                 return self::INVALID;
             }
             $result = $reconciler->refreshHistory($tenant, $refresh);
-            $this->line($result?->value ?? 'unavailable');
+            $this->line($result->value ?? 'unavailable');
 
             return in_array($result?->value, ['projected', 'already_applied'], true) ? self::SUCCESS : self::FAILURE;
         }

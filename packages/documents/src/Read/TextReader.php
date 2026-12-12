@@ -83,6 +83,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         $policy = $this->published?->policy($context);
         if ($policy !== null) {
             $copy = $this->published->resolve($policy, $context, $drive, $resource->resourceId);
+
             return $copy[2] ?? throw OfficeException::resourceUnavailable();
         }
         try {
@@ -437,8 +438,8 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
     }
 
     /**
-     * @param list<ExtractedTextBlock> $blocks
-     * @param array<string,string> $hiddenModes
+     * @param  list<ExtractedTextBlock>  $blocks
+     * @param  array<string,string>  $hiddenModes
      */
     private function serveBlocks(
         CallContext $context,

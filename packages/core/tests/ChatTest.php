@@ -979,7 +979,6 @@ test('a provider outage before preparation shows a safe manual fallback without 
     Bus::assertNotDispatched(DispatchApprovedCommand::class);
 });
 
-
 test('chat stops at the durable read boundary before creating the next tool request', function (): void {
     Bus::fake([ExecuteChatRun::class]);
     $fixture = new TextCommandFixture($this->app);

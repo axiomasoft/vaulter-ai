@@ -159,7 +159,7 @@ test('live journal mode without the collaboration adapter excludes write tools a
     expect(array_keys($journalCatalog))->toBe(['office_read', 'office_status', 'office_verify']);
 
     $laravelTools = array_map(static fn ($t): string => $t->name(), $laravelExecutor->toolsFor($fixture->context, resourceIds: [$fixture->node->id]));
-    expect($laravelTools)->toBe(['office_search', 'office_read', 'office_status', 'office_verify']);
+    expect($laravelTools)->toBe(['office_read', 'office_status', 'office_verify']);
 
     $scopedAgenTools = $agenToolsRegistry->forScope($fixture->context, [$entryBefore]);
     expect($scopedAgenTools->descriptor('office_read'))->not->toBeNull()

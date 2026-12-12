@@ -8,7 +8,6 @@ use AgenTools\Contracts\ToolDescriptorRegistry;
 use AgenTools\Tool\ActionProfile;
 use AgenTools\Tool\ToolAnnotations;
 use AgenTools\Tool\ToolDescriptor;
-use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
@@ -18,6 +17,7 @@ use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 

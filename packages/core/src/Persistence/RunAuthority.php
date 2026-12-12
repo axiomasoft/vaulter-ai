@@ -135,7 +135,7 @@ final readonly class RunAuthority
     public function checkSources(CallContext $context, RunMandate $mandate): void
     {
         foreach ($mandate->sources as $id => $marker) {
-            $this->assertMarker($context, (string) $id, $marker);
+            $this->assertMarker($context, strval($id), $marker);
         }
     }
 
@@ -224,7 +224,7 @@ final readonly class RunAuthority
         }
         $directory = $this->app->make(ResourceDirectory::class);
         foreach (array_keys($mandate->sources) as $id) {
-            if ($directory->findAccessible($context, (string) $id, 'view') === null) {
+            if ($directory->findAccessible($context, strval($id), 'view') === null) {
                 throw OfficeException::resourceUnavailable();
             }
         }
@@ -246,7 +246,7 @@ final readonly class RunAuthority
     }
 
     /**
-     * @param array<array-key,mixed> $citation
+     * @param  array<array-key,mixed>  $citation
      */
     public function citationCurrent(CallContext $context, array $citation): bool
     {
@@ -274,10 +274,26 @@ final readonly class RunAuthority
         if (! isset($citation['comparison'])) {
             return true;
         }
-        if (! is_array($citation['comparison']) || ! $this->app->bound(EstimateSource::class)) {
+        $comparison = $citation['comparison'];
+        if (! is_array($comparison) || ! $this->app->bound(EstimateSource::class)) {
             return false;
         }
-        $resolved = $this->app->make(EstimateSource::class)->compare($context, $citation + $citation['comparison']);
+        $selector = [];
+        foreach ($citation as $key => $value) {
+            if (! is_string($key)) {
+                return false;
+            }
+            $selector[$key] = $value;
+        }
+        foreach ($comparison as $key => $value) {
+            if (! is_string($key)) {
+                return false;
+            }
+            if (! array_key_exists($key, $selector)) {
+                $selector[$key] = $value;
+            }
+        }
+        $resolved = $this->app->make(EstimateSource::class)->compare($context, $selector);
 
         return $resolved->citation === $citation;
     }

@@ -85,11 +85,14 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             }
         }
 
-        if ($alreadyRecorded === null || ($alreadyRecorded['state'] ?? null) === 'running') {
+        $needsPreflight = $alreadyRecorded === null || ($alreadyRecorded['state'] ?? null) === 'running';
+        if ($needsPreflight) {
             $metadata = $this->access->metadata($scope->context, $resource);
-            if (($conditions['write_mode'] ?? 'snapshot') !== 'snapshot' || ($resource->writeMode ?? 'snapshot') !== 'snapshot'
-                || ($metadata?->writeMode ?? 'snapshot') !== 'snapshot') {
+            if (($conditions['write_mode'] ?? 'snapshot') !== 'snapshot') {
                 return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::PreconditionFailed);
+            }
+            if (($resource->writeMode ?? 'snapshot') !== 'snapshot' || ($metadata->writeMode ?? 'snapshot') !== 'snapshot') {
+                return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::UnsupportedContent);
             }
             $rows = $this->requireConditionStringList($conditions, 'row_ids');
             $table = $this->requireConditionString($conditions, 'table_id');
@@ -101,7 +104,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
         $wbCommand = $this->buildWorkbookCommand($ownerCommandId, $plan, $conditions);
 
-        if ($alreadyRecorded === null || ($alreadyRecorded['state'] ?? null) === 'running') {
+        if ($needsPreflight) {
             $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($scope->resourceId));
             if (($plan->command === FillFormulaAddition::COMMAND && ! $workbooks->supportsAddition())
                 || ! is_array($catalog['commands'] ?? null) || ! in_array('fill_formula', $catalog['commands'], true)) {

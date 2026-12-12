@@ -125,7 +125,7 @@ final readonly class PrepareFormula
         }
 
         $meta = $this->access->metadata($context, $resource);
-        if (($resource->writeMode ?? 'snapshot') !== 'snapshot' || ($meta?->writeMode ?? 'snapshot') !== 'snapshot') {
+        if (($resource->writeMode ?? 'snapshot') !== 'snapshot' || ($meta->writeMode ?? 'snapshot') !== 'snapshot') {
             throw OfficeException::unsupportedContent('Formula fills require snapshot mode.');
         }
         $protected = FormulaTargets::protectedRows($resource, $tableId, $targetRowIds);
@@ -172,10 +172,16 @@ final readonly class PrepareFormula
             throw OfficeException::preconditionFailed('Table sheet mismatch.');
         }
 
-        $allRowIds = is_array($command->row_ids ?? null) ? $command->row_ids : [];
+        $rawRowIds = is_array($command->row_ids ?? null) ? $command->row_ids : [];
         $allExpected = is_array($command->expected_destination ?? null) ? $command->expected_destination : [];
-        if (! array_is_list($allRowIds) || ! array_is_list($allExpected)
-            || array_any($allRowIds, static fn (mixed $id): bool => ! is_string($id) || $id === '')
+        $allRowIds = [];
+        foreach ($rawRowIds as $id) {
+            if (! is_string($id) || $id === '') {
+                throw OfficeException::temporarilyUnavailable('Malformed prepareFormula response.');
+            }
+            $allRowIds[] = $id;
+        }
+        if (! array_is_list($rawRowIds) || ! array_is_list($allExpected)
             || count(array_unique($allRowIds)) !== count($allRowIds) || count($allRowIds) !== count($allExpected)) {
             throw OfficeException::temporarilyUnavailable('Malformed prepareFormula response.');
         }
@@ -190,9 +196,7 @@ final readonly class PrepareFormula
 
         $expectedByRow = [];
         foreach ($allRowIds as $idx => $rId) {
-            if (is_string($rId)) {
-                $expectedByRow[$rId] = $allExpected[$idx];
-            }
+            $expectedByRow[$rId] = $allExpected[$idx];
         }
 
         $targetExpected = [];

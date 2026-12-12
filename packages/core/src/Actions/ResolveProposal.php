@@ -138,7 +138,8 @@ final readonly class ResolveProposal
             }
 
             $formula = in_array($plan->command, ['sheet.fill_formula@1', 'sheet.fill_formula@2'], true);
-            if ($approved && ($workspace || $formula || isset($plan->preconditions['citation']['comparison']))
+            $citation = $plan->preconditions['citation'] ?? null;
+            if ($approved && ($workspace || $formula || (is_array($citation) && isset($citation['comparison'])))
                 && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
                 throw new OfficeException($reason);
             }

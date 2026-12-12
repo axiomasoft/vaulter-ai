@@ -4,36 +4,11 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Mcp\Tests;
 
-use Illuminate\Testing\TestResponse;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
-
-function mcpCallTool(OfficeTestCase $test, string $name, array $arguments, string $token = 'tok-a', ?array $extraMeta = null): TestResponse
-{
-    $meta = [
-        'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
-        'io.modelcontextprotocol/clientCapabilities' => new \stdClass,
-    ];
-    if ($extraMeta !== null) {
-        $meta = array_merge($meta, $extraMeta);
-    }
-
-    $body = json_encode([
-        'jsonrpc' => '2.0',
-        'id' => 11,
-        'method' => 'tools/call',
-        'params' => [
-            'name' => $name,
-            'arguments' => $arguments === [] ? new \stdClass : $arguments,
-            '_meta' => $meta,
-        ],
-    ], JSON_THROW_ON_ERROR);
-
-    return mcpPost($test, $body, ['Mcp-Method' => 'tools/call', 'Mcp-Name' => $name], token: $token);
-}
 
 test('workspace_proposal_status tracks pending -> approved -> committed, rejected, and hides foreign proposals', function (): void {
     $fix = new McpTestFixture($this->app);

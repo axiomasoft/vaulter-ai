@@ -54,14 +54,16 @@ final readonly class RunStateReducer
             if ($step->operation === OfficeOperation::Verify) {
                 $ok = ($step->compactResult['ok'] ?? null) === true;
                 $result = $step->compactResult['result'] ?? null;
-                if (is_array($result) && ($result['mode'] ?? null) === 'current') {
-                    // A later observation cannot revoke or replace the proof at commit.
-                    continue;
-                }
                 $outcome = is_array($result) ? ($result['outcome'] ?? null) : null;
                 $verifiedReceipt = is_array($result) && is_string($result['receipt_id'] ?? null)
                     ? $result['receipt_id']
                     : $step->receiptId;
+                if (is_array($result) && ($result['mode'] ?? null) === 'current'
+                    && is_string($verifiedReceipt) && $verifiedReceipt !== ''
+                    && ($verifyByReceipt[$verifiedReceipt] ?? null) === 'verified') {
+                    // A later observation cannot revoke or replace the proof at commit.
+                    continue;
+                }
 
                 if (is_string($verifiedReceipt) && $verifiedReceipt !== '') {
                     $verifyByReceipt[$verifiedReceipt] = ($step->state === 'verified' && $ok && $outcome === 'passed')
@@ -156,6 +158,7 @@ final readonly class RunStateReducer
 
     /**
      * @template TFallback of string
+     *
      * @param  TFallback  $fallback
      * @return 'awaiting_approval'|'partially_applied'|'completed'|'rejected'|'reconcile'|TFallback
      */
@@ -353,7 +356,7 @@ final readonly class RunStateReducer
                 }
 
                 if ($verifiedCurrent) {
-                    $verifiedResources[] = (string) $resourceId;
+                    $verifiedResources[] = strval($resourceId);
                 } else {
                     $hasInFlight = true;
                 }

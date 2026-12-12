@@ -287,8 +287,8 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
         } else {
             // Older receipts only stored the expectation. Preserve their live lookup.
             $comment = $this->findComment($context, $resource, $commentId);
-            $actualBody = $comment?->body ?? '';
-            $actualId = $comment?->id ?? $commentId;
+            $actualBody = $comment->body ?? '';
+            $actualId = $comment->id ?? $commentId;
             $anchorDigest = $comment->anchor['anchor_digest'] ?? null;
             $sourceMatches = $mode !== 'current' || $citation === null
                 || $this->authority?->citationCurrent($context, $citation) === true;
@@ -339,9 +339,6 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
         try {
             foreach ($resources as $resource) {
                 $documents = $this->documents->in($this->access->drive($context, $resource));
-                if (! method_exists($documents, 'lockForRelatedWrite')) {
-                    throw OfficeException::unsupportedContent();
-                }
                 $documents->lockForRelatedWrite($resource->resourceId);
             }
             $head = $this->access->metadata($context, $source);

@@ -248,7 +248,7 @@ final readonly class StepCommitCoordinator
 
         $digest = is_string($step->resumeInput['digest'] ?? null) ? $step->resumeInput['digest'] : '';
 
-        return $this->resumeExistingStep($context, $step, $step->resourceId, $step->proposalId, $digest, $startedAt);
+        return $this->resumeExistingStep($context, $step, $step->resourceId, $step->proposalId, $digest, $startedAt, allowViewRecovery: true);
     }
 
     /**
@@ -261,6 +261,7 @@ final readonly class StepCommitCoordinator
         string $proposalId,
         string $digest,
         int $startedAt,
+        bool $allowViewRecovery = false,
     ): array {
         $savedDigest = is_string($step->resumeInput['digest'] ?? null) ? $step->resumeInput['digest'] : null;
         if (
@@ -297,6 +298,7 @@ final readonly class StepCommitCoordinator
             digest: $effectiveDigest,
             commandId: $commandId,
             route: $route,
+            allowViewRecovery: $allowViewRecovery,
         );
         if ($validationError !== null) {
             $error = $validationError->errorCode;
@@ -496,6 +498,7 @@ final readonly class StepCommitCoordinator
         string $digest,
         string $commandId,
         ?OwnerRoute $route,
+        bool $allowViewRecovery = false,
     ): ?OfficeResponse {
         if ($route !== null && ($route->resourceId !== $resourceId || $route->proposalId !== $proposalId)) {
             return $this->errorMapper->toResponse(OfficeOperation::Commit, ErrorCode::IdempotencyConflict);
@@ -509,7 +512,7 @@ final readonly class StepCommitCoordinator
         $scope = new CommandScope($context, $resourceId, $commandId);
         try {
             if ($route !== null) {
-                $this->commit->authorizeRoute($scope, $proposal, $route, $proposalId, $digest);
+                $this->commit->authorizeRoute($scope, $proposal, $route, $proposalId, $digest, $allowViewRecovery);
             } else {
                 $this->commit->authorize($scope, $proposal);
             }

@@ -690,7 +690,6 @@ test('Laravel AI executor completes end-to-end sheet search->read->describe->pre
         'channel' => 'laravel-ai',
         'source_event_id' => $eventId,
         'prompt' => 'Calculate delta for r-telecom and r-travel.',
-        'resource_id' => $fixture->node->id,
     ]);
 
     $run = $runs->createOrFind($fixture->context, 'laravel-ai', $eventId, 'rev-s1', ['prompt' => '']);

@@ -21,23 +21,25 @@ final readonly class EstimateComparison implements EstimateSource
 
     public function compare(CallContext $context, array $selector): EstimateEvidence
     {
+        $strings = [];
         foreach (['resource_id', 'sheet_id', 'table_id', 'row_id', 'column_id', 'quantity_column_id', 'before_revision_id', 'revision_id'] as $name) {
-            self::id($selector[$name] ?? null);
+            $strings[$name] = self::id($selector[$name] ?? null);
         }
-        $id = $selector['resource_id'];
-        $rows = $selector['row_ids'] ?? null;
-        $changed = $selector['row_id'];
-        $columns = [$selector['quantity_column_id'], $selector['column_id']];
+        $id = $strings['resource_id'];
+        $rowsRaw = $selector['row_ids'] ?? null;
+        $changed = $strings['row_id'];
+        $columns = [$strings['quantity_column_id'], $strings['column_id']];
         $limit = $this->config->get('vaulter-ai.limits.read_max_rows', 20);
-        if (! is_array($rows) || ! array_is_list($rows) || ! in_array($changed, $rows, true)
-            || $columns[0] === $columns[1] || $selector['before_revision_id'] === $selector['revision_id']) {
+        if (! is_array($rowsRaw) || ! array_is_list($rowsRaw) || ! in_array($changed, $rowsRaw, true)
+            || $columns[0] === $columns[1] || $strings['before_revision_id'] === $strings['revision_id']) {
             throw OfficeException::invalidInput();
         }
-        if (count($rows) > (is_int($limit) && $limit > 0 ? $limit : 20)) {
+        if (count($rowsRaw) > (is_int($limit) && $limit > 0 ? $limit : 20)) {
             throw OfficeException::limitExceeded();
         }
-        foreach ($rows as $row) {
-            self::id($row);
+        $rows = [];
+        foreach ($rowsRaw as $row) {
+            $rows[] = self::id($row);
         }
         if (count(array_unique($rows)) !== count($rows)) {
             throw OfficeException::invalidInput();
@@ -45,11 +47,11 @@ final readonly class EstimateComparison implements EstimateSource
         $entry = $this->access->resource($context, $id);
         $snapshots = $this->access->drive($context, $entry)->extension(DriveEstimateSnapshots::class);
         $expected = [
-            'sheet_id' => $selector['sheet_id'], 'table_id' => $selector['table_id'],
+            'sheet_id' => $strings['sheet_id'], 'table_id' => $strings['table_id'],
             'row_ids' => $rows, 'column_ids' => $columns,
         ];
-        $before = $this->snapshot($snapshots, $id, $expected, $selector['before_revision_id']);
-        $after = $this->snapshot($snapshots, $id, $expected, $selector['revision_id']);
+        $before = $this->snapshot($snapshots, $id, $expected, $strings['before_revision_id']);
+        $after = $this->snapshot($snapshots, $id, $expected, $strings['revision_id']);
         $meta = WorkbookProblemMapper::call(fn () => $this->access->metadata($context, $entry));
         $marker = $after['marker'];
         if ($meta === null || $marker->generation !== $meta->generation || $marker->position !== $meta->stateVersion
@@ -82,13 +84,13 @@ final readonly class EstimateComparison implements EstimateSource
 
         return new EstimateEvidence($body, [
             'kind' => 'sheet_ref', 'resource_id' => $id,
-            'sheet_id' => $selector['sheet_id'], 'table_id' => $selector['table_id'],
+            'sheet_id' => $strings['sheet_id'], 'table_id' => $strings['table_id'],
             'row_id' => $changed, 'column_id' => $columns[1],
             'revision_marker' => $marker->toArray(), 'display_value' => $after['displays'][$changed] ?? (string) $price,
-            'revision_id' => $selector['revision_id'], 'calculated_position' => $marker->position,
+            'revision_id' => $strings['revision_id'], 'calculated_position' => $marker->position,
             'value_digest' => $after['digest'],
             'comparison' => [
-                'before_revision_id' => $selector['before_revision_id'],
+                'before_revision_id' => $strings['before_revision_id'],
                 'before_calculated_position' => $before['marker']->position,
                 'before_value_digest' => $before['digest'],
                 'row_ids' => $rows, 'quantity_column_id' => $columns[0],
@@ -137,17 +139,19 @@ final readonly class EstimateComparison implements EstimateSource
         return ['marker' => $marker, 'digest' => $digest, 'values' => $values, 'displays' => $displays];
     }
 
-    private static function id(mixed $id): void
+    private static function id(mixed $id): string
     {
         if (! is_string($id) || $id === '' || strlen($id) > 255 || ! mb_check_encoding($id, 'UTF-8')) {
             throw OfficeException::invalidInput();
         }
+
+        return $id;
     }
 
     private static function number(mixed $value): int
     {
         if ((! is_int($value) && ! is_float($value)) || ! is_finite($value) || $value < 0
-            || $value > Marker::MAX_SAFE_INTEGER || (int) $value != $value) {
+            || $value > Marker::MAX_SAFE_INTEGER || (float) (int) $value !== (float) $value) {
             throw OfficeException::unsupportedContent('Use whole non-negative quantities and prices in a common unit.');
         }
 

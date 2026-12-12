@@ -126,7 +126,7 @@ final readonly class PublishedText
     }
 
     /**
-     * @param array<string,mixed> $document
+     * @param  array<string,mixed>  $document
      * @return list<ExtractedTextBlock>
      */
     public function blocks(CallContext $context, array $document): array

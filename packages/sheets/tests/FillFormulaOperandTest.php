@@ -3,12 +3,17 @@
 declare(strict_types=1);
 
 use stdClass;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
-use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Workspace\ProposalDiffBuilder;
+use Vaulter\Ai\Sheets\Host\FormulaTargets;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Drive\Operations\DriveContext;
@@ -110,7 +115,7 @@ test('fill formula seals operand formulas from the marker-aligned read, not the 
 
 test('the review uses stable IDs after a shift and requests a new comparison when membership or values change', function (): void {
     $fixture = new SheetCommandFixture($this->app, automatic: false);
-    $compatibility = $this->app->make(\Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility::class);
+    $compatibility = $this->app->make(ProposalTargetCompatibility::class);
     $prepare = function (string $scope) use ($fixture) {
         $read = $fixture->call(OfficeOperation::Read, [
             'selector' => (object) [
@@ -133,29 +138,29 @@ test('the review uses stable IDs after a shift and requests a new comparison whe
     };
     $fixed = $prepare('fixed_members');
     $all = $prepare('current_rows');
-    $diff = app(\Vaulter\Ai\Core\Workspace\ProposalDiffBuilder::class)->build($fixed);
+    $diff = app(ProposalDiffBuilder::class)->build($fixed);
     expect($diff['inputs'][1]['change'])->toMatchArray([
         'address' => 'D4', 'before' => 77, 'expression' => '=C4-B4', 'result' => 10, 'protected' => false,
     ]);
     $fixture->humanInsertRowBefore('expenses', 'costs', 'r-telecom', ['plan' => 1, 'actual' => 9]);
     expect($compatibility->incompatibility($fixture->context, $fixed))->toBeNull()
-        ->and($compatibility->incompatibility($fixture->context, $all))->toBe(\Vaulter\Ai\Core\Enums\ErrorCode::ScopeChanged);
+        ->and($compatibility->incompatibility($fixture->context, $all))->toBe(ErrorCode::ScopeChanged);
     $fixture->humanSetNumber('expenses', 3, 3, (object) ['number' => 120], 121);
-    expect($compatibility->incompatibility($fixture->context, $fixed))->toBe(\Vaulter\Ai\Core\Enums\ErrorCode::PreconditionFailed)
+    expect($compatibility->incompatibility($fixture->context, $fixed))->toBe(ErrorCode::PreconditionFailed)
         ->and($fixed->plan->targets)->toBe(['r-telecom', 'r-fees']);
 });
 
 test('host restrictions only disclose selected rows and malformed restrictions never open the batch', function (): void {
-    $entry = static fn (mixed $policy) => new \Vaulter\Ai\Core\Data\ResourceEntry(
-        'sheet', \Vaulter\Ai\Core\Enums\ResourceType::Sheet, 'Costs', metadata: ['protected_formula_rows' => $policy],
+    $entry = static fn (mixed $policy) => new ResourceEntry(
+        'sheet', ResourceType::Sheet, 'Costs', metadata: ['protected_formula_rows' => $policy],
     );
     $rows = ['first', 'second'];
-    expect(\Vaulter\Ai\Sheets\Host\FormulaTargets::protectedRows(
+    expect(FormulaTargets::protectedRows(
         $entry(['costs' => ['unrelated', 'second']]), 'costs', $rows,
     ))->toBe(['second']);
     foreach ([['costs' => null], ['r-telecom'], ['other' => [null]], ['' => ['first']]] as $policy) {
-        expect(fn () => \Vaulter\Ai\Sheets\Host\FormulaTargets::protectedRows($entry($policy), 'costs', $rows))
-            ->toThrow(\Vaulter\Ai\Core\Exceptions\OfficeException::class);
+        expect(fn () => FormulaTargets::protectedRows($entry($policy), 'costs', $rows))
+            ->toThrow(OfficeException::class);
     }
 });
 

@@ -286,7 +286,7 @@ final readonly class OfficeToolPort implements ToolPort
         }
 
         $descriptor = $this->officeRegistry?->command($command)?->descriptor();
-        $entry = $this->directory->findAccessible($this->context, $resourceId, $descriptor?->requiredPermission ?? 'edit');
+        $entry = $this->directory->findAccessible($this->context, $resourceId, $descriptor->requiredPermission ?? 'edit');
         if ($entry === null || ! $this->policy->allowsCommand($this->context, $entry, $command)
             || ($descriptor !== null && $this->writeCapability?->canWrite($this->context, $entry, $descriptor) === false)) {
             return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ResourceUnavailable));

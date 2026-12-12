@@ -166,12 +166,23 @@ final readonly class Commit
         }
     }
 
-    public function authorizeRoute(CommandScope $scope, StoredProposal $proposal, OwnerRoute $route, string $proposalId, string $digest): ?CommandOutcome
-    {
-        // An accepted command can be reconciled with view access after a role change.
+    public function authorizeRoute(
+        CommandScope $scope,
+        StoredProposal $proposal,
+        OwnerRoute $route,
+        string $proposalId,
+        string $digest,
+        bool $allowViewRecovery = false,
+    ): ?CommandOutcome {
+        $entry = $allowViewRecovery ? null : $this->editableResource($scope, $proposal);
+        // Host recovery can reconcile an already accepted command with view access after a role change.
         $outcome = $this->recordedOutcome($scope, $proposal, $route, $proposalId, $digest);
         if ($outcome === null) {
-            $this->authorize($scope, $proposal);
+            if ($entry === null) {
+                $this->authorize($scope, $proposal);
+            } else {
+                $this->authorizePending($scope, $proposal, $entry, requireCurrent: true);
+            }
         }
 
         return $outcome;

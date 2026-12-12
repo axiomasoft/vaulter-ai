@@ -48,13 +48,18 @@ final readonly class FormulaCompatibility implements ProposalTargetCompatibility
         $pre = $plan->preconditions;
         $tableId = $pre['table_id'] ?? null;
         $scope = $pre['scope'] ?? null;
-        $columns = [$pre['left_column_id'] ?? null, $pre['right_column_id'] ?? null, $pre['destination_column_id'] ?? null];
+        $leftCol = $pre['left_column_id'] ?? null;
+        $rightCol = $pre['right_column_id'] ?? null;
+        $destCol = $pre['destination_column_id'] ?? null;
         if (! is_string($tableId) || ! in_array($scope, ['current_rows', 'fixed_members'], true)
-            || ! array_all($columns, static fn (mixed $id): bool => is_string($id) && $id !== '')
+            || ! is_string($leftCol) || $leftCol === ''
+            || ! is_string($rightCol) || $rightCol === ''
+            || ! is_string($destCol) || $destCol === ''
             || $plan->targets === [] || ($pre['row_ids'] ?? null) !== $plan->targets
             || ($pre['protected_row_ids'] ?? []) !== [] || FormulaTargets::protectedRows($resource, $tableId, $plan->targets) !== []) {
             return ErrorCode::PreconditionFailed;
         }
+        $columns = [$leftCol, $rightCol, $destCol];
         $meta = $this->access->metadata($context, $resource);
         if (($resource->writeMode ?? 'snapshot') !== 'snapshot' || ($pre['write_mode'] ?? 'snapshot') !== 'snapshot'
             || ($meta !== null && ($meta->writeMode !== 'snapshot' || $meta->generation !== $plan->base->generation))) {
@@ -92,24 +97,29 @@ final readonly class FormulaCompatibility implements ProposalTargetCompatibility
             if ($row === null) {
                 return ErrorCode::ScopeChanged;
             }
+            $expectedDest = is_array($pre['expected_destination'] ?? null) ? $pre['expected_destination'] : [];
+            $expectedInputs = is_array($pre['expected_inputs'] ?? null) ? $pre['expected_inputs'] : [];
             foreach ($columns as $i => $column) {
                 if (! isset($addresses[$column])) {
                     return ErrorCode::PreconditionFailed;
                 }
                 $cell = $grid[$row][$addresses[$column]] ?? null;
                 if ($i === 2) {
-                    if (! array_key_exists($index, $pre['expected_destination'] ?? [])) {
+                    if (! array_key_exists($index, $expectedDest)) {
                         return ErrorCode::PreconditionFailed;
                     }
-                    $expected = WorkbookProblemMapper::cellExpectationObject($pre['expected_destination'][$index]);
+                    $expected = WorkbookProblemMapper::cellExpectationObject($expectedDest[$index]);
                     if (WorkbookSnapshot::cellContent($cell) !== ($expected === null ? null : get_object_vars($expected))) {
                         return ErrorCode::PreconditionFailed;
                     }
                 } else {
-                    $input = $pre['expected_inputs'][$id][$i === 0 ? 'left' : 'right'] ?? null;
+                    $rowInputs = $expectedInputs[$id] ?? null;
+                    $input = is_array($rowInputs) ? ($rowInputs[$i === 0 ? 'left' : 'right'] ?? null) : null;
+                    $inputNum = is_array($input) ? ($input['number'] ?? null) : null;
+                    $inputFormula = is_array($input) ? ($input['formula'] ?? null) : null;
                     $value = WorkbookProblemMapper::normalizeNumericValue($cell->value ?? null);
-                    if ($value === null || $value !== WorkbookProblemMapper::normalizeNumericValue($input['number'] ?? null)
-                        || ($cell->formula ?? null) !== ($input['formula'] ?? null)) {
+                    if ($value === null || $value !== WorkbookProblemMapper::normalizeNumericValue($inputNum)
+                        || ($cell->formula ?? null) !== $inputFormula) {
                         return ErrorCode::PreconditionFailed;
                     }
                 }

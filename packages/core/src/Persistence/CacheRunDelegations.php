@@ -70,13 +70,16 @@ final readonly class CacheRunDelegations implements MeteredRunDelegationStore
             $row = $this->cache->get($key);
             $remaining = is_array($row) ? ($row['remaining'] ?? null) : null;
             $stored = is_array($row) ? ($row['grant'] ?? null) : null;
+            $now = $this->clock->now();
             $expires = new DateTimeImmutable($grant->expiresAt);
             if (! $stored instanceof RunDelegation || $stored->delegationId !== $grant->delegationId
-                || ! is_int($remaining) || $remaining < 1 || $expires <= $this->clock->now()) {
+                || ! is_int($remaining) || $remaining < 1 || $expires <= $now) {
                 return false;
             }
 
-            return $this->cache->put($key, ['grant' => $stored, 'remaining' => $remaining - 1], $expires);
+            $ttl = max(1, $expires->getTimestamp() - $now->getTimestamp());
+
+            return $this->cache->put($key, ['grant' => $stored, 'remaining' => $remaining - 1], $ttl);
         });
     }
 

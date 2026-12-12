@@ -16,7 +16,6 @@ use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\ProviderSecret;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
-use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\Persistence\ConfigProviderSecretStore;
 use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;

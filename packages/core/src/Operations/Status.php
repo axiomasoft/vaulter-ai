@@ -47,7 +47,7 @@ final readonly class Status
             || ($route->receiptId !== null && ($outcome->state !== 'committed' || $route->receiptId !== $outcome->receiptId))) {
             throw OfficeException::temporarilyUnavailable();
         }
-        if ($outcome->state === 'committed' && $outcome->receiptId !== null && $outcome->receiptId !== $route->receiptId) {
+        if ($outcome->state === 'committed' && $outcome->receiptId !== $route->receiptId) {
             $this->routes->settle($scope, $outcome->receiptId);
         }
 

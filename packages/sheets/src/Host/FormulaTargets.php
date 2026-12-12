@@ -22,13 +22,21 @@ final class FormulaTargets
         if (! is_array($policy)) {
             throw OfficeException::resourceUnavailable();
         }
+        $targetsByTable = [];
         foreach ($policy as $id => $restricted) {
-            if (! is_string($id) || trim($id) === '' || ! is_array($restricted) || ! array_is_list($restricted)
-                || array_any($restricted, static fn (mixed $row): bool => ! is_string($row) || trim($row) === '')) {
+            if (! is_string($id) || trim($id) === '' || ! is_array($restricted) || ! array_is_list($restricted)) {
                 throw OfficeException::resourceUnavailable();
             }
+            $validated = [];
+            foreach ($restricted as $row) {
+                if (! is_string($row) || trim($row) === '') {
+                    throw OfficeException::resourceUnavailable();
+                }
+                $validated[] = $row;
+            }
+            $targetsByTable[$id] = $validated;
         }
 
-        return array_values(array_intersect($rows, $policy[$table] ?? []));
+        return array_values(array_intersect($rows, $targetsByTable[$table] ?? []));
     }
 }

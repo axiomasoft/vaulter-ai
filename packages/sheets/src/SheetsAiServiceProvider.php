@@ -73,11 +73,9 @@ final class SheetsAiServiceProvider extends ServiceProvider
     {
         // Wait until every provider has registered its text or host-specific policy.
         if ($this->app->bound(ProposalTargetCompatibility::class)) {
-            $this->app->extend(ProposalTargetCompatibility::class, static fn (ProposalTargetCompatibility $other, Container $app) =>
-                new FormulaCompatibility($app->make(SheetDocumentAccess::class), $other));
+            $this->app->extend(ProposalTargetCompatibility::class, static fn (ProposalTargetCompatibility $other, Container $app) => new FormulaCompatibility($app->make(SheetDocumentAccess::class), $other));
         } else {
-            $this->app->scoped(ProposalTargetCompatibility::class, static fn (Container $app) =>
-                new FormulaCompatibility($app->make(SheetDocumentAccess::class)));
+            $this->app->scoped(ProposalTargetCompatibility::class, static fn (Container $app) => new FormulaCompatibility($app->make(SheetDocumentAccess::class)));
         }
 
         $this->publishes([

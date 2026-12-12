@@ -31,7 +31,7 @@ final class SheetCommandWriteCapability implements CommandWriteCapability, Resol
         }
 
         $meta = $this->access->metadata($context, $resource);
-        $writeMode = $meta?->writeMode ?? $resource->writeMode ?? 'snapshot';
+        $writeMode = $meta->writeMode ?? $resource->writeMode ?? 'snapshot';
 
         if (! $this->access->canEdit($context, $resource->resourceId)
             || ($resource->writeMode !== null && $resource->writeMode !== 'snapshot')

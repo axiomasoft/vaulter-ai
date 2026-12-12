@@ -49,6 +49,7 @@ use Vaulter\Ai\Core\Persistence\PublicationProfiles;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
 use Vaulter\Ai\Core\Persistence\RunAuthority;
+use Vaulter\Ai\Core\Persistence\RunControls;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\SearchPages;
 use Vaulter\Ai\Core\Persistence\SystemClock;
@@ -103,6 +104,7 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scoped(ReadTokens::class);
         $this->app->scoped(Proposals::class);
         $this->app->scoped(OwnerRoutes::class);
+        $this->app->scoped(RunControls::class);
         $this->app->scoped(Runs::class);
         $this->app->scoped(RunAuthority::class);
 

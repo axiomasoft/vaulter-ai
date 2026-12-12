@@ -153,7 +153,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
             if ($pendingNodeIds !== [] && count($pendingNodeIds) <= 8 && ! $needsUnicodeFallback) {
                 foreach ($pendingNodeIds as $nodeId => $hit) {
-                    $node = $this->findAuthorizedNode($acting, (string) $nodeId);
+                    $node = $this->findAuthorizedNode($acting, strval($nodeId));
                     if ($node === null || ! self::currentHit($node, $hit)) {
                         continue;
                     }

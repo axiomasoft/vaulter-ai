@@ -154,12 +154,15 @@ final readonly class ProposalDiffBuilder
                     if ($addition && $input['left'] !== null && $input['right'] !== null) {
                         $input['expected_after'] = $input['left'] + $input['right'];
                     }
-                    $row = $pre['prepared_rows'][$index] ?? null;
+                    $preparedRows = $pre['prepared_rows'] ?? null;
+                    $expectedDest = $pre['expected_destination'] ?? null;
+                    $row = is_array($preparedRows) ? ($preparedRows[$index] ?? null) : null;
                     if (is_int($row) && $row > 0 && $input['left'] !== null && $input['right'] !== null) {
-                        $before = $pre['expected_destination'][$index] ?? null;
+                        $before = is_array($expectedDest) ? ($expectedDest[$index] ?? null) : null;
+                        $beforeArr = is_array($before) ? $before : [];
                         $input['change'] = [
                             'address' => $destLetter.$row,
-                            'before' => $before['formula'] ?? $before['number'] ?? $before['boolean'] ?? $before['text'] ?? null,
+                            'before' => $beforeArr['formula'] ?? $beforeArr['number'] ?? $beforeArr['boolean'] ?? $beforeArr['text'] ?? null,
                             'expression' => "={$leftLetter}{$row}{$symbol}{$rightLetter}{$row}",
                             'operator' => $symbol,
                             'result' => $addition ? $input['left'] + $input['right'] : $input['left'] - $input['right'],

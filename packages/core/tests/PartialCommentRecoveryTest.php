@@ -39,7 +39,10 @@ test('a lost comment result reconciles twice and a changed workbook blocks the r
                 'citation' => (object) [
                     'kind' => 'sheet_ref', 'resource_id' => $sheet->node->id, 'sheet_id' => 'expenses',
                     'table_id' => 'costs', 'row_id' => 'r-telecom', 'column_id' => 'actual',
-                    'revision_marker' => (object) $sheet->catalog()['marker'],
+                    'revision_marker' => (object) [
+                        'generation' => $sheet->catalog()['marker']->generation,
+                        'position' => $sheet->catalog()['marker']->position,
+                    ],
                 ],
             ],
         ], $context);

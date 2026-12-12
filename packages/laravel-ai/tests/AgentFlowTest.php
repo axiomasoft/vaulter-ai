@@ -112,7 +112,6 @@ test('deterministic OfficeAgent completes full search->read->describe->prepare->
         'channel' => 'laravel-ai',
         'source_event_id' => $sourceEventId,
         'prompt' => 'Change payment days in 4.2 from 15 to 30.',
-        'resource_id' => $fixture->node->id,
     ]);
 
     $run = $runs->createOrFind($fixture->context, 'laravel-ai', $sourceEventId, 'rev-1', ['prompt' => '']);
