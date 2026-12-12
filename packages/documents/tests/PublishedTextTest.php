@@ -272,7 +272,7 @@ test('the edition service can authorize a viewer without Drive access to either 
     $reader = new CallContext('61', 'default', 'user/'.$viewer->getKey(), 'reader', driveId: $text->context->driveId, actor: $viewer);
     $copy = Documents::in($text->drive)->create('Private holding copy', 'vaulter/rich-text', $text->snapshot()->content->toArray());
     $checkpoint = Documents::in($text->drive)->content($copy);
-    $release = new PublishedRevision((string) Str::uuid(), $checkpoint->headRevisionId, 'Public terms');
+    $release = new PublishedRevision('public.edition.'.Str::uuid(), $checkpoint->headRevisionId, 'Public terms');
     $policy = new class($text, $copy->id, $viewer, $release) implements PublishedEditionPolicy
     {
         public bool $withdrawn = false;

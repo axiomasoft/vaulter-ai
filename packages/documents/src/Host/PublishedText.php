@@ -53,8 +53,8 @@ final readonly class PublishedText
      */
     public function resolve(PublishedRevisionPolicy $policy, CallContext $context, DriveHandle $drive, string $id, ?string $query = null): ?array
     {
-        $pinned = str_starts_with($id, self::PREFIX);
-        $nodeId = $pinned ? (explode('.', $id, 3)[1] ?? '') : $id;
+        $pinned = preg_match('/\Apublished\.(.+)\.[0-9a-f]{64}\z/', $id, $match) === 1;
+        $nodeId = $pinned ? $match[1] : $id;
         $actor = $context->actor;
         if (! $actor instanceof Authorizable) {
             return null;
