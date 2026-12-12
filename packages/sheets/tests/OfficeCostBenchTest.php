@@ -273,3 +273,25 @@ test('missing tokenizer observations cannot turn into zero cost', function (): v
     expect(OfficeCostCompare::tokenTotals([$record])['total_tokens'])->toBe(17)
         ->and(OfficeCostCompare::tokenTotals([$record, []])['total_tokens'])->toBeNull();
 });
+
+test('failed, incomplete, or inaccurate warm reads invalidate the comparison', function (): void {
+    $assignment = json_decode((string) file_get_contents(dirname(__DIR__, 3).'/bench/office/workload.json'), true, 512, JSON_THROW_ON_ERROR)['assignment'];
+    $selection = [
+        'clause' => ['admission' => ['admissible' => true], 'result' => ['data' => [
+            'kind' => 'text_block', 'block_id' => 'p-payment', 'segments' => [['text' => $assignment['clause_text']]],
+        ]]],
+        'sheet' => ['admission' => ['admissible' => true], 'result' => ['data' => [
+            'kind' => 'sheet_table', 'sheet_id' => 'expenses', 'table_id' => 'costs',
+            'rows' => [
+                ['row_id' => 'r-telecom', 'values' => ['plan' => 100, 'actual' => 120]],
+                ['row_id' => 'r-travel', 'values' => ['plan' => 200, 'actual' => 180]],
+            ],
+        ]]],
+    ];
+    expect(OfficeCostCompare::matchesSelection($selection, $assignment))->toBeTrue();
+    foreach (['clause.admission.admissible', 'sheet.result.data.rows.1.row_id', 'sheet.result.data.rows.0.values.plan', 'sheet.result'] as $field) {
+        $invalid = $selection;
+        data_set($invalid, $field, null);
+        expect(OfficeCostCompare::matchesSelection($invalid, $assignment))->toBeFalse();
+    }
+});

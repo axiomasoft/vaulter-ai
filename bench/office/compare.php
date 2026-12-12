@@ -279,6 +279,39 @@ final class OfficeCostCompare
     }
 
     /**
+     * @param  array<string,mixed>  $selection
+     * @param  array<string,mixed>  $assignment
+     */
+    public static function matchesSelection(array $selection, array $assignment): bool
+    {
+        foreach (['clause', 'sheet'] as $name) {
+            if (($selection[$name]['admission']['admissible'] ?? false) !== true) {
+                return false;
+            }
+        }
+        $clause = $selection['clause']['result']['data'] ?? null;
+        $table = $selection['sheet']['result']['data'] ?? null;
+        $rows = $table['rows'] ?? null;
+        if (($clause['kind'] ?? null) !== 'text_block' || ($clause['block_id'] ?? null) !== $assignment['clause_block_id']
+            || self::segmentText($selection['clause']) !== $assignment['clause_text']
+            || ($table['kind'] ?? null) !== 'sheet_table' || ($table['sheet_id'] ?? null) !== $assignment['sheet_id']
+            || ($table['table_id'] ?? null) !== $assignment['table_id'] || ! is_array($rows)
+            || count($rows) !== count($assignment['target_row_ids']) || array_column($rows, 'row_id') !== $assignment['target_row_ids']) {
+            return false;
+        }
+        foreach ($rows as $row) {
+            $spec = $assignment['truth'][$row['row_id']];
+            $values = $row['values'] ?? [];
+            if (! is_array($values) || count($values) !== 2
+                || ($values['plan'] ?? null) !== $spec['plan'] || ($values['actual'] ?? null) !== $spec['actual']) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Decide whether one read may become model context or a prepare token.
      *
      * A partial page is not the area the command is allowed to change.
@@ -422,8 +455,7 @@ final class OfficeCostCompare
             $narrowed = $strategy === 'full_snapshot' && (! $snapshotFits || ! $outlineOk || ! $wideOk);
             $useSnapshot = $strategy === 'full_snapshot' && ! $narrowed;
             $modelText = $useSnapshot ? $discovery['snapshot_text'] : $selection['text'];
-            $selectionRejected = $selection['sheet']['admission']['admissible'] !== true
-                || $selection['clause']['admission']['admissible'] !== true;
+            $selectionRejected = ! self::matchesSelection($selection, $assignment);
 
             return [
                 'search' => self::callBrief($search),
@@ -523,7 +555,8 @@ final class OfficeCostCompare
                 'http_requests' => 1,
                 'http_bytes' => self::httpBytesOf([$read]),
                 'published_values' => $seen,
-                'read_ok' => $read['ok'] === true,
+                'read_ok' => $read['ok'] === true && $read['admission']['admissible'] === true
+                    && count($rows) === count($targets) && array_keys($seen) === $targets,
             ];
         });
 
@@ -582,13 +615,33 @@ final class OfficeCostCompare
                     'http_requests' => 2,
                     'http_bytes' => self::httpBytesOf([$selection['clause'], $selection['sheet']]),
                     'bytes' => strlen($selection['text']),
+                    'selection' => $selection,
                 ];
             });
+            if (isset($sample['value']['selection'])) {
+                if (! self::matchesSelection($sample['value']['selection'], $assignment)) {
+                    $errors[] = "warm read {$i} did not return the complete assignment";
+                }
+                unset($sample['value']['selection']);
+            }
             if ($i >= $iterations['warmup']) {
+                if ($strategy === 'sdk_selection' && array_diff(
+                    ['authorization', 'table_selector', 'table_cells', 'table_values', 'read_token', 'serialization'],
+                    array_keys($sample['read_timing']),
+                ) !== []) {
+                    $errors[] = "warm read {$i} is missing SDK timings";
+                }
                 $warmSamples[] = $sample;
             }
         }
 
+        $expectedValues = [];
+        foreach ($targets as $id) {
+            $expectedValues[$id] = $assignment['truth'][$id]['delta'];
+        }
+        if (! $lag['value']['read_ok'] || $lag['value']['published_values'] !== $expectedValues) {
+            $errors[] = 'publication read omitted or changed the target results';
+        }
         if ($coldValue['selection_fatal'] === true) {
             $errors[] = 'addressed selection was not admissible';
         }
@@ -670,6 +723,7 @@ final class OfficeCostCompare
                     'sheet_publication_ms' => $lag['ms'],
                     'projection_build_id' => $seed['projection_build_id'],
                     'sheet_published_values' => $lag['value']['published_values'],
+                    'read_ok' => $lag['value']['read_ok'],
                     'sql_queries' => $lag['sql_queries'],
                     'http_requests' => $lag['value']['http_requests'],
                     'http_bytes' => $lag['value']['http_bytes'],
