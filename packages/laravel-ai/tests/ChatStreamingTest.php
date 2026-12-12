@@ -254,3 +254,61 @@ test('LaravelAi rejects a new tool at the budget boundary and leaves premature H
         expect($e->errorCode)->toBe(ErrorCode::LimitExceeded);
     }
 });
+
+test('chat executes the Laravel AI comment tool through the ledger and waits for approval', function (string $mode): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    Config::set('vaulter-ai.secret_store.connections.office_model', ['driver' => 'openai', 'key' => 'test-only', 'model' => 'test']);
+    Config::set('vaulter-ai.profiles.documents.commands', ['text.add_comment@1']);
+    Config::set('vaulter-ai.profiles.documents.model_tool_schema', $mode);
+    $ctx = $fixture->context;
+    $id = $fixture->node->id;
+    $catalog = app(ChatTools::class)->catalog($ctx, [$id]);
+    $prepare = $catalog['office_prepare']['input_schema'];
+    expect(array_map(fn ($choice) => $choice->properties->command->const, $prepare->oneOf))->toBe(['text.add_comment@1'])
+        ->and($catalog['office_describe']['input_schema']->{'$defs'}->command->enum)->toBe(['text.add_comment@1']);
+    $this->app->instance(RunContextResolver::class, new class($ctx) implements RunContextResolver
+    {
+        public function __construct(private readonly CallContext $ctx) {}
+
+        public function resolve(string $tenantId, string $runId): ?CallContext
+        {
+            return $this->ctx->tenantId === $tenantId ? $this->ctx : null;
+        }
+    });
+    $runs = app(Runs::class);
+    OfficeAgent::fake(static function () use ($ctx, $id, $runs, $mode): ToolCall {
+        $steps = array_values(array_filter(
+            $runs->listSteps($ctx, (string) Context::get('vaulter.ai.run_id')),
+            static fn ($step) => in_array($step->operation->value, ['office.read', 'office.prepare', 'office.commit'], true),
+        ));
+        $input = static fn (array $args) => $mode === 'json-string' ? ['input_json' => json_encode($args, JSON_THROW_ON_ERROR)] : $args;
+
+        return match (count($steps)) {
+            0 => new ToolCall('c1', 'office_read', $input(['resource_id' => $id, 'selector' => ['kind' => 'text_block', 'block_id' => 'p42']])),
+            1 => new ToolCall('c2', 'office_prepare', $input([
+                'resource_id' => $id,
+                'command' => 'text.add_comment@1',
+                'read_token' => $steps[0]->compactResult['result']['read_token'],
+                'arguments' => ['block_id' => 'p42', 'body' => 'Hello'],
+            ])),
+            2 => new ToolCall('c3', 'office_commit', [
+                'resource_id' => $id,
+                'proposal_id' => $steps[1]->compactResult['result']['proposal_id'],
+                'digest' => $steps[1]->compactResult['result']['digest'],
+            ]),
+            default => throw new LogicException('Expected to wait for review.'),
+        };
+    })->preventStrayPrompts();
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($ctx);
+    $run = $chat->post($ctx, $session, 'comment-'.$mode, 'Comment on p42', [$id]);
+    expect($runs->find($ctx, $run)?->state)->toBe('awaiting_approval', json_encode([
+        'events' => array_column($chat->events($ctx, $session, 0), 'type'),
+        'steps' => array_map(static fn ($step) => [$step->operation->value, $step->state, $step->safeError], $runs->listSteps($ctx, $run)),
+    ], JSON_THROW_ON_ERROR))
+        ->and(app(OfficeDatabase::class)->query('ai_owner_routes')->count())->toBe(0);
+    $proposalId = app(OfficeDatabase::class)->query('ai_tool_calls')->where('run_id', $run)->where('tool_name', 'office.prepare')->value('proposal_id');
+    $proposal = app(Proposals::class)->find($ctx, $id, $proposalId);
+    expect($proposal->plan->command)->toBe('text.add_comment@1')
+        ->and($proposal->plan->preconditions['body'])->toBe('Hello');
+})->with(['native', 'json-string']);

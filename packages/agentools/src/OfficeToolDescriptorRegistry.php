@@ -418,9 +418,9 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             }
         }
 
-        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
-            if ($this->officeRegistry === null || $this->officeRegistry->command('sheet.fill_formula@2') !== null) {
-                $features[] = 'sheet.fill_formula@2';
+        foreach ($profile->commands as $command) {
+            if ($this->officeRegistry === null || $this->officeRegistry->command($command) !== null) {
+                $features[] = $command;
             }
         }
 

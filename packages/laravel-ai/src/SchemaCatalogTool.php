@@ -54,6 +54,6 @@ final readonly class SchemaCatalogTool implements Tool
      */
     public function schema(JsonSchema $schema): array
     {
-        return OfficeToolSchema::forOperation($this->operation, $schema, modelToolSchema: $this->modelToolSchema);
+        return OfficeToolSchema::forOperation($this->operation, $schema, modelToolSchema: $this->modelToolSchema, commands: $this->commandNames);
     }
 }

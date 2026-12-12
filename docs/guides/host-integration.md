@@ -110,6 +110,14 @@ comment. A commenter can suggest only a comment. A live journal also needs a
 ready collaboration owner for replacements. With only Documents installed,
 comments still work there. A resource in `read_only` mode allows neither.
 Review buttons use the proposal's own `can_approve` and `can_reject` flags.
+A lock applied after preparation also stops a new commit. Previously recorded
+receipts remain available to authorized callers.
+
+For `text.add_comment@1`, read the target block and pass the returned token to
+`office_prepare` with `arguments` set to `{"block_id":"p42","body":"Hello"}`.
+In the `json-string` model schema, serialize the entire operation input
+(including `resource_id`, `command`, `read_token` and `arguments`) into
+`input_json`. The chat waits for the human decision before writing.
 
 ## Discover actions in clients
 
@@ -132,7 +140,10 @@ includes only command versions available on this resource. Recheck after a
 resource, profile or access change. Each call checks authorization again.
 
 - In Vue, use `availableCommands(caps, ['text.add_comment@1'])` from
-  `@vaulter/ai-vue`. ChatPanel checks the first selected resource.
+  `@vaulter/ai-vue`. ChatPanel checks the first selected resource. Keep the
+  client instance stable within a session. Replacing it starts a fresh panel
+  and discards the old draft, stream and cached proposals. After redaction or
+  session loss, pass fresh `resourceCapabilities` to restore action hints.
 - In Python, use `client.available_commands(caps, ['text.add_comment@1'])`.
   Both helpers intersect exact command versions. Ignore unfamiliar optional
   fields and keep reading supported selectors if no command matches.

@@ -127,10 +127,7 @@ final readonly class OfficeToolPort implements ToolPort
             }
         }
 
-        $features = $profile->additionalReadSelectors;
-        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
-            $features[] = 'sheet.fill_formula@2';
-        }
+        $features = [...$profile->additionalReadSelectors, ...$profile->commands];
         $wireValidator = new WireValidator;
         $canonicalSchema = $wireValidator->operationInputSchema($operation, $features, toolAssignsCommandId: true);
         /** @var array<string, mixed> $allowedProps */

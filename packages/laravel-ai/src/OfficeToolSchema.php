@@ -15,6 +15,7 @@ use Vaulter\Ai\Core\Enums\OfficeOperation;
 final class OfficeToolSchema
 {
     /**
+     * @param  list<string>|null  $commands
      * @return array<string, Type>
      */
     public static function forOperation(
@@ -22,11 +23,16 @@ final class OfficeToolSchema
         JsonSchema $schema,
         ?ContentProtectionPolicy $protection = null,
         string $modelToolSchema = 'native',
+        ?array $commands = null,
     ): array {
+        $comments = $operation === OfficeOperation::Prepare
+            && ($commands === null || in_array('text.add_comment@1', $commands, true));
+        $commentOnly = $commands === ['text.add_comment@1'];
+        $commentHint = $comments ? ' For text.add_comment@1 supply arguments.block_id and arguments.body.' : '';
         if ($modelToolSchema === 'json-string' && in_array($operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
             return [
                 'input_json' => $schema->string()
-                    ->description('One JSON object matching the Office input schema for this operation.')
+                    ->description('One JSON object matching the Office input schema for this operation.'.$commentHint)
                     ->required(),
             ];
         }
@@ -58,14 +64,15 @@ final class OfficeToolSchema
             ],
             OfficeOperation::Describe => [
                 'resource_id' => $schema->string()->min(1)->description('Target resource identifier.')->required(),
-                'command' => $schema->string()->min(1)->description('Versioned command name, e.g. text.replace_exact@1.')->required(),
+                'command' => $schema->string()->min(1)->description('Versioned command name.')->required(),
             ],
             OfficeOperation::Prepare => [
                 'resource_id' => $schema->string()->min(1)->description('Target resource identifier.')->required(),
                 'command' => $schema->string()->min(1)->description('Versioned command name.')->required(),
                 'read_token' => $schema->string()->min(1)->description('Complete-scope read_token from office_read.')->required(),
                 'arguments' => $schema->object([
-                    'block_id' => $schema->string()->min(1),
+                    'block_id' => $schema->string()->min(1)->required($commentOnly),
+                    ...($comments ? self::commentFields($schema, $commentOnly) : []),
                     'expected' => $schema->string()->min(1),
                     'replacement' => $schema->string(),
                     'anchor_block_id' => $schema->string()->min(1),
@@ -83,7 +90,7 @@ final class OfficeToolSchema
                         'left_column_id' => $schema->string()->min(1)->required(),
                         'right_column_id' => $schema->string()->min(1)->required(),
                     ]),
-                ])->description('Command arguments matching office_describe input_schema.')->required(),
+                ])->description('Command arguments matching office_describe input_schema.'.$commentHint)->required(),
             ],
             OfficeOperation::Commit => [
                 'resource_id' => $schema->string()->min(1)->description('Target resource identifier.')->required(),
@@ -101,12 +108,39 @@ final class OfficeToolSchema
             ],
         };
 
+        if (isset($fields['command']) && $commands !== null && $commands !== []) {
+            $fields['command']->enum($commands);
+        }
         if (! $policy->isEmpty() && in_array($operation, [OfficeOperation::Read, OfficeOperation::Prepare, OfficeOperation::Commit], true)) {
             $fields['content_protection_note'] = $schema->string()
                 ->description('Server-enforced content protection policy: '.$policy->describe()['summary']);
         }
 
         return $fields;
+    }
+
+    /** @return array<string, Type> */
+    private static function commentFields(JsonSchema $schema, bool $required): array
+    {
+        return [
+            'body' => $schema->string()->min(1)->max(8192)->required($required),
+            'parent_id' => $schema->string()->min(1),
+            'excerpt' => $schema->string()->min(1)->max(2048),
+            'citation' => $schema->object([
+                'kind' => $schema->string()->enum(['document_block', 'sheet_ref'])->required(),
+                'resource_id' => $schema->string()->min(1)->required(),
+                'block_id' => $schema->string()->min(1),
+                'sheet_id' => $schema->string()->min(1),
+                'table_id' => $schema->string()->min(1),
+                'row_id' => $schema->string()->min(1),
+                'column_id' => $schema->string()->min(1),
+                'revision_marker' => $schema->object([
+                    'generation' => $schema->integer()->min(0)->required(),
+                    'position' => $schema->integer()->min(0)->required(),
+                ]),
+                'display_value' => $schema->string()->max(512),
+            ]),
+        ];
     }
 
     public static function descriptionFor(

@@ -274,3 +274,76 @@ test('OfficeTool and OfficeToolSchema support json-string mode for read and prep
     expect($prepare['ok'])->toBeTrue()
         ->and($prepare['result']['proposal_id'])->toBeString();
 });
+
+test('Laravel AI can advertise and prepare human-reviewed comments in each model schema', function (string $mode): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    Config::set('vaulter-ai.profiles.documents.commands', ['text.add_comment@1', 'text.replace_exact@1']);
+    Config::set('vaulter-ai.profiles.documents.model_tool_schema', $mode);
+    $id = $fixture->node->id;
+    $tools = [];
+    foreach (app(LaravelOfficeExecutor::class)->toolsFor($fixture->context, resourceIds: [$id]) as $tool) {
+        $tools[$tool->name()] = $tool;
+    }
+    $factory = new JsonSchemaTypeFactory;
+    $prepare = $tools['office_prepare'];
+    $catalog = new SchemaCatalogTool(OfficeOperation::Prepare, [$id], ['text.add_comment@1'], $mode);
+    foreach ([$prepare, $catalog] as $descriptor) {
+        $fields = (new ObjectSchema($descriptor->schema($factory)))->toSchema()['properties'];
+        if ($mode === 'native') {
+            $arguments = $fields['arguments'];
+            expect($arguments['properties'])->toHaveKeys(['body', 'block_id', 'parent_id', 'excerpt', 'citation']);
+            if ($descriptor === $catalog) {
+                expect($arguments['required'])->toEqualCanonicalizing(['body', 'block_id']);
+            } else {
+                expect($arguments['required'] ?? [])->not->toContain('body');
+            }
+        } else {
+            expect($fields['input_json']['description'])->toContain('block_id', 'body');
+        }
+    }
+
+    $request = fn (array $input) => new Request($mode === 'json-string' ? ['input_json' => json_encode($input, JSON_THROW_ON_ERROR)] : $input);
+    $read = json_decode($tools['office_read']->handle($request([
+        'resource_id' => $id,
+        'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+    ])), true, flags: JSON_THROW_ON_ERROR);
+    $input = ['resource_id' => $id, 'command' => 'text.add_comment@1', 'read_token' => $read['result']['read_token']];
+    $run = fn (array $args) => json_decode($prepare->handle($request($input + ['arguments' => $args])), true, flags: JSON_THROW_ON_ERROR);
+    expect($run(['block_id' => 'p42'])['error']['code'])->toBe('invalid_input');
+    $reply = $run(['block_id' => 'p42', 'body' => 'Hello']);
+    expect($reply['ok'])->toBeTrue()
+        ->and($reply['result']['approval'])->toBe('human')
+        ->and($reply['result']['proposal_id'])->toBeString()
+        ->and($fixture->snapshot()->stateVersion)->toBe(1);
+})->with(['native', 'json-string']);
+
+test('a scoped Laravel AI tool for a commenter only describes and prepares comments', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    Config::set('vaulter-ai.profiles.documents.commands', ['text.replace_exact@1', 'text.add_comment@1']);
+    $actor = TestActor::query()->create(['name' => 'Commenter', 'email' => 'commenter@example.test']);
+    $fixture->drive->access()->grant($fixture->drive->root()->id, new GrantInput(Subject::ofModel($actor), RoleRegistry::COMMENTER));
+    $ctx = new CallContext('61', 'default', 'user/'.$actor->getKey(), driveId: $fixture->context->driveId, actor: $actor);
+    $id = $fixture->node->id;
+    $tools = [];
+    foreach (app(LaravelOfficeExecutor::class)->toolsFor($ctx, resourceIds: [$id]) as $tool) {
+        $tools[$tool->name()] = $tool;
+    }
+    foreach (['office_describe', 'office_prepare'] as $name) {
+        $tool = $tools[$name];
+        expect($tool->description())->toContain('text.add_comment@1')->not->toContain('text.replace_exact@1');
+        $fields = (new ObjectSchema($tool->schema(new JsonSchemaTypeFactory)))->toSchema()['properties'];
+        expect($fields['command']['enum'])->toBe(['text.add_comment@1']);
+    }
+    expect($fields['arguments']['required'])->toEqualCanonicalizing(['block_id', 'body']);
+    $read = json_decode($tools['office_read']->handle(new Request([
+        'resource_id' => $id,
+        'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+    ])), true, flags: JSON_THROW_ON_ERROR);
+    $result = json_decode($tools['office_prepare']->handle(new Request([
+        'resource_id' => $id,
+        'command' => 'text.add_comment@1',
+        'read_token' => $read['result']['read_token'],
+        'arguments' => ['block_id' => 'p42', 'body' => 'Hello'],
+    ])), true, flags: JSON_THROW_ON_ERROR);
+    expect($result['ok'])->toBeTrue();
+});
