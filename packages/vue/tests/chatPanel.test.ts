@@ -217,6 +217,10 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
     expect(wrapper.find('[data-testid="chat-status-owner-committed"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-status-verified"]').exists()).toBe(true)
 
+    // The stream resumed without tool.requested and GET /proposals still returns a stale pending card.
+    expect(wrapper.find('[data-testid="chat-status-waiting-approval"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-proposals"] [data-proposal-id]').exists()).toBe(false)
+
     // Interrupted fragment stayed separated from resumed fragment
     const fragments = wrapper.findAll('.vai-chat-fragment')
     expect(fragments.length).toBeGreaterThanOrEqual(2)

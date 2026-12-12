@@ -247,6 +247,13 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     proposalsById.value = kept
   }
 
+  function dropPendingCard(id: string): void {
+    if (proposalsById.value[id]?.approval.decision !== 'pending') return
+    const cards = { ...proposalsById.value }
+    delete cards[id]
+    proposalsById.value = cards
+  }
+
   function knownReceipt(id: string): string | null {
     for (const call of toolCalls.value) {
       if (!call.hidden && call.proposal_id === id && call.receipt_id) return call.receipt_id
@@ -290,7 +297,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     }, delay)
   }
 
-  async function fetchProposalSafe(proposalId: string): Promise<void> {
+  async function fetchProposalSafe(proposalId: string, observedReceipt?: string): Promise<void> {
     if (typeof client.getProposal !== 'function') {
       return
     }
@@ -301,7 +308,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     try {
       const prop = await client.getProposal(proposalId)
       if (!current()) return
-      const receipt = knownReceipt(proposalId)
+      const receipt = knownReceipt(proposalId) ?? observedReceipt
       if (prop.proposal_id !== proposalId || (receipt && receipt !== prop.execution.receipt_id)) return
       proposalsById.value = {
         ...proposalsById.value,
@@ -523,11 +530,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         const commandId = typeof event.data.command_id === 'string' ? event.data.command_id : null
         const receiptId = typeof event.data.receipt_id === 'string' ? event.data.receipt_id : null
         if (!receiptId) return
-        if (proposalId && proposalsById.value[proposalId]?.approval.decision === 'pending') {
-          const cards = { ...proposalsById.value }
-          delete cards[proposalId]
-          proposalsById.value = cards
-        }
+        if (proposalId) dropPendingCard(proposalId)
         if (eventRunId) {
           approvalWaitingByRun.value = { ...approvalWaitingByRun.value, [eventRunId]: false }
           ownerCommittedByRun.value = { ...ownerCommittedByRun.value, [eventRunId]: true }
@@ -544,7 +547,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
             : tc
         ))
         if (proposalId && autoLoadProposals) {
-          void fetchProposalSafe(proposalId)
+          void fetchProposalSafe(proposalId, receiptId)
         }
         return
       }
@@ -559,6 +562,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         const outcome = typeof nestedResult.outcome === 'string' ? nestedResult.outcome : null
         if (!receiptId || (nestedResult.mode && nestedResult.mode !== 'at_commit')
           || (nestedResult.receipt_id && nestedResult.receipt_id !== receiptId)) return
+        if (proposalId) dropPendingCard(proposalId)
         const verified = outcome === 'passed' && verification.ok === true
         if (eventRunId) {
           approvalWaitingByRun.value = { ...approvalWaitingByRun.value, [eventRunId]: false }
@@ -584,7 +588,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
             : tc
         ))
         if (proposalId && autoLoadProposals) {
-          void fetchProposalSafe(proposalId)
+          void fetchProposalSafe(proposalId, receiptId)
         }
         return
       }
