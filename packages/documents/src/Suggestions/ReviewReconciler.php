@@ -72,7 +72,7 @@ final readonly class ReviewReconciler
             throw new InvalidArgumentException('Review reconciliation cannot switch the active tenant.');
         }
         $tenant ??= $active;
-        if ($tenant === '' || ($tenant === null && ($retryFailed || $backfill))) {
+        if ($tenant === '') {
             throw new InvalidArgumentException('Review maintenance requires a tenant.');
         }
 
@@ -81,8 +81,16 @@ final readonly class ReviewReconciler
         if ($tenant === null && ($host = $this->tenancy->hostResolver()) !== null) {
             $tenant = $host->current();
             if ($tenant === null) {
+                if ($retryFailed || $backfill) {
+                    throw new InvalidArgumentException('Review maintenance requires a tenant.');
+                }
+
                 return 0;
             }
+        }
+
+        if ($tenant === '' || ($tenant === null && ($retryFailed || $backfill))) {
+            throw new InvalidArgumentException('Review maintenance requires a tenant.');
         }
 
         if ($tenant !== null) {
