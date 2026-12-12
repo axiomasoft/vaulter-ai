@@ -101,7 +101,7 @@ test('text.add_comment@1 works for Commenter-only actors in snapshot and journal
             'table_id' => 'costs',
             'row_id' => 'r-telecom',
             'column_id' => 'actual',
-            'revision_marker' => (object) ['generation' => 1, 'position' => 1],
+            'revision_marker' => (object) $sheetFixture->catalog()['marker'],
             'display_value' => '120',
         ],
     ];

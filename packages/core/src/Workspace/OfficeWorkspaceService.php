@@ -634,6 +634,12 @@ final readonly class OfficeWorkspaceService
                 }
             }
 
+            if ($latestCommit?->state === 'failed' && in_array($latestCommit->safeError, self::REREAD_ERROR_CODES, true)
+                && ! $rereadOnly && ! isset($argumentsByResource[$resourceId])) {
+                // A background retry may inspect a changed basis, never approve a replacement.
+                continue;
+            }
+
             // Re-read the target resource cleanly.
             $readStart = hrtime(true);
             $readResponse = $this->office->handle($initiator, new OfficeRequest(
@@ -1095,13 +1101,19 @@ final readonly class OfficeWorkspaceService
         $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
         $receiptId = is_string($execution['receipt_id'] ?? null) ? $execution['receipt_id'] : null;
         $latestVerify = null;
+        $currentVerify = null;
         if ($receiptId !== null) {
             foreach ($steps as $s) {
                 if ($s->operation !== OfficeOperation::Verify || $s->receiptId !== $receiptId) {
                     continue;
                 }
+                $vr = $this->stepResultMap($s);
+                if (($vr['mode'] ?? null) === 'current') {
+                    $currentVerify = $s;
+
+                    continue;
+                }
                 if ($isStrict) {
-                    $vr = $this->stepResultMap($s);
                     if (($vr['mode'] ?? null) !== 'at_commit') {
                         continue;
                     }
@@ -1124,6 +1136,7 @@ final readonly class OfficeWorkspaceService
         } else {
             /** @var array<string, mixed> $verification */
             $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
+                && ($proposalView['verification']['mode'] ?? null) !== 'current'
                 ? $proposalView['verification']
                 : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false);
         }
@@ -1196,6 +1209,8 @@ final readonly class OfficeWorkspaceService
             'proposal' => $proposalView,
             'execution' => $execution,
             'verification' => $verification,
+            'current_verification' => $currentVerify === null ? null
+                : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $currentVerify, includeChecks: false),
             'status' => $status,
             'error' => $errorCode,
             'requires_reread' => $requiresReread,

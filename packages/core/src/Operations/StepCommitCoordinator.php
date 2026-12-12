@@ -277,6 +277,17 @@ final readonly class StepCommitCoordinator
 
         $commandId = $step->commandId ?? throw OfficeException::temporarilyUnavailable();
         $effectiveDigest = $digest !== '' ? $digest : ($savedDigest ?? '');
+        $saved = $step->resumeInput ?? [];
+        if (isset($saved['expected_base'])) {
+            $proposal = $this->proposals->find($context, $resourceId, $proposalId);
+            if ($proposal === null || $proposal->plan->base->toArray() !== $saved['expected_base']
+                || $proposal->plan->command !== ($saved['command'] ?? null)
+                || ($proposal->hasPayload && ($saved['owner_key'] ?? '') !== '' && $proposal->plan->ownerKey !== $saved['owner_key'])
+                || ($saved['command_id'] ?? null) !== $commandId || ($saved['proposal_id'] ?? null) !== $proposalId
+                || ($saved['resource_id'] ?? null) !== $resourceId) {
+                return ['step' => $step, 'response' => $this->errorMapper->toResponse(OfficeOperation::Commit, ErrorCode::IdempotencyConflict)];
+            }
+        }
         $route = $this->routes->find(new CommandScope($context, $resourceId, $commandId));
 
         $validationError = $this->validateCommitRequest(
@@ -288,6 +299,16 @@ final readonly class StepCommitCoordinator
             route: $route,
         );
         if ($validationError !== null) {
+            $error = $validationError->errorCode;
+            if ($step->receiptId === null && $savedDigest !== null && $savedDigest === $effectiveDigest
+                && in_array($error, [ErrorCode::ScopeChanged, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged,
+                    ErrorCode::PreconditionFailed, ErrorCode::ProposalExpired], true)) {
+                $step = $this->runs->updateStep(
+                    $context, $step->runId, $step->stepId, 'failed',
+                    compactResult: $this->decodeResult($validationError), safeError: $error->value,
+                );
+            }
+
             return [
                 'step' => $step,
                 'response' => $validationError,
@@ -320,6 +341,7 @@ final readonly class StepCommitCoordinator
                     state: 'finished',
                     receiptId: $receiptId,
                     compactResult: $compact,
+                    clearSafeError: true,
                     responseBytes: $statusResponse->wireBytes(),
                     latencyMs: $this->elapsedMs($startedAt),
                 );
@@ -383,7 +405,7 @@ final readonly class StepCommitCoordinator
 
         $statusError = $statusResponse->errorCode ?? ErrorCode::TemporarilyUnavailable;
         $safeError = $statusError->value;
-        $nextState = $statusError === ErrorCode::ApprovalRequired ? 'waiting' : 'failed';
+        $nextState = $statusError === ErrorCode::ApprovalRequired || $statusResponse->retryable === true ? 'waiting' : 'failed';
         $updated = $this->runs->updateStep(
             context: $context,
             runId: $step->runId,
@@ -440,6 +462,7 @@ final readonly class StepCommitCoordinator
                 state: $stepState,
                 receiptId: $receiptId,
                 compactResult: $this->decodeResult($commitResponse),
+                clearSafeError: true,
                 responseBytes: $commitResponse->wireBytes(),
                 latencyMs: $this->elapsedMs($startedAt),
             );
@@ -449,7 +472,7 @@ final readonly class StepCommitCoordinator
 
         $commitError = $commitResponse->errorCode ?? ErrorCode::TemporarilyUnavailable;
         $safeError = $commitError->value;
-        $stepState = in_array($commitError, [ErrorCode::ApprovalRequired, ErrorCode::TemporarilyUnavailable], true)
+        $stepState = $commitResponse->retryable === true || in_array($commitError, [ErrorCode::ApprovalRequired, ErrorCode::TemporarilyUnavailable], true)
             ? 'waiting'
             : 'failed';
         $updated = $this->runs->updateStep(

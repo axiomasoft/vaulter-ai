@@ -29,6 +29,7 @@ use Vaulter\Ai\Core\Persistence\BinaryExpression;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Documents\Contracts\OfficeSettlementReader;
@@ -73,6 +74,7 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
         private PayloadCipher $cipher,
         private EventRecorder $events,
         private Clock $clock,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function key(): string
@@ -201,6 +203,8 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                 'comment_id' => $comment->id,
                 'block_id' => $blockId,
                 'expected_body' => $body,
+                'accepted_body' => $comment->body,
+                'accepted_anchor_digest' => $comment->anchor['anchor_digest'] ?? null,
                 'body_sha256' => hash('sha256', $body),
                 'anchor_digest' => $anchorDigest,
                 'citation' => $citation,
@@ -258,16 +262,29 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
         }
 
         $citation = is_array($evidence['citation'] ?? null) ? $evidence['citation'] : null;
-        $citationAccessible = true;
         if ($citation !== null) {
-            $citId = is_string($citation['resource_id'] ?? null) ? $citation['resource_id'] : '';
-            $citationAccessible = $citId !== '' && $this->directory->findAccessible($context, $citId, 'view') !== null;
+            $id = $citation['resource_id'] ?? null;
+            if (! is_string($id) || $this->directory->findAccessible($context, $id, 'view') === null) {
+                throw OfficeException::resourceUnavailable();
+            }
         }
 
-        $comment = $this->findComment($context, $resource, $commentId);
-        $bodyMatches = $comment !== null && hash('sha256', $comment->body) === $expectedHash;
-        $anchorDigest = $comment !== null && is_array($comment->anchor) ? ($comment->anchor['anchor_digest'] ?? null) : null;
-        $anchorMatches = $anchorDigest === $expectedDigest && $citationAccessible;
+        if ($mode === 'at_commit' && is_string($evidence['accepted_body'] ?? null)) {
+            $actualBody = $evidence['accepted_body'];
+            $anchorDigest = $evidence['accepted_anchor_digest'] ?? null;
+            $actualId = $commentId;
+            $sourceMatches = true;
+        } else {
+            // Older receipts only stored the expectation. Preserve their live lookup.
+            $comment = $this->findComment($context, $resource, $commentId);
+            $actualBody = $comment?->body ?? '';
+            $actualId = $comment?->id ?? $commentId;
+            $anchorDigest = $comment->anchor['anchor_digest'] ?? null;
+            $sourceMatches = $mode !== 'current' || $citation === null
+                || $this->authority?->citationCurrent($context, $citation) === true;
+        }
+        $bodyMatches = hash_equals($expectedHash, hash('sha256', $actualBody));
+        $anchorMatches = $anchorDigest === $expectedDigest && $sourceMatches;
 
         return (object) [
             'receipt_id' => $receiptId,
@@ -275,8 +292,8 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
             'outcome' => ($bodyMatches && $anchorMatches) ? 'passed' : 'failed',
             'marker' => $marker->toStdClass(),
             'checks' => [
-                (object) ['name' => 'text_exact', 'passed' => $bodyMatches, 'actual' => $comment !== null ? $comment->body : ''],
-                (object) ['name' => 'marks', 'passed' => $anchorMatches, 'actual' => [$comment !== null ? $comment->id : $commentId, is_string($anchorDigest) ? $anchorDigest : 'missing']],
+                (object) ['name' => 'text_exact', 'passed' => $bodyMatches, 'actual' => $actualBody],
+                (object) ['name' => 'marks', 'passed' => $anchorMatches, 'actual' => [$actualId, is_string($anchorDigest) ? $anchorDigest : 'missing']],
             ],
         ];
     }

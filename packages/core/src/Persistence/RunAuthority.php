@@ -171,6 +171,32 @@ final readonly class RunAuthority
         $this->binding($context, $mandate, $plan);
     }
 
+    /**
+     * @param array<array-key,mixed> $citation
+     */
+    public function citationCurrent(CallContext $context, array $citation): bool
+    {
+        $id = $citation['resource_id'] ?? null;
+        $expected = $citation['revision_marker'] ?? null;
+        if (! is_string($id) || $id === '') {
+            return false;
+        }
+        if ($expected === null) {
+            return $this->app->make(ResourceDirectory::class)->findAccessible($context, $id) !== null;
+        }
+        if (! is_array($expected) || ! is_int($expected['generation'] ?? null) || ! is_int($expected['position'] ?? null)) {
+            return false;
+        }
+        $entry = $this->app->make(ResourceDirectory::class)->findAccessible($context, $id) ?? throw OfficeException::resourceUnavailable();
+        $reader = $this->app->make(OfficeRegistry::class)->reader($entry->resourceType);
+        if (! $reader instanceof CurrentResourceMarker) {
+            return false;
+        }
+        $actual = $reader->currentMarker($context, $entry);
+
+        return $actual->generation === $expected['generation'] && $actual->position === $expected['position'];
+    }
+
     private function assertMarker(CallContext $context, string $resourceId, Marker $expected): void
     {
         $entry = $this->app->make(ResourceDirectory::class)->findAccessible($context, $resourceId)

@@ -54,6 +54,10 @@ final readonly class RunStateReducer
             if ($step->operation === OfficeOperation::Verify) {
                 $ok = ($step->compactResult['ok'] ?? null) === true;
                 $result = $step->compactResult['result'] ?? null;
+                if (is_array($result) && ($result['mode'] ?? null) === 'current') {
+                    // A later observation cannot revoke or replace the proof at commit.
+                    continue;
+                }
                 $outcome = is_array($result) ? ($result['outcome'] ?? null) : null;
                 $verifiedReceipt = is_array($result) && is_string($result['receipt_id'] ?? null)
                     ? $result['receipt_id']

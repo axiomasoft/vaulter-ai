@@ -244,3 +244,24 @@ The operations endpoint accepts up to 1,048,576 bytes. A larger request receives
 text. Laravel materializes a JSON request before route middleware and the controller run. Enforce the limit at ingress to bound memory at that point, including for chunked transfer. The controller checks both the declared length and the actual encoded body size.
 For Nginx set `client_max_body_size 1m;` in the location serving the operations route. Configure
 its 413 error response if clients require the Office JSON error body at that boundary.
+
+## Recovering an interrupted Office run
+
+Recover expired leases with `php artisan office:recover-runs --limit=100`.
+Each new commit step keeps the original command ID, owner key, proposal,
+digest and expected generation and position in its encrypted resume input.
+Existing steps remain readable. A worker checks the owner outcome under the
+original ID before it considers a retry. A late timeout cannot demote an
+accepted receipt. Cancellation stops scheduling new work.
+
+Keep the historical `at_commit` verification when inspecting a later
+`current` result. The run resource reports `current_verification` separately
+when one has been recorded. Changed cited data can invalidate the current
+comment check without undoing an accepted comment. New comment receipts
+retain the accepted body and anchor digest. Older receipts still need the
+live comment to verify those fields.
+
+On a changed basis review the remaining resource, refresh its read and pass
+the reviewed arguments for that resource. Leave completed resources alone.
+To suspend automatic recovery, stop scheduling the recovery command and
+pause affected workers. Inspect owner status with the saved command ID.

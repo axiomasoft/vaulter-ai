@@ -301,10 +301,15 @@ final readonly class Runs
                 }
             }
 
-            $this->db->query('ai_run_steps')
+            $stepQuery = $this->db->query('ai_run_steps')
                 ->where('run_id', $runId)
-                ->where('step_id', $stepId)
-                ->update($updates);
+                ->where('step_id', $stepId);
+            if ($receiptId === null) {
+                $stepQuery->whereNull('receipt_id');
+            } else {
+                $stepQuery->where(static fn (Builder $q): Builder => $q->whereNull('receipt_id')->orWhere('receipt_id', $receiptId));
+            }
+            $stepQuery->update($updates);
         }
 
         $reducer = new RunStateReducer;
@@ -733,7 +738,18 @@ final readonly class Runs
 
             $stepId = $this->nextStepIdInTransaction($runId);
             $now = $this->db->utcTimestamp($this->clock->now());
+            $basis = $this->db->query('ai_proposals')
+                ->where('tenant_id', $context->tenantId)->where('project_scope', $context->projectScope)
+                ->where('effective_subject', $context->effectiveSubject)->where('resource_id', $resourceId)
+                ->where('proposal_id', $proposalId)->first(['command_name', 'base_generation', 'base_position']);
             $resumePayload = [
+                ...($basis === null ? [] : [
+                    'command' => QueryRecord::str($basis, 'command_name'),
+                    'expected_base' => [
+                        'generation' => QueryRecord::int($basis, 'base_generation'),
+                        'position' => QueryRecord::int($basis, 'base_position'),
+                    ],
+                ]),
                 'resource_id' => $resourceId,
                 'proposal_id' => $proposalId,
                 'digest' => $digest,
@@ -924,6 +940,18 @@ final readonly class Runs
             $row = $query->first();
             if ($row === null) {
                 throw OfficeException::resourceUnavailable();
+            }
+
+            // A late timeout or duplicate worker must not erase a durable owner receipt.
+            $accepted = QueryRecord::nullableString($row, 'receipt_id');
+            if (QueryRecord::str($row, 'operation') === OfficeOperation::Commit->value
+                && $accepted !== null && in_array(QueryRecord::str($row, 'state'), ['finished', 'verified'], true)) {
+                if ($receiptId !== null && $receiptId !== $accepted) {
+                    throw new OfficeException(ErrorCode::IdempotencyConflict);
+                }
+                if (! in_array($state, ['finished', 'verified'], true)) {
+                    return $this->hydrateStep($row);
+                }
             }
 
             $updates = [

@@ -133,6 +133,10 @@ final readonly class Commit
             || $this->directory->findAccessible($scope->context, $citation['resource_id']) === null)) {
             throw OfficeException::resourceUnavailable();
         }
+        if (is_array($citation) && isset($citation['revision_marker'])
+            && $this->authority?->citationCurrent($scope->context, $citation) !== true) {
+            throw OfficeException::scopeChanged();
+        }
         // A later lock must still allow replay of an already recorded receipt.
         if ($entry->isReadOnly()) {
             throw OfficeException::unsupportedContent();
@@ -154,10 +158,10 @@ final readonly class Commit
 
     public function authorizeRoute(CommandScope $scope, StoredProposal $proposal, OwnerRoute $route, string $proposalId, string $digest): ?CommandOutcome
     {
-        $entry = $this->editableResource($scope, $proposal);
+        // An accepted command can be reconciled with view access after a role change.
         $outcome = $this->recordedOutcome($scope, $proposal, $route, $proposalId, $digest);
         if ($outcome === null) {
-            $this->authorizeNewEffect($scope, $proposal, $entry);
+            $this->authorize($scope, $proposal);
         }
 
         return $outcome;
