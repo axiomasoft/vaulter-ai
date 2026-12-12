@@ -23,7 +23,7 @@ final class ReconcileOfficeReview extends Command
     {
         $tenant = $this->option('tenant');
         $refresh = $this->option('refresh-proposal');
-        if ($refresh !== null || $this->hasParameterOption('--refresh-proposal')) {
+        if ($refresh !== null || $this->input->hasParameterOption('--refresh-proposal')) {
             if (! is_string($tenant) || trim($tenant) === '' || ! is_string($refresh)
                 || ! Str::isUuid($refresh) || strtolower($refresh) !== $refresh
                 || $this->option('backfill') || $this->option('retry-failed')) {
