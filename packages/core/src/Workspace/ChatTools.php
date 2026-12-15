@@ -224,13 +224,25 @@ final readonly class ChatTools
             throw OfficeException::invalidInput();
         }
         $proposal = $this->proposals->find($context, $resource, $proposalId) ?? throw OfficeException::resourceUnavailable();
-        $command = $this->routes->forProposal($context, $proposalId)->commandId
+        $boundRoute = $this->routes->forProposal($context, $proposalId);
+        $command = $boundRoute->commandId
             ?? 'cmd-chat-'.hash('sha256', 'command:'.$call['id']);
         $this->db->transaction(
             fn () => $this->ledger->transition($context, $runId, $runLease, $call['id'], $lease, 'dispatched', $proposalId, $command, release: false),
             $context->tenantId,
         );
         $response = $this->commits->executeStandaloneCommit($context, $resource, $proposalId, $digest, $command);
+        if ($boundRoute === null && $response->errorCode === ErrorCode::IdempotencyConflict) {
+            $concurrentRoute = $this->routes->forProposal($context, $proposalId);
+            if ($concurrentRoute !== null && $concurrentRoute->commandId !== $command) {
+                $command = $concurrentRoute->commandId;
+                $this->db->transaction(
+                    fn () => $this->ledger->transition($context, $runId, $runLease, $call['id'], $lease, 'dispatched', $proposalId, $command, release: false),
+                    $context->tenantId,
+                );
+                $response = $this->commits->executeStandaloneCommit($context, $resource, $proposalId, $digest, $command);
+            }
+        }
         $receipt = $this->stringField($response, 'receipt_id');
         $verification = $receipt === null ? null : $this->office->handle($context, new OfficeRequest(1, OfficeOperation::Verify, (object) [
             'resource_id' => $resource, 'receipt_id' => $receipt, 'mode' => 'at_commit',

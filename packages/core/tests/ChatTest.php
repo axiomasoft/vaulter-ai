@@ -687,6 +687,51 @@ test('chat resumes a pending tool using the command bound by the human decision'
         ->and($db->query('ai_tool_calls')->value('state'))->toBe('verified');
 });
 
+test('chat recovers when a human decision binds the proposal route concurrently with standalone commit', function (): void {
+    Bus::fake([ExecuteChatRun::class, DispatchApprovedCommand::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $proposal = $fixture->prepare();
+    $chat = $this->app->make(ChatWorkspace::class);
+    $db = $this->app->make(OfficeDatabase::class);
+    $turn = $this->app->make(ChatTurn::class);
+    $resolve = $this->app->make(ResolveProposal::class);
+    $session = $chat->open($context);
+    $runId = $chat->post($context, $session, 'concurrent-approval-turn', 'Request an edit', [$fixture->node->id]);
+    $input = json_encode(['resource_id' => $fixture->node->id, 'proposal_id' => $proposal->proposal_id, 'digest' => $proposal->digest], JSON_THROW_ON_ERROR);
+
+    $callsTable = $db->table('ai_tool_calls');
+    $armed = true;
+    $db->connection()->beforeExecuting(function (string $sql) use ($callsTable, &$armed, $resolve, $context, $fixture, $proposal): void {
+        if ($armed && str_starts_with($sql, 'update "'.$callsTable.'"') && str_contains($sql, '"command_id"')) {
+            $armed = false;
+            $resolve->resolve(
+                new CommandScope($context, $fixture->node->id, 'human-concurrent-command'),
+                $proposal->proposal_id,
+                $proposal->digest,
+                $context,
+                true,
+            );
+        }
+    });
+
+    $llm = new ScriptedChatLlm(function (array $messages) use ($input): iterable {
+        if (count($messages) === 1) {
+            yield ['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input];
+
+            return;
+        }
+        expect($messages[1]['response']['ok'])->toBeTrue()
+            ->and($messages[1]['response']['result']['command_id'])->toBe('human-concurrent-command');
+        yield ['type' => 'finish'];
+    });
+
+    expect($turn->execute($context, $runId, $llm))->toBeNull()
+        ->and($armed)->toBeFalse()
+        ->and($db->query('ai_tool_calls')->value('command_id'))->toBe('human-concurrent-command')
+        ->and($db->query('ai_tool_calls')->value('state'))->toBe('verified');
+});
+
 test('CHAT recovers one receipt and replays a continuous SSE tail after a worker dies following owner commit', function (): void {
     Bus::fake([ExecuteChatRun::class]);
     $fixture = new TextCommandFixture($this->app);
