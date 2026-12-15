@@ -24,9 +24,11 @@ use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Operations\DispatchOfficeOperation;
 use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -55,6 +57,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
         private ?ResourceDirectory $directory = null,
         private ?CommandWriteCapability $writeCapability = null,
         private ?ChannelChatBridge $channelChat = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function key(): string
@@ -117,7 +120,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
     /**
      * Create authorized OfficeTool instances for the active CallContext and current HostProfile.
      * When $resourceIds is supplied, write tools are omitted unless at least one scoped resource
-     * has live Edit permission, an installed command version, and an available command owner in journal mode.
+     * grants the command permission and has an installed version and an available owner.
      *
      * @param  list<string>  $resourceIds
      * @return list<OfficeTool>
@@ -125,23 +128,46 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
     public function toolsFor(CallContext $context, ?string $runId = null, array $resourceIds = []): array
     {
         $profile = $this->policy->profile($context);
-        $allowsWrites = true;
+        $mandate = $this->authority?->current($context, $runId);
+        if ($mandate !== null) {
+            $this->authority->checkSources($context, $mandate);
+            $resourceIds = $resourceIds === [] ? $mandate->resources() : array_values(array_intersect($resourceIds, $mandate->resources()));
+        }
+        $scope = $resourceIds === [] && $mandate === null ? null : $resourceIds;
+        $commands = $mandate === null ? null : [];
         if ($resourceIds !== [] && $this->registry !== null && $this->directory !== null) {
-            $allowsWrites = false;
-            $accessible = $this->directory->filterAccessible($context, $resourceIds);
-            foreach ($accessible as $entry) {
+            $available = [];
+            foreach ($this->directory->filterAccessible($context, $resourceIds) as $entry) {
+                $permissions = ['view' => true];
                 foreach ($this->registry->allowedDescriptors($context, $this->policy, $entry, $this->writeCapability) as $descriptor) {
-                    if ($this->directory->findAccessible($context, $entry->resourceId, $descriptor->requiredPermission) !== null) {
-                        $allowsWrites = true;
-                        break 2;
+                    if ($mandate !== null && ! in_array($descriptor->command, $mandate->commands($entry->resourceId), true)) {
+                        continue;
+                    }
+                    if (isset($available[$descriptor->command]) || ! in_array($descriptor->command, $profile->commands, true)) {
+                        continue;
+                    }
+                    $permission = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
+                    $permissions[$permission] ??= $this->directory->findAccessible($context, $entry->resourceId, $permission) !== null;
+                    if ($permissions[$permission]) {
+                        $available[$descriptor->command] = $descriptor->command;
                     }
                 }
+                if (count($available) === count($profile->commands)) {
+                    break;
+                }
             }
+            $commands = array_values($available);
         }
 
         $tools = [];
         foreach (OfficeOperation::cases() as $operation) {
-            if (! $allowsWrites && in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare, OfficeOperation::Commit], true)) {
+            if ($scope !== null && $operation === OfficeOperation::Search) {
+                continue;
+            }
+            if ($mandate !== null && ! $mandate->permits($operation)) {
+                continue;
+            }
+            if ($commands === [] && in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare, OfficeOperation::Commit], true)) {
                 continue;
             }
             $tools[] = new OfficeTool(
@@ -156,6 +182,8 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                 registry: $this->registry,
                 directory: $this->directory,
                 writeCapability: $this->writeCapability,
+                scopedCommands: $commands,
+                scopedResourceIds: $scope,
             );
         }
 
@@ -360,7 +388,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             }
 
             $startedAt = hrtime(true);
-            $response = $this->office->handle($context, new OfficeRequest(
+            $response = DispatchOfficeOperation::forStep($this->office, $context, $step, new OfficeRequest(
                 version: 1,
                 operation: OfficeOperation::Verify,
                 input: (object) [

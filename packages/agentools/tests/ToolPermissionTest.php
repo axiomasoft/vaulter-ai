@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use AgenTools\Error\ToolExecutionResult;
 use Illuminate\Support\Facades\Config;
+use Vaulter\Ai\AgenTools\OfficeToolDescriptorRegistry;
 use Vaulter\Ai\AgenTools\OfficeToolPort;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -298,4 +299,22 @@ test('replaying a prepared step whose proposal is gone does not hand back the st
 
     $this->app->make(OfficeDatabase::class)->query('ai_proposals')->where('proposal_id', $first->value['proposal_id'])->delete();
     expect(toolPermissionCode($prepare()))->toBe('vaulter.not_found.resource_unavailable');
+});
+
+test('AgenTools projects and validates the same enabled comment version as Office', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    Config::set('vaulter-ai.profiles.documents.commands', ['text.add_comment@1']);
+    $descriptor = app(OfficeToolDescriptorRegistry::class)->forContext($fixture->context)->descriptor('office_prepare');
+    expect(json_encode($descriptor->inputSchema, JSON_THROW_ON_ERROR))->toContain('text.add_comment@1');
+    $id = $fixture->node->id;
+    $port = app(OfficeToolPort::class)->forContext($fixture->context);
+    $read = $port->call('office_read', ['resource_id' => $id, 'selector' => ['kind' => 'text_block', 'block_id' => 'p42']], 'read');
+    $result = $port->call('office_prepare', [
+        'resource_id' => $id,
+        'command' => 'text.add_comment@1',
+        'read_token' => $read->value['read_token'],
+        'arguments' => ['block_id' => 'p42', 'body' => 'Hello'],
+    ], 'comment');
+    expect(toolPermissionCode($result))->toBeNull()
+        ->and($result->value['approval'])->toBe('human');
 });

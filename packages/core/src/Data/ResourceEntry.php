@@ -24,4 +24,10 @@ final readonly class ResourceEntry
         public ?string $sortKey = null,
         public array $metadata = [],
     ) {}
+
+    /** An explicit directory lock takes precedence over a host capability. */
+    public function isReadOnly(): bool
+    {
+        return $this->writeMode === 'read_only';
+    }
 }

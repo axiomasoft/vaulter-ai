@@ -102,6 +102,13 @@ const navCitation = computed<NavigateRefPayload | null>(() => {
         table_id: diff.citation.table_id,
         row_id: diff.citation.row_id,
         column_id: diff.citation.column_id,
+        ...(diff.citation.comparison && diff.citation.revision_id ? {
+          revision_id: diff.citation.revision_id,
+          calculated_position: diff.citation.calculated_position,
+          value_digest: diff.citation.value_digest,
+          row_ids: [...diff.citation.comparison.row_ids],
+          column_ids: [diff.citation.comparison.quantity_column_id, diff.citation.column_id],
+        } : {}),
       },
     }
   }
@@ -281,7 +288,13 @@ function submitDecision(approved: boolean): void {
     </div>
 
     <p v-if="proposal.compatibility?.state === 'conflict'" role="status" data-testid="proposal-compatibility-hint">
-      Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.
+      <template v-if="proposal.diff?.kind === 'text_comment' && proposal.diff.citation?.kind === 'sheet_ref'">
+        Сверьте строку сметы и целевой абзац. Для подтверждения нужно новое предложение.
+      </template>
+      <template v-else-if="proposal.diff?.kind === 'sheet_fill_formula'">
+        Перечитайте строки и сравните новый состав, значения и формулы перед подтверждением.
+      </template>
+      <template v-else>Цель изменилась. Перечитайте блок, чтобы подготовить новое предложение.</template>
       <template v-if="proposal.compatibility.reason"> ({{ proposal.compatibility.reason }})</template>
       <template v-if="proposal.compatibility.next_action === 'reread'"> [reread]</template>
     </p>

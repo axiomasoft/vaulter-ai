@@ -9,6 +9,8 @@ export interface ResourceCapabilities {
   selectors: string[]
   commands: string[]
   command_permissions?: Record<string, string>
+  approval?: string
+  unavailable_reason?: string
   operations: string[]
   limits: {
     read_max_rows: number
@@ -26,6 +28,11 @@ export interface NavigateRefPayload {
     table_id: string
     row_id?: string
     column_id?: string
+    revision_id?: string
+    calculated_position?: number
+    value_digest?: string
+    row_ids?: string[]
+    column_ids?: string[]
   }
 }
 
@@ -60,6 +67,14 @@ export interface SheetFormulaInputRow {
   left: number | null
   right: number | null
   expected_after?: number
+  change?: {
+    address: string
+    before: string | number | boolean | null
+    expression: string
+    operator: '+' | '-'
+    result: number
+    protected: boolean
+  }
 }
 
 export interface SheetFillFormulaDiff {
@@ -85,6 +100,22 @@ export interface SheetCitationRef {
   column_id: string
   revision_marker: OfficeMarker
   display_value?: string | null
+  revision_id?: string
+  calculated_position?: number
+  value_digest?: string
+  comparison?: {
+    before_revision_id: string
+    before_calculated_position: number
+    before_value_digest: string
+    row_ids: string[]
+    quantity_column_id: string
+    quantity: number
+    before_price: number
+    price: number
+    before_total: number
+    total: number
+    difference: number
+  }
 }
 
 export interface DocumentBlockCitationRef {
@@ -345,6 +376,7 @@ export interface ChatSnapshotFragment {
   seqs: number[]
   text: string
   interrupted: boolean
+  reason?: 'provider_unavailable'
   hidden: boolean
 }
 
@@ -481,6 +513,12 @@ export interface ProposalReviewPanelMessages {
 }
 
 export interface ChatPanelMessages {
+  readOnlyMode?: string
+  permissionRequired?: string
+  noSupportedCommands?: string
+  journalMode?: string
+  commentsAvailable?: string
+  humanApproval?: string
   title: string
   sessionLabel: string
   newSessionFallback: string

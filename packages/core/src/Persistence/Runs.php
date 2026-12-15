@@ -22,10 +22,13 @@ use Vaulter\Ai\Core\Operations\RunStateReducer;
  */
 final readonly class Runs
 {
+    public const array ACTIVE_STATES = ['queued', 'running', 'awaiting_approval', 'partially_applied', 'reconcile'];
+
     public function __construct(
         private OfficeDatabase $db,
         private PayloadCipher $cipher,
         private Clock $clock,
+        private ?RunControls $controls = null,
     ) {}
 
     /**
@@ -83,7 +86,9 @@ final readonly class Runs
             $stamp = $this->db->utcTimestamp($now);
             $expiresAt = $this->db->utcTimestamp($now->modify('+'.$inputTtlSeconds.' seconds'));
 
-            $inserted = $this->db->query('ai_runs')->insertOrIgnore([
+            $controls = $this->controls?->initial($context, $now, $inputTtlSeconds) ?? [];
+            $expiresAt = $controls['context_until'] ?? $expiresAt;
+            $inserted = $this->db->query('ai_runs')->insertOrIgnore($controls + [
                 'run_id' => $runId,
                 'tenant_id' => $context->tenantId,
                 'project_scope' => $context->projectScope,
@@ -184,17 +189,7 @@ final readonly class Runs
                 return [];
             }
 
-            $rows = $this->db->query('ai_run_steps')
-                ->where('run_id', $runId)
-                ->orderBy('step_id')
-                ->get();
-
-            $steps = [];
-            foreach ($rows as $row) {
-                $steps[] = $this->hydrateStep($row);
-            }
-
-            return $steps;
+            return $this->orderedStepsInTransaction($runId);
         }, $viewer->tenantId);
     }
 
@@ -301,37 +296,23 @@ final readonly class Runs
                 }
             }
 
-            $this->db->query('ai_run_steps')
+            $stepQuery = $this->db->query('ai_run_steps')
                 ->where('run_id', $runId)
-                ->where('step_id', $stepId)
-                ->update($updates);
+                ->where('step_id', $stepId);
+            if ($receiptId === null) {
+                $stepQuery->whereNull('receipt_id');
+            } else {
+                $stepQuery->where(static fn (Builder $q): Builder => $q->whereNull('receipt_id')->orWhere('receipt_id', $receiptId));
+            }
+            $stepQuery->update($updates);
         }
 
-        $reducer = new RunStateReducer;
         foreach (array_keys($touchedRuns) as $runId) {
             $runRow = $this->db->query('ai_runs')->where('run_id', $runId)->first();
             if ($runRow === null) {
                 continue;
             }
-            $hydratedRun = $this->hydrateRunRow($runRow);
-            $expectedResources = $this->extractExpectedResources($hydratedRun->input);
-            $stepRows = $this->db->query('ai_run_steps')->where('run_id', $runId)->orderBy('step_id')->get();
-            $hydratedSteps = [];
-            foreach ($stepRows as $stepRow) {
-                $hydratedSteps[] = $this->hydrateStep($stepRow);
-            }
-            $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources, completion: $hydratedRun->completion);
-            if ($nextState === 'completed' && $hydratedRun->channel === 'agentools') {
-                $nextState = 'reconcile';
-            }
-            $this->db->query('ai_runs')
-                ->where('run_id', $runId)
-                ->whereNull('lease_token')
-                ->where('cancel_requested', false)
-                ->update([
-                    'state' => $nextState,
-                    'updated_at' => $now,
-                ]);
+            $this->syncStateInTransaction($this->hydrateRunRow($runRow), $this->orderedStepsInTransaction($runId), $now);
         }
     }
 
@@ -400,7 +381,6 @@ final readonly class Runs
                 ->pluck($runsTable.'.run_id');
 
             $now = $this->db->utcTimestamp($this->db->clockNow($this->clock));
-            $reducer = new RunStateReducer;
             foreach ($runRows as $rawRunId) {
                 if (! is_string($rawRunId) || ! $this->isLowerUuid($rawRunId)) {
                     continue;
@@ -414,12 +394,7 @@ final readonly class Runs
                     continue;
                 }
                 $hydratedRun = $this->hydrateRunRow($runRow);
-                $expectedResources = $this->extractExpectedResources($hydratedRun->input);
-                $stepRows = $this->db->query('ai_run_steps')->where('run_id', $rawRunId)->orderBy('step_id')->get();
-                $hydratedSteps = [];
-                foreach ($stepRows as $stepRow) {
-                    $hydratedSteps[] = $this->hydrateStep($stepRow);
-                }
+                $hydratedSteps = $this->orderedStepsInTransaction($rawRunId);
                 $targetMode = is_array($compactResult['result'] ?? null) ? ($compactResult['result']['mode'] ?? 'at_commit') : 'at_commit';
                 $targetMarker = is_array($compactResult['result'] ?? null) && is_array($compactResult['result']['marker'] ?? null)
                     ? $compactResult['result']['marker']
@@ -461,6 +436,7 @@ final readonly class Runs
                         'receipt_id' => $receiptId,
                         'executor_action_key' => null,
                         'state' => $passed ? 'verified' : 'failed',
+                        ...($passed ? $this->proof($compactResult, $receiptId) : []),
                         'input_tokens' => null,
                         'output_tokens' => null,
                         'response_bytes' => $responseBytes,
@@ -477,17 +453,37 @@ final readonly class Runs
                         $hydratedSteps[] = $this->hydrateStep($newStepRow);
                     }
                 }
-                $nextState = $reducer->reduce($hydratedSteps, expectedResources: $expectedResources, completion: $hydratedRun->completion);
-                $this->db->query('ai_runs')
-                    ->where('run_id', $rawRunId)
-                    ->whereNull('lease_token')
-                    ->where('cancel_requested', false)
-                    ->update([
-                        'state' => $nextState,
-                        'updated_at' => $now,
-                    ]);
+                $this->syncStateInTransaction($hydratedRun, $hydratedSteps, $now);
             }
         }, $context->tenantId);
+    }
+
+    /** @return list<OfficeRunStep> */
+    private function orderedStepsInTransaction(string $runId): array
+    {
+        $steps = [];
+        foreach ($this->db->query('ai_run_steps')->where('run_id', $runId)->orderBy('step_id')->get() as $row) {
+            $steps[] = $this->hydrateStep($row);
+        }
+
+        return $steps;
+    }
+
+    /** @param  list<OfficeRunStep>  $steps */
+    private function syncStateInTransaction(OfficeRun $run, array $steps, string $now): void
+    {
+        $state = (new RunStateReducer)->reduce(
+            $steps, expectedResources: $this->extractExpectedResources($run->input), completion: $run->completion,
+        );
+        // AgenTools finishes the provider turn after the owner has returned a receipt.
+        if ($state === 'completed' && $run->channel === 'agentools') {
+            $state = 'reconcile';
+        }
+        $this->db->query('ai_runs')
+            ->where('run_id', $run->runId)
+            ->whereNull('lease_token')
+            ->where('cancel_requested', false)
+            ->update(['state' => $state, 'updated_at' => $now]);
     }
 
     /**
@@ -528,7 +524,7 @@ final readonly class Runs
             $leaseUntil = $this->db->utcTimestamp($now->modify('+'.$leaseSeconds.' seconds'));
 
             $updated = $query
-                ->whereIn('state', ['queued', 'running', 'awaiting_approval', 'partially_applied', 'reconcile'])
+                ->whereIn('state', self::ACTIVE_STATES)
                 ->where(static function (Builder $candidate) use ($stamp): void {
                     $candidate->whereNull('lease_until')->orWhere('lease_until', '<=', $stamp);
                 })
@@ -597,6 +593,45 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
+    /** A replay must be resolved by its durable step before reserving a new action. */
+    public function admitTool(CallContext $context, string $runId, OfficeOperation $operation, bool $delegated = false): void
+    {
+        if (! $delegated && ($context->attributes['office_run_id'] ?? null) === $runId) {
+            // The grant authority charges the actual operation, including direct PHP and MCP callers.
+            return;
+        }
+        if ($this->controls === null || in_array($operation, [OfficeOperation::Status, OfficeOperation::Verify], true)) {
+            return;
+        }
+        $reason = $this->db->transaction(function () use ($context, $runId, $operation): ?string {
+            $row = $this->scopedRunQuery($context)->where('run_id', $runId)->lockForUpdate()->first()
+                ?? throw OfficeException::resourceUnavailable();
+
+            return $this->controls->admitLocked($context, $row, $operation);
+        }, $context->tenantId);
+        if ($reason !== null) {
+            throw OfficeException::limitExceeded($reason);
+        }
+    }
+
+    public function remainingSeconds(CallContext $context, string $runId): ?int
+    {
+        return $this->db->transaction(function () use ($context, $runId): ?int {
+            $row = $this->scopedRunQuery($context)->where('run_id', $runId)->first()
+                ?? throw OfficeException::resourceUnavailable();
+
+            return $this->controls?->remaining($row);
+        }, $context->tenantId);
+    }
+
+    /** Called under the same run lock as the final chat event. */
+    public function stopBudgetInTransaction(CallContext $context, string $runId, string $reason): void
+    {
+        $row = $this->scopedRunQuery($context)->where('run_id', $runId)->lockForUpdate()->first()
+            ?? throw OfficeException::resourceUnavailable();
+        $this->controls?->stopLocked($row, $reason);
+    }
+
     /**
      * Atomically look up or create a single durable commit step for (run_id, proposal_id) before calling the owner.
      * Repeated calls—including retries with a new provider toolCallId—return the exact existing step and command_id.
@@ -615,7 +650,7 @@ final readonly class Runs
             throw OfficeException::invalidInput('run_id and proposal_id must be valid UUIDs.');
         }
 
-        return $this->db->transaction(function () use (
+        $step = $this->db->transaction(function () use (
             $context,
             $runId,
             $resourceId,
@@ -624,12 +659,13 @@ final readonly class Runs
             $initialCommandId,
             $ownerKey,
             $executorActionKey,
-        ): OfficeRunStep {
+        ): OfficeRunStep|string {
             $runQuery = $this->scopedRunQuery($context)->where('run_id', $runId);
             if ($this->db->driver() === 'pgsql') {
                 $runQuery->lockForUpdate();
             }
-            if ($runQuery->first(['run_id']) === null) {
+            $runRow = $runQuery->first();
+            if ($runRow === null) {
                 throw OfficeException::resourceUnavailable();
             }
 
@@ -731,9 +767,24 @@ final readonly class Runs
                 throw new OfficeException(ErrorCode::IdempotencyConflict);
             }
 
+            $reason = $this->controls?->admitLocked($context, $runRow, OfficeOperation::Commit);
+            if ($reason !== null) {
+                return $reason;
+            }
             $stepId = $this->nextStepIdInTransaction($runId);
             $now = $this->db->utcTimestamp($this->clock->now());
+            $basis = $this->db->query('ai_proposals')
+                ->where('tenant_id', $context->tenantId)->where('project_scope', $context->projectScope)
+                ->where('effective_subject', $context->effectiveSubject)->where('resource_id', $resourceId)
+                ->where('proposal_id', $proposalId)->first(['command_name', 'base_generation', 'base_position']);
             $resumePayload = [
+                ...($basis === null ? [] : [
+                    'command' => QueryRecord::str($basis, 'command_name'),
+                    'expected_base' => [
+                        'generation' => QueryRecord::int($basis, 'base_generation'),
+                        'position' => QueryRecord::int($basis, 'base_position'),
+                    ],
+                ]),
                 'resource_id' => $resourceId,
                 'proposal_id' => $proposalId,
                 'digest' => $digest,
@@ -770,6 +821,8 @@ final readonly class Runs
 
             return $this->hydrateStep($inserted);
         }, $context->tenantId);
+
+        return is_string($step) ? throw OfficeException::limitExceeded($step) : $step;
     }
 
     /**
@@ -855,6 +908,7 @@ final readonly class Runs
                 'receipt_id' => $receiptId,
                 'executor_action_key' => $executorActionKey,
                 'state' => $state,
+                ...($operation === OfficeOperation::Verify && $state === 'verified' ? $this->proof($compactResult, $receiptId) : []),
                 'input_tokens' => $inputTokens,
                 'output_tokens' => $outputTokens,
                 'response_bytes' => $responseBytes,
@@ -926,12 +980,34 @@ final readonly class Runs
                 throw OfficeException::resourceUnavailable();
             }
 
+            // A late timeout or duplicate worker must not erase a durable owner receipt.
+            $accepted = QueryRecord::nullableString($row, 'receipt_id');
+            if (QueryRecord::str($row, 'operation') === OfficeOperation::Commit->value
+                && $accepted !== null && in_array(QueryRecord::str($row, 'state'), ['finished', 'verified'], true)) {
+                if ($receiptId !== null && $receiptId !== $accepted) {
+                    throw new OfficeException(ErrorCode::IdempotencyConflict);
+                }
+                if (! in_array($state, ['finished', 'verified'], true)) {
+                    return $this->hydrateStep($row);
+                }
+            }
+
             $updates = [
                 'state' => $state,
                 'updated_at' => $this->db->utcTimestamp($this->clock->now()),
             ];
             if ($receiptId !== null) {
                 $updates['receipt_id'] = $receiptId;
+            }
+            if ($state === 'verified' && $compactResult !== null) {
+                $verification = match (QueryRecord::str($row, 'operation')) {
+                    OfficeOperation::Verify->value => $compactResult,
+                    OfficeOperation::Commit->value => $compactResult['verification'] ?? null,
+                    default => null,
+                };
+                if (is_array($verification)) {
+                    $updates += $this->proof($verification, $receiptId ?? $accepted);
+                }
             }
             if ($safeError !== null || $clearSafeError) {
                 $updates['safe_error'] = $safeError;
@@ -1138,6 +1214,19 @@ final readonly class Runs
         ]);
     }
 
+    /**
+     * @param  array<mixed>|null  $envelope
+     * @return array{verified_at_commit?:true}
+     */
+    private function proof(?array $envelope, ?string $receipt): array
+    {
+        $result = $envelope['result'] ?? null;
+
+        return $receipt !== null && ($envelope['ok'] ?? null) === true && is_array($result)
+            && ($result['receipt_id'] ?? null) === $receipt && ($result['mode'] ?? null) === 'at_commit'
+            && ($result['outcome'] ?? null) === 'passed' ? ['verified_at_commit' => true] : [];
+    }
+
     private function nextStepIdInTransaction(string $runId): int
     {
         $max = $this->db->query('ai_run_steps')
@@ -1159,13 +1248,13 @@ final readonly class Runs
         return $this->hydrateRunRow($row, $context);
     }
 
-    private function hydrateRunRow(object $row, ?CallContext $context = null): OfficeRun
+    private function hydrateRunRow(object $row, ?CallContext $context = null, bool $includeInput = true): OfficeRun
     {
         $runId = QueryRecord::str($row, 'run_id');
         $tenantId = QueryRecord::str($row, 'tenant_id');
         $projectScope = QueryRecord::str($row, 'project_scope');
         $effectiveSubject = QueryRecord::str($row, 'effective_subject');
-        $inputRow = $this->db->query('ai_run_inputs')->where('run_id', $runId)->first();
+        $inputRow = $includeInput ? $this->db->query('ai_run_inputs')->where('run_id', $runId)->first() : null;
         $decodedInput = null;
         if ($inputRow !== null) {
             try {
@@ -1212,6 +1301,7 @@ final readonly class Runs
             createdAt: $createdAt,
             updatedAt: $updatedAt,
             completion: $completion,
+            limitReason: $this->controls?->decode($row)['stopped'] ?? null,
         );
     }
 
@@ -1400,7 +1490,7 @@ final readonly class Runs
      * @param  list<string>  $runIds
      * @return array<string, OfficeRun>
      */
-    public function findByIdsInTransaction(CallContext $viewer, array $runIds): array
+    public function findByIdsInTransaction(CallContext $viewer, array $runIds, bool $includeInput = true): array
     {
         $out = [];
         if ($runIds === []) {
@@ -1415,7 +1505,7 @@ final readonly class Runs
                 ->get();
 
             foreach ($rows as $row) {
-                $run = $this->hydrateRunRow($row);
+                $run = $this->hydrateRunRow($row, includeInput: $includeInput);
                 $out[$run->runId] = $run;
             }
         }

@@ -322,6 +322,7 @@ host_composer = {
 py_dst = run_dir / 'python'
 shutil.copytree(repo_root / 'clients' / 'python', py_dst / 'clients' / 'python', dirs_exist_ok=True, symlinks=False)
 shutil.copy2(stand_dir / 'tests' / 'remote_client.py', py_dst / 'tests' / 'remote_client.py')
+shutil.copy2(stand_dir / 'tests' / 'executor-parity-v1.json', py_dst / 'tests' / 'executor-parity-v1.json')
 
 images_map: dict[str, str] = {}
 for item in image_items:
@@ -1016,6 +1017,8 @@ cmd_test() {
     log "Building local consumer artifacts manifest..."
     local artifacts_json
     artifacts_json="$(php "$STAND_DIR/bin/build-artifacts.php" --out="$_STACK_ARTIFACTS_DIR")"
+    python3 "$STAND_DIR/tests/check_sheets_artifact.py" "$artifacts_json" \
+        "$REPO_ROOT/../vaulter-sheets/packages/sheets/composer.json"
 
     local entry profile mode run_id step_rc clean_rc
     local matrix_failed=0

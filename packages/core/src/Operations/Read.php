@@ -8,6 +8,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ReadPhaseObserver;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
@@ -30,9 +31,19 @@ final readonly class Read
         private ReadTokens $tokens,
         private ConfigRepository $config,
         private ?HostPolicy $policy = null,
+        private ?ReadPhaseObserver $observer = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
+    {
+        try {
+            return $this->read($context, $request);
+        } finally {
+            $this->observer?->phase(null);
+        }
+    }
+
+    private function read(CallContext $context, OfficeRequest $request): OfficeResponse
     {
         $input = $request->input;
         $resourceId = $input->resource_id ?? null;
@@ -70,6 +81,7 @@ final readonly class Read
             $afterReceipt = $input->after_receipt;
         }
 
+        $this->observer?->phase('authorization');
         $entry = $this->directory->findAccessible($context, $resourceId, 'view');
         if ($entry === null) {
             throw OfficeException::resourceUnavailable();
@@ -91,15 +103,17 @@ final readonly class Read
             }
         }
 
+        $this->observer?->phase('reader');
         $page = $reader->read(
             context: $context,
             resource: $entry,
             selector: $selector,
-            limit: $limit ?? $this->intLimit('read_default_limit', 20),
+            limit: $limit ?? min($maxRows, $this->intLimit('read_default_limit', 20)),
             cursor: $cursor,
             afterReceipt: $afterReceipt,
         );
 
+        $this->observer?->phase('serialization');
         $makeResult = static fn (string $token): stdClass => (object) [
             'marker' => $page->marker->toStdClass(),
             'read_token' => $token,
@@ -114,9 +128,11 @@ final readonly class Read
             throw OfficeException::limitExceeded('Read result exceeds configured byte limit; narrow selector.');
         }
 
+        $this->observer?->phase('read_token');
         $ttlSeconds = $this->intLimit('read_token_ttl_seconds', 900);
         $readToken = $this->tokens->issue($context, $entry->resourceId, $page, $ttlSeconds);
 
+        $this->observer?->phase('serialization');
         $response = OfficeResponse::success(OfficeOperation::Read, $makeResult($readToken));
         if ($response->wireBytes() > $maxBytes) {
             throw OfficeException::limitExceeded('Read result exceeds configured byte limit; narrow selector.');

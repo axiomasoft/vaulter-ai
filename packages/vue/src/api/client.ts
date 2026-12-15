@@ -57,6 +57,7 @@ export interface ListProposalsOptions {
 }
 
 export interface ConnectChatEventsOptions {
+  snapshotCursor?: () => number
   cursor?: number
   maxReconnectAttempts?: number
   baseReconnectDelayMs?: number
@@ -458,6 +459,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
           activeAbort = new AbortController()
           try {
             const customHeaders = options.headers ? await options.headers() : {}
+            currentSeq = Math.max(currentSeq, eventOptions.snapshotCursor?.() ?? 0)
             const headers: Record<string, string> = {
               Accept: 'text/event-stream',
               'Last-Event-ID': String(currentSeq),

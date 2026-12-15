@@ -23,6 +23,7 @@ use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
 use Vaulter\Ai\Core\Protocol\ModelToolArguments;
@@ -49,6 +50,7 @@ final readonly class ChatTools
         private Prepare $prepare,
         private WireErrorMapper $errors,
         private ?CommandWriteCapability $writeCapability = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     /** @param list<string> $scope
@@ -56,6 +58,10 @@ final readonly class ChatTools
      */
     public function catalog(CallContext $context, array $scope): array
     {
+        $mandate = $this->authority?->current($context);
+        if ($mandate !== null) {
+            $scope = array_values(array_intersect($scope, $mandate->resources()));
+        }
         if ($scope === []) {
             return [];
         }
@@ -66,7 +72,7 @@ final readonly class ChatTools
         }
         $commands = [];
         $commandMetadata = [];
-        $supportsAddition = false;
+        $commandNames = [];
         $protection = ContentProtectionPolicy::resolve($context);
         foreach ($readable as $entry) {
             $descriptors = $this->allowedDescriptors($context, $entry);
@@ -75,7 +81,7 @@ final readonly class ChatTools
                 $commandMetadata[$entry->resourceId] = [];
                 foreach ($descriptors as $descriptor) {
                     $commands[$entry->resourceId][$descriptor->command] = $descriptor->inputSchema;
-                    $supportsAddition = $supportsAddition || $descriptor->command === 'sheet.fill_formula@2';
+                    $commandNames[$descriptor->command] = $descriptor->command;
                     $commandMetadata[$entry->resourceId][$descriptor->command] = [
                         'command' => $descriptor->command,
                         'name' => $descriptor->name,
@@ -87,15 +93,21 @@ final readonly class ChatTools
             }
         }
 
+        $commandSchema = $commandNames !== []
+            ? $this->validator->forDiscovery([], array_values($commandNames))
+            : $this->validator;
         $tools = [];
         foreach ([OfficeOperation::Read, OfficeOperation::Describe, OfficeOperation::Prepare,
             OfficeOperation::Commit, OfficeOperation::Status, OfficeOperation::Verify] as $operation) {
+            if ($mandate !== null && ! $mandate->permits($operation)) {
+                continue;
+            }
             $needsCommand = in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare, OfficeOperation::Commit], true);
             if ($needsCommand && $commands === []) {
                 continue;
             }
-            $validator = $supportsAddition && in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)
-                ? $this->validator->withSheetAddition() : $this->validator;
+            $validator = in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)
+                ? $commandSchema : $this->validator;
             $tools[$operation->toolName()] = [
                 'version' => '1',
                 'input_schema' => $validator->toolInputSchema($operation),
@@ -120,12 +132,10 @@ final readonly class ChatTools
     ): void {
         $operation = OfficeOperation::fromToolName($tool) ?? throw OfficeException::invalidInput();
         $profile = $this->policy->profile($context);
-        $features = $profile->additionalReadSelectors;
-        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
-            $features[] = 'sheet.fill_formula@2';
-        }
+        $features = [...$profile->additionalReadSelectors, ...$profile->commands];
         $json = ModelToolArguments::decode($operation, $profile->modelToolSchema, $json, $this->validator, $features);
         $request = $this->ledger->parse($operation, $json);
+        $this->authority?->current($context, $runId)?->check($request);
         $this->authorize($context, $request, $scope);
 
         $this->db->transaction(function () use ($context, $sessionId, $runId, $runLease, $ordinal, $operation, $json, $scope): void {
@@ -149,6 +159,7 @@ final readonly class ChatTools
         $json = $step->resumeInput['tool_input'] ?? null;
         $request = $this->ledger->parse($step->operation, is_string($json) ? $json : '');
         $this->authorize($context, $request, $scope);
+        $this->authority?->current($context, $runId)?->check($request);
         $message = [
             'role' => 'tool',
             'name' => $step->operation->toolName(),
@@ -159,6 +170,9 @@ final readonly class ChatTools
             return ['state' => $call['state'], 'message' => $message + ['response' => $step->compactResult]];
         }
 
+        if ($call['state'] === 'requested' && $this->runs->remainingSeconds($context, $runId) === 0) {
+            throw OfficeException::limitExceeded('max_run_seconds');
+        }
         $lease = $this->ledger->claim($context, $runId, $runLease, $call['id']);
         if ($lease === null) {
             return ['state' => 'dispatched', 'message' => $message];
@@ -303,8 +317,10 @@ final readonly class ChatTools
     private function allowedDescriptors(CallContext $context, ResourceEntry $entry): array
     {
         $allowed = [];
+        $commands = $this->authority?->current($context)?->commands($entry->resourceId);
         foreach ($this->registry->allowedDescriptors($context, $this->policy, $entry, $this->writeCapability) as $descriptor) {
-            if ($this->resources->findAccessible($context, $entry->resourceId, $descriptor->requiredPermission) !== null) {
+            if (($commands === null || in_array($descriptor->command, $commands, true))
+                && $this->resources->findAccessible($context, $entry->resourceId, $descriptor->requiredPermission) !== null) {
                 $allowed[] = $descriptor;
             }
         }

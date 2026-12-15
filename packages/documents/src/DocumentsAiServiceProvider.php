@@ -27,6 +27,7 @@ use Vaulter\Ai\Documents\Console\RebuildTextIndex;
 use Vaulter\Ai\Documents\Console\ReconcileOfficeReview;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
 use Vaulter\Ai\Documents\Host\DocumentsCommandWriteCapability;
+use Vaulter\Ai\Documents\Host\PublishedText;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Host\VaulterResourceDirectory;
 use Vaulter\Ai\Documents\Persistence\TextCommands;
@@ -87,6 +88,7 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->app->scoped(IndexText::class);
         $this->app->scoped(TextProjectionOutboxConsumer::class);
         $this->app->scoped(TextProjectionReader::class);
+        $this->app->scoped(PublishedText::class);
         $this->app->scoped(TextReader::class);
         $this->app->scoped(AddComment::class);
         $this->app->scoped(DocumentCommentOwner::class);

@@ -11,6 +11,7 @@ use Packman\Plugins\Contracts\Registry\ExtensionPlugin;
 use Packman\Plugins\Data\Plugin\PluginManifest;
 use Packman\Plugins\Laravel\PluginRegistrar;
 use Vaulter\Ai\Sheets\Host\DriveWorkbookOperations;
+use Vaulter\Ai\Sheets\Read\DriveEstimateSnapshots;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Modules\Activation;
 use Vaulter\Modules\PluginModuleSpec;
@@ -54,6 +55,12 @@ final class AiSheetsModule implements ExtensionPlugin, WithModuleRuntime, WithSl
                 'id' => 'ai-sheets.workbook-operations',
                 'implementation' => DriveWorkbookOperations::class,
                 'key' => DriveWorkbookOperations::class,
+            ],
+            [
+                'slot' => DriveExtension::class,
+                'id' => 'ai-sheets.estimate-snapshots',
+                'implementation' => DriveEstimateSnapshots::class,
+                'key' => DriveEstimateSnapshots::class,
             ],
         ];
     }

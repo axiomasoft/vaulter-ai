@@ -4,7 +4,7 @@ FROM python:3.13-slim
 WORKDIR /client
 
 COPY clients/python /client/python_pkg
-COPY tests/remote_client.py /client/tests/remote_client.py
+COPY tests/remote_client.py tests/executor-parity-v1.json /client/tests/
 
 ENV PYTHONPATH=/client/python_pkg
 ENV PYTHONDONTWRITEBYTECODE=1

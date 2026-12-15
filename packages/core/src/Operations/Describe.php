@@ -53,7 +53,7 @@ final readonly class Describe
         if ($descriptor->resourceType !== $entry->resourceType || ! $this->policy->allowsCommand($context, $entry, $commandName)) {
             throw OfficeException::resourceUnavailable();
         }
-        if ($this->writeCapability !== null && ! $this->writeCapability->canWrite($context, $entry, $descriptor)) {
+        if ($entry->isReadOnly() || ($this->writeCapability !== null && ! $this->writeCapability->canWrite($context, $entry, $descriptor))) {
             throw OfficeException::unsupportedContent();
         }
 

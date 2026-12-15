@@ -32,6 +32,7 @@ use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Operations\DispatchOfficeOperation;
 use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\DefaultProposalApprovalPolicy;
@@ -363,8 +364,6 @@ final readonly class OfficeWorkspaceService
 
         $initiator = $this->resolveInitiatorForRun($viewer, $run);
         $resources = [];
-        $confirmedSteps = [];
-        $remainingSteps = [];
 
         foreach ($resourceIds as $resourceId) {
             $entry = $accessible[$resourceId] ?? null;
@@ -377,39 +376,14 @@ final readonly class OfficeWorkspaceService
                     'can_continue' => false,
                 ];
                 $resources[] = $hidden;
-                $remainingSteps[] = $hidden;
 
                 continue;
             }
 
-            $item = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
-            $resources[] = $item;
-            $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
-            $verification = is_array($item['verification'] ?? null) ? $item['verification'] : [];
-            $isConfirmed = $isStrict
-                ? ($item['status'] === 'completed'
-                    && ($verification['status'] ?? null) === 'passed'
-                    && ($verification['mode'] ?? null) === 'at_commit'
-                    && ($verification['outcome'] ?? null) === 'passed')
-                : in_array($item['status'], ['completed', 'committed'], true);
-            if ($isConfirmed) {
-                $confirmedSteps[] = $item;
-            } else {
-                $remainingSteps[] = $item;
-            }
+            $resources[] = $this->buildRunResourceView($viewer, $initiator, $entry, $run, $steps);
         }
 
-        $awaitingApprovalCount = 0;
-        $conflictCount = 0;
-        foreach ($resources as $res) {
-            if ($res['status'] === 'awaiting_approval') {
-                $awaitingApprovalCount++;
-            } elseif ($res['status'] === 'conflict') {
-                $conflictCount++;
-            }
-        }
-
-        $computedState = $this->deriveRunState($run, $resources);
+        $projection = $this->stateReducer->project($run->state, $run->completion, $resources, $run->limitReason);
         $redactedSteps = [];
         foreach ($steps as $step) {
             $stepVisible = $step->resourceId === null || isset($accessible[$step->resourceId]);
@@ -434,20 +408,15 @@ final readonly class OfficeWorkspaceService
             'initiator' => $run->effectiveSubject,
             'channel' => $run->channel,
             'profile_revision' => $run->profileRevision,
-            'state' => $computedState,
+            'state' => $projection['state'],
             'created_at' => $run->createdAt->format('Y-m-d\TH:i:s\Z'),
             'updated_at' => $run->updatedAt->format('Y-m-d\TH:i:s\Z'),
-            'can_resume' => in_array($computedState, ['queued', 'running', 'partially_applied', 'reconcile'], true),
-            'summary' => [
-                'total_resources' => count($resources),
-                'confirmed_count' => count($confirmedSteps),
-                'remaining_count' => count($remainingSteps),
-                'awaiting_approval_count' => $awaitingApprovalCount,
-                'conflict_count' => $conflictCount,
-            ],
-            'confirmed_steps' => $confirmedSteps,
-            'remaining_steps' => $remainingSteps,
-            'resources' => $resources,
+            'can_resume' => $projection['can_resume'],
+            ...($run->limitReason === null ? [] : ['limit_reason' => $run->limitReason, 'next_action' => 'new_run']),
+            'summary' => $projection['summary'],
+            'confirmed_steps' => $projection['confirmed_steps'],
+            'remaining_steps' => $projection['remaining_steps'],
+            'resources' => $projection['resources'],
             'steps' => $redactedSteps,
         ];
     }
@@ -484,6 +453,10 @@ final readonly class OfficeWorkspaceService
         $initiator = $this->resolveInitiatorForRun($caller, $run);
         if ($initiator === null) {
             throw OfficeException::resourceUnavailable();
+        }
+
+        if ($run->limitReason !== null) {
+            return $this->showRun($caller, $runId);
         }
 
         $draftItems = $this->extractDraftItems($run);
@@ -555,6 +528,12 @@ final readonly class OfficeWorkspaceService
 
             return $this->showRun($caller, $runId);
         } catch (Throwable $failure) {
+            if ($failure instanceof OfficeException && $failure->errorCode === ErrorCode::LimitExceeded
+                && $this->runs->find($initiator, $runId)?->limitReason !== null) {
+                $this->runs->finishRun($initiator, $runId, $lease, 'rejected');
+
+                return $this->showRun($caller, $runId);
+            }
             $this->runs->releaseLease($initiator, $runId, $lease, 'reconcile');
 
             throw $failure;
@@ -634,7 +613,14 @@ final readonly class OfficeWorkspaceService
                 }
             }
 
+            if ($latestCommit?->state === 'failed' && in_array($latestCommit->safeError, self::REREAD_ERROR_CODES, true)
+                && ! $rereadOnly && ! isset($argumentsByResource[$resourceId])) {
+                // A background retry may inspect a changed basis, never approve a replacement.
+                continue;
+            }
+
             // Re-read the target resource cleanly.
+            $this->runs->admitTool($initiator, $runId, OfficeOperation::Read);
             $readStart = hrtime(true);
             $readResponse = $this->office->handle($initiator, new OfficeRequest(
                 version: 1,
@@ -670,6 +656,7 @@ final readonly class OfficeWorkspaceService
                 ? $this->arrayToStdClass($argumentsByResource[$resourceId])
                 : $item['arguments'];
 
+            $this->runs->admitTool($initiator, $runId, OfficeOperation::Prepare);
             $prepStart = hrtime(true);
             $prepResponse = $this->office->handle($initiator, new OfficeRequest(
                 version: 1,
@@ -723,12 +710,15 @@ final readonly class OfficeWorkspaceService
 
     private function ensureAtCommitVerified(CallContext $initiator, string $runId, string $resourceId, string $receiptId): void
     {
-        if ($this->hasVerifiedReceipt($this->runs->listSteps($initiator, $runId), $receiptId)) {
+        $steps = $this->runs->listSteps($initiator, $runId);
+        if ($this->hasVerifiedReceipt($steps, $receiptId)) {
             return;
         }
 
         $startedAt = hrtime(true);
-        $response = $this->office->handle($initiator, new OfficeRequest(
+        $commit = array_find($steps, static fn (OfficeRunStep $step): bool => $step->operation === OfficeOperation::Commit
+            && $step->resourceId === $resourceId && $step->receiptId === $receiptId);
+        $response = DispatchOfficeOperation::forStep($this->office, $initiator, $commit, new OfficeRequest(
             version: 1,
             operation: OfficeOperation::Verify,
             input: (object) [
@@ -781,7 +771,9 @@ final readonly class OfficeWorkspaceService
 
     private function canViewProposal(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal, bool $resourceViewChecked = false): bool
     {
-        return ($resourceViewChecked || $this->approvalPolicy->canView($viewer, $resource, $proposal))
+        return ($resourceViewChecked
+            ? DefaultProposalApprovalPolicy::sourcesVisible($this->directory, $viewer, $proposal)
+            : $this->approvalPolicy->canView($viewer, $resource, $proposal))
             && (! $this->container->bound(ProposalTargetVisibility::class)
                 || $this->container->make(ProposalTargetVisibility::class)->canView($viewer, $resource, $proposal));
     }
@@ -973,7 +965,7 @@ final readonly class OfficeWorkspaceService
                     default => 'conflict',
                 },
                 'reason' => $reason?->value,
-                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged], true)
+                'next_action' => in_array($reason, [ErrorCode::PreconditionFailed, ErrorCode::GenerationChanged, ErrorCode::SchemaChanged, ErrorCode::ScopeChanged], true)
                     ? 'reread' : null,
             ];
         }
@@ -1093,13 +1085,19 @@ final readonly class OfficeWorkspaceService
         $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
         $receiptId = is_string($execution['receipt_id'] ?? null) ? $execution['receipt_id'] : null;
         $latestVerify = null;
+        $currentVerify = null;
         if ($receiptId !== null) {
             foreach ($steps as $s) {
                 if ($s->operation !== OfficeOperation::Verify || $s->receiptId !== $receiptId) {
                     continue;
                 }
+                $vr = $this->stepResultMap($s);
+                if (($vr['mode'] ?? null) === 'current') {
+                    $currentVerify = $s;
+
+                    continue;
+                }
                 if ($isStrict) {
-                    $vr = $this->stepResultMap($s);
                     if (($vr['mode'] ?? null) !== 'at_commit') {
                         continue;
                     }
@@ -1122,6 +1120,7 @@ final readonly class OfficeWorkspaceService
         } else {
             /** @var array<string, mixed> $verification */
             $verification = $proposalView !== null && is_array($proposalView['verification'] ?? null)
+                && ($proposalView['verification']['mode'] ?? null) !== 'current'
                 ? $proposalView['verification']
                 : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $latestVerify, includeChecks: false);
         }
@@ -1194,6 +1193,8 @@ final readonly class OfficeWorkspaceService
             'proposal' => $proposalView,
             'execution' => $execution,
             'verification' => $verification,
+            'current_verification' => $currentVerify === null ? null
+                : $this->buildVerificationView($initiator, $resourceId, $receiptId, $ownerKey, $currentVerify, includeChecks: false),
             'status' => $status,
             'error' => $errorCode,
             'requires_reread' => $requiresReread,
@@ -1293,117 +1294,6 @@ final readonly class OfficeWorkspaceService
     }
 
     /**
-     * @param  list<array<string, mixed>>  $resources
-     */
-    private function deriveRunState(OfficeRun $run, array $resources): string
-    {
-        $isStrict = $run->completion !== null && $run->completion->name !== RunCompletionContract::LEGACY;
-        if ($isStrict) {
-            if ($run->completion->corrupted) {
-                return 'reconcile';
-            }
-            $hasAwaitingApproval = false;
-            $hasRunning = false;
-            $hasConflictOrFailed = false;
-            $hasUnverifiedWrite = false;
-            $hasPending = false;
-            /** @var list<string> $verifiedIds */
-            $verifiedIds = [];
-            foreach ($resources as $res) {
-                $status = $res['status'] ?? 'pending';
-                if ($status === 'awaiting_approval') {
-                    $hasAwaitingApproval = true;
-                } elseif (in_array($status, ['pending_dispatch', 'running'], true)) {
-                    $hasRunning = true;
-                } elseif (in_array($status, ['conflict', 'failed', 'unavailable'], true)) {
-                    $hasConflictOrFailed = true;
-                } elseif (in_array($status, ['completed', 'committed'], true)) {
-                    $verification = is_array($res['verification'] ?? null) ? $res['verification'] : [];
-                    $atCommitPassed = ($verification['status'] ?? null) === 'passed'
-                        && ($verification['mode'] ?? null) === 'at_commit'
-                        && ($verification['outcome'] ?? null) === 'passed';
-                    if ($atCommitPassed && is_string($res['resource_id'] ?? null)) {
-                        $verifiedIds[] = $res['resource_id'];
-                    } else {
-                        $hasUnverifiedWrite = true;
-                    }
-                } else {
-                    $hasPending = true;
-                }
-            }
-            if ($hasAwaitingApproval) {
-                return 'awaiting_approval';
-            }
-            if (($verifiedIds !== [] || $hasUnverifiedWrite) && $hasConflictOrFailed) {
-                return 'partially_applied';
-            }
-            if ($hasRunning || $hasUnverifiedWrite || $hasPending) {
-                return 'reconcile';
-            }
-            if ($run->completion->matchesTargets($verifiedIds)) {
-                return 'completed';
-            }
-            if ($verifiedIds === [] && $hasConflictOrFailed) {
-                return 'rejected';
-            }
-
-            return 'reconcile';
-        }
-
-        if ($resources === []) {
-            return $run->state;
-        }
-
-        $hasCompletedOrCommitted = false;
-        $hasAwaitingApproval = false;
-        $hasRunning = false;
-        $hasConflictOrFailed = false;
-        $hasPending = false;
-
-        foreach ($resources as $res) {
-            switch ($res['status']) {
-                case 'completed':
-                case 'committed':
-                    $hasCompletedOrCommitted = true;
-                    break;
-                case 'awaiting_approval':
-                    $hasAwaitingApproval = true;
-                    break;
-                case 'pending_dispatch':
-                case 'running':
-                    $hasRunning = true;
-                    break;
-                case 'conflict':
-                case 'failed':
-                case 'unavailable':
-                    $hasConflictOrFailed = true;
-                    break;
-                default:
-                    $hasPending = true;
-                    break;
-            }
-        }
-
-        if ($hasAwaitingApproval) {
-            return 'awaiting_approval';
-        }
-        if ($hasRunning) {
-            return 'reconcile';
-        }
-        if (! $hasCompletedOrCommitted && $hasConflictOrFailed) {
-            return 'rejected';
-        }
-        if ($hasCompletedOrCommitted && ($hasConflictOrFailed || $hasPending)) {
-            return 'partially_applied';
-        }
-        if ($hasCompletedOrCommitted) {
-            return 'completed';
-        }
-
-        return $run->state;
-    }
-
-    /**
      * @param  list<OfficeRunStep>  $steps
      * @return list<string>
      */
@@ -1433,7 +1323,7 @@ final readonly class OfficeWorkspaceService
             }
         }
 
-        return array_keys($ids);
+        return array_map(strval(...), array_keys($ids));
     }
 
     /**

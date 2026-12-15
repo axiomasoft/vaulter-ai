@@ -45,6 +45,10 @@ final readonly class OfficeTool implements Tool
         OfficeOperation::Verify->value => ['resource_id', 'receipt_id', 'mode'],
     ];
 
+    /**
+     * @param  list<string>|null  $scopedCommands
+     * @param  list<string>|null  $scopedResourceIds
+     */
     public function __construct(
         private OfficeOperation $operation,
         private CallContext $context,
@@ -57,6 +61,8 @@ final readonly class OfficeTool implements Tool
         private ?OfficeRegistry $registry = null,
         private ?ResourceDirectory $directory = null,
         private ?CommandWriteCapability $writeCapability = null,
+        private ?array $scopedCommands = null,
+        private ?array $scopedResourceIds = null,
     ) {}
 
     public function name(): string
@@ -71,7 +77,8 @@ final readonly class OfficeTool implements Tool
 
     public function description(): string
     {
-        $commands = $this->profile->commands === [] ? 'none' : implode(', ', $this->profile->commands);
+        $names = $this->scopedCommands ?? $this->profile->commands;
+        $commands = $names === [] ? 'none' : implode(', ', $names);
 
         return OfficeToolSchema::descriptionFor($this->operation, $commands, ContentProtectionPolicy::resolve($this->context));
     }
@@ -86,6 +93,7 @@ final readonly class OfficeTool implements Tool
             $schema,
             ContentProtectionPolicy::resolve($this->context),
             $this->profile->modelToolSchema,
+            $this->scopedCommands ?? $this->profile->commands,
         );
     }
 
@@ -97,10 +105,7 @@ final readonly class OfficeTool implements Tool
             && in_array($this->operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
             try {
                 $encoded = json_encode($rawArgs, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-                $features = $this->profile->additionalReadSelectors;
-                if (in_array('sheet.fill_formula@2', $this->profile->commands, true)) {
-                    $features[] = 'sheet.fill_formula@2';
-                }
+                $features = [...$this->profile->additionalReadSelectors, ...$this->profile->commands];
                 $decodedJson = ModelToolArguments::decode(
                     $this->operation,
                     $this->profile->modelToolSchema,
@@ -133,9 +138,13 @@ final readonly class OfficeTool implements Tool
             }
         }
 
+        if ($this->scopedResourceIds !== null && ! in_array($rawArgs['resource_id'] ?? null, $this->scopedResourceIds, true)) {
+            return $this->errorMapper->toResponse($this->operation, ErrorCode::ResourceUnavailable)->toJson();
+        }
+
         if (in_array($this->operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)) {
             $command = $rawArgs['command'] ?? null;
-            if (! is_string($command) || ! in_array($command, $this->profile->commands, true)) {
+            if (! is_string($command) || ! in_array($command, $this->scopedCommands ?? $this->profile->commands, true)) {
                 return $this->errorMapper->toResponse($this->operation, ErrorCode::ResourceUnavailable)->toJson();
             }
             if ($this->registry !== null) {
@@ -161,6 +170,13 @@ final readonly class OfficeTool implements Tool
         }
 
         $input = $this->toStdClass($rawArgs);
+        if ($this->runId !== null) {
+            try {
+                $this->runs->admitTool($this->context, $this->runId, $this->operation);
+            } catch (OfficeException $failure) {
+                return $this->errorMapper->toResponse($this->operation, $failure->errorCode)->toJson();
+            }
+        }
         $response = $this->office->handle($this->context, new OfficeRequest(1, $this->operation, $input));
 
         if ($this->runId !== null) {

@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -373,12 +373,21 @@ class OfficeClient:
             ("write_mode", str),
             ("read_only", bool),
             ("command_permissions", dict),
+            ("approval", str),
+            ("unavailable_reason", str),
         )
         malformed = (
             any(key not in data for key in required_keys)
             or data["resource_id"] != resource_id
-            or not isinstance(data["operations"], list)
+            or type(data["version"]) is not int
+            or not isinstance(data["limits"], dict)
+            or not isinstance(data["resource_type"], str)
+            or any(
+                not isinstance(data[key], list) or not all(isinstance(item, str) for item in data[key])
+                for key in ("operations", "selectors", "commands")
+            )
             or any(key in data and not isinstance(data[key], kind) for key, kind in optional_types)
+            or not all(isinstance(permission, str) for permission in data.get("command_permissions", {}).values())
             or (
                 schema_for is not None
                 and (not isinstance(data.get("input_schema"), dict) or schema_for not in data["operations"])
@@ -387,6 +396,21 @@ class OfficeClient:
         if malformed:
             raise OfficeProtocolError(status, decoded)
         return cast("dict[str, Any]", data)
+
+    @staticmethod
+    def available_commands(caps: dict[str, Any], supported: Collection[str]) -> list[str]:
+        """Only offer exact command versions supported locally and by this resource."""
+        if (
+            caps.get("version") != 1
+            or caps.get("read_only")
+            or caps.get("unavailable_reason")
+            or caps.get("write_mode", "snapshot") not in {"snapshot", "journal"}
+            or caps.get("approval", "human") not in {"human", "automatic"}
+            or "office.prepare" not in caps.get("operations", [])
+        ):
+            return []
+        known = frozenset(supported)
+        return [name for name in caps.get("commands", []) if name in known]
 
     def call(self, operation: str, payload_input: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
         envelope = {
@@ -653,6 +677,75 @@ class OfficeClient:
     def get_chat_session(self, session_id: str) -> dict[str, Any]:
         return self._send_json(self._workspace_url(f"/chat/sessions/{quote(session_id, safe='')}"), method="GET")
 
+    def recover_chat_receipt(self, session_id: str, proposal_id: str) -> dict[str, Any]:
+        """Resume from authorized snapshots without reissuing a decision, command or model turn."""
+        session = self.get_chat_session(session_id).get("data")
+        unavailable = OfficeProtocolError(404, {"code": "resource_unavailable"})
+        if not isinstance(session, dict) or session.get("session_id") != session_id:
+            raise unavailable
+        calls = session.get("tool_calls")
+        cursor = session.get("last_seq")
+        if not isinstance(calls, list) or type(cursor) is not int or cursor < 0:
+            raise unavailable
+        visible = [
+            call
+            for call in calls
+            if isinstance(call, dict)
+            and not call.get("hidden")
+            and call.get("proposal_id") == proposal_id
+            and call.get("tool") in ("office.commit", "office.prepare")
+        ]
+        if not visible:
+            raise unavailable
+        proposal = self.get_proposal(proposal_id).get("data")
+        if not isinstance(proposal, dict) or proposal.get("proposal_id") != proposal_id:
+            raise unavailable
+        execution = proposal.get("execution")
+        approval = proposal.get("approval")
+        resource = proposal.get("resource")
+        if not isinstance(execution, dict) or not isinstance(approval, dict) or not isinstance(resource, dict):
+            raise unavailable
+        command = execution.get("command_id")
+        receipt = execution.get("receipt_id")
+        resource_id = resource.get("resource_id")
+        if (
+            not isinstance(resource_id, str)
+            or not resource_id
+            or any(
+                call.get("resource_id") != resource_id
+                or call.get("command_id") not in (None, command)
+                or call.get("receipt_id") not in (None, receipt)
+                for call in visible
+            )
+        ):
+            raise unavailable
+        owner = execution.get("owner_status")
+        human = approval.get("human_status")
+        if owner == "committed" and (
+            not isinstance(receipt, str)
+            or not receipt
+            or not isinstance(command, str)
+            or not command
+            or human not in ("approved", "automatic")
+        ):
+            raise unavailable
+        proof = proposal.get("verification")
+        verified = owner == "committed" and (
+            (isinstance(proof, dict) and proof.get("mode") == "at_commit" and proof.get("status") == "passed")
+            or any(call.get("receipt_id") == receipt and call.get("receipt_verified") is True for call in visible)
+        )
+        return {
+            "session_id": session_id,
+            "last_seq": cursor,
+            "proposal_id": proposal_id,
+            "resource_id": resource_id,
+            "human_status": human,
+            "owner_status": owner,
+            "verified": verified,
+            "command_id": command if human in ("approved", "automatic") else None,
+            "receipt_id": receipt if owner == "committed" else None,
+        }
+
     def post_chat_message(
         self,
         session_id: str,
@@ -771,6 +864,10 @@ class AsyncOfficeClient:
         schema_for: str | None = None,
     ) -> dict[str, Any] | None:
         return await self._call(OfficeClient.capabilities, resource_id, schema_for=schema_for)
+
+    @staticmethod
+    def available_commands(caps: dict[str, Any], supported: Collection[str]) -> list[str]:
+        return OfficeClient.available_commands(caps, supported)
 
     async def call(self, operation: str, payload_input: dict[str, Any], *, version: int = 1) -> dict[str, Any]:
         return await self._call(OfficeClient.call, operation, payload_input, version=version)
@@ -985,6 +1082,9 @@ class AsyncOfficeClient:
 
     async def get_chat_session(self, session_id: str) -> dict[str, Any]:
         return await self._call(OfficeClient.get_chat_session, session_id)
+
+    async def recover_chat_receipt(self, session_id: str, proposal_id: str) -> dict[str, Any]:
+        return await self._call(OfficeClient.recover_chat_receipt, session_id, proposal_id)
 
     async def post_chat_message(
         self,

@@ -347,6 +347,8 @@ final readonly class TextProjectionReader
      *   document_id: string|int,
      *   node_id: string|int|null,
      *   revision_id: string|int|null,
+     *   generation: int,
+     *   position: int,
      *   publication_state: string,
      *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
      * }>
@@ -389,6 +391,8 @@ final readonly class TextProjectionReader
             'h.document_id',
             'h.node_id',
             'h.revision_id',
+            'h.source_generation',
+            'h.source_position',
             'h.publication_state',
             'b.block_id',
             'b.ordinal',
@@ -412,6 +416,8 @@ final readonly class TextProjectionReader
          *   document_id: string|int,
          *   node_id: string|int|null,
          *   revision_id: string|int|null,
+         *   generation: int,
+         *   position: int,
          *   publication_state: string,
          *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
          * }> $grouped
@@ -442,6 +448,8 @@ final readonly class TextProjectionReader
                     'document_id' => $docRaw,
                     'node_id' => is_int($nodeRaw) || is_string($nodeRaw) ? $nodeRaw : null,
                     'revision_id' => is_int($revRaw) || is_string($revRaw) ? $revRaw : null,
+                    'generation' => QueryRecord::int($row, 'source_generation'),
+                    'position' => QueryRecord::int($row, 'source_position'),
                     'publication_state' => $pubState !== '' ? $pubState : 'published',
                     'matches' => [],
                 ];
@@ -500,6 +508,38 @@ final readonly class TextProjectionReader
             'snippet' => $this->buildSnippet($plain !== '' ? $plain : $fallbackSearch, $query),
             'ordinal' => QueryRecord::int($row, 'ordinal'),
         ];
+    }
+
+    /**
+     * Recheck candidate hits against approved blocks, never the mutable working index.
+     *
+     * @param  list<ExtractedTextBlock>  $blocks
+     * @return list<array<string,mixed>>
+     */
+    public function publishedMatches(array $blocks, string $query): array
+    {
+        $terms = $this->tokenize($query);
+        $matches = [];
+        foreach ($blocks as $block) {
+            if (! $this->matchesAllTerms(mb_strtolower($block->searchText), $terms)) {
+                continue;
+            }
+            $match = [
+                'kind' => 'document_block',
+                'block_id' => $block->blockId,
+                'snippet' => $this->buildSnippet($block->plainText !== '' ? $block->plainText : $block->searchText, $query),
+                'ordinal' => $block->ordinal,
+            ];
+            if ($block->headingPath !== []) {
+                $match['path'] = $block->headingPath;
+            }
+            $matches[] = $match;
+            if (count($matches) === 3) {
+                break;
+            }
+        }
+
+        return $matches;
     }
 
     private function buildSnippet(string $text, string $query): string

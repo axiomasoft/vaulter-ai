@@ -51,3 +51,32 @@ vendor/bin/pest -c phpunit.xml.dist packages/sheets/tests/OfficeCostBenchTest.ph
 ```
 
 When `APP_KEY`, `APP_ENV`, `DB_CONNECTION`, `DB_DATABASE`, `CACHE_STORE`, and `QUEUE_CONNECTION` are unset, the CLI uses the same testing defaults as `phpunit.xml.dist` (SQLite `:memory:` and the suite’s public test key). Set `DB_CONNECTION=pgsql` and the suite’s `PGSQL_*` variables to measure shared-buffer counters. The CLI does not call PHPUnit’s teardown.
+
+### Reading the A09 measurements
+
+Use only a measured PostgreSQL report with `comparison_valid=true`. A dry run
+checks configuration. A failed comparison suppresses the optimization verdict.
+Compare the same lockfiles, runtime and page limits across 1× and 10× samples.
+Check both verification modes and the unchanged value 77 on `r-fees` first.
+
+`phases.warm_read.read_timing_samples` records authorization, reader setup and
+document reads, table selection, cell reads, value extraction, token issuance
+and response serialization. Each interval includes its own SQL count. These
+intervals exclude transport and request validation. Phase-level `sql_ms` is
+time reported by the database driver and overlaps the elapsed times.
+`local_sdk` records prepare, commit, and both verify requests separately,
+including the local HTTP kernel. Provider latency and usage stay unmeasured
+for the scripted model. Set `model.tokenizer` to `none` for runs without a local
+counter. Missing observations yield null totals. With `cl100k_base`, local
+estimates appear separately in `tokenizer_tokens` and `tokens_summary`.
+
+`profiles.search` measures the same five body matches under one actor with
+10 and 100 accessible documents. It records the measured response UTF-8 bytes,
+SQL and latency. Fixture creation and projection writes precede sampling.
+Use the publication phase to inspect index lag. Compare the observed numbers
+before drawing conclusions about query cost as the drive grows.
+
+A page capped at 20 rows cannot authorize a 30-row formula change. Follow the
+cursor for inspection. For a change, select the exact stable row IDs within
+the current limits and present that restricted scope for confirmation. Neither
+the first page nor the last continuation is a complete write selection.

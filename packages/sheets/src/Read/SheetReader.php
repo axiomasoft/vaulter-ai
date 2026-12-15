@@ -7,7 +7,9 @@ namespace Vaulter\Ai\Sheets\Read;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\CurrentResourceMarker;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ReadPhaseObserver;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\Marker;
@@ -29,7 +31,7 @@ use Vaulter\Sheets\Contracts\WorkbookRangeReader;
  * Authorized ResourceReader for Vaulter spreadsheets supporting sheet_catalog, sheet_table, and opt-in
  * sheet_range selectors with stable ID resolution, bounded pagination, and after_receipt barriers.
  */
-final readonly class SheetReader implements ListsAdditionalReadSelectors, ResourceReader
+final readonly class SheetReader implements CurrentResourceMarker, ListsAdditionalReadSelectors, ResourceReader
 {
     /** @var list<string> */
     private const array RANGE_FIELDS = [
@@ -51,6 +53,7 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
         private PayloadCipher $cipher,
         private Clock $clock,
         private ConfigRepository $config,
+        private ?ReadPhaseObserver $observer = null,
     ) {}
 
     public function resourceType(): ResourceType
@@ -78,6 +81,14 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
         }
 
         return interface_exists(WorkbookRangeReader::class) ? ['sheet_range'] : [];
+    }
+
+    public function currentMarker(CallContext $context, ResourceEntry $resource): Marker
+    {
+        $workbooks = $this->access->workbooks($context, $resource);
+        $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($resource->resourceId));
+
+        return WorkbookProblemMapper::marker($catalog['marker'] ?? null);
     }
 
     public function read(
@@ -201,6 +212,7 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
         ?string $cursor,
         ?Marker $requiredMarker,
     ): ReadPage {
+        $this->observer?->phase('table_selector');
         $extraKeys = array_diff(array_keys(get_object_vars($selector)), ['kind', 'sheet_id', 'table_id', 'columns', 'row_ids']);
         if ($extraKeys !== []) {
             throw OfficeException::invalidInput('Unsupported field in sheet_table selector.');
@@ -227,10 +239,12 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
                 throw OfficeException::invalidInput('sheet_table.row_ids must be a non-empty array of unique strings.');
             }
             $requestedRowIds = [];
+            $seen = [];
             foreach ($selector->row_ids as $rowId) {
-                if (! is_string($rowId) || $rowId === '' || in_array($rowId, $requestedRowIds, true)) {
+                if (! is_string($rowId) || $rowId === '' || isset($seen[$rowId])) {
                     throw OfficeException::invalidInput('sheet_table.row_ids must contain unique non-empty strings.');
                 }
+                $seen[$rowId] = true;
                 $requestedRowIds[] = $rowId;
             }
         }
@@ -244,9 +258,11 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
         ], JSON_THROW_ON_ERROR));
 
         if ($requestedRowIds !== null && $cursor === null && count($requestedRowIds) <= $effectiveLimit) {
+            $this->observer?->phase('table_cells');
             $readResult = WorkbookProblemMapper::call(
                 static fn (): array => $workbooks->readTable($resource->resourceId, $tableId, $columns, $requestedRowIds),
             );
+            $this->observer?->phase('table_selector');
             $marker = WorkbookProblemMapper::marker($readResult['marker'] ?? null);
             $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
 
@@ -278,9 +294,11 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
                 }
             }
 
+            $this->observer?->phase('table_cells');
             $readResult = WorkbookProblemMapper::call(
                 static fn (): array => $workbooks->readTable($resource->resourceId, $tableId, $columns, $sliceRowIds),
             );
+            $this->observer?->phase('table_selector');
             $marker = WorkbookProblemMapper::marker($readResult['marker'] ?? null);
             $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
 
@@ -301,9 +319,11 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
                 // is not in those ranges; paint from a read of the rebound ids.
                 $reboundRowIds = self::bindingRowIds($slicedBindings);
                 if ($reboundRowIds !== $sliceRowIds) {
+                    $this->observer?->phase('table_cells');
                     $readResult = WorkbookProblemMapper::call(
                         static fn (): array => $workbooks->readTable($resource->resourceId, $tableId, $columns, $reboundRowIds),
                     );
+                    $this->observer?->phase('table_selector');
                     $marker = WorkbookProblemMapper::marker($readResult['marker'] ?? null);
                     $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
                     if ($marker->generation !== $catalogMarker->generation) {
@@ -322,6 +342,7 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
             }
         }
 
+        $this->observer?->phase('table_values');
         $cellGrid = WorkbookSnapshot::indexCellGrid($readResult['ranges'] ?? null);
         $nextOffset = $offset + count($slicedBindings);
         $hasMore = $nextOffset < count($orderedBindings);
@@ -671,19 +692,11 @@ final readonly class SheetReader implements ListsAdditionalReadSelectors, Resour
             }
         }
 
-        $orderedBindings = WorkbookSnapshot::orderedRowBindings($table);
-        if ($requestedRowIds !== null) {
-            $rowLookup = WorkbookSnapshot::rowMap($table);
-            foreach ($requestedRowIds as $rowId) {
-                if (! isset($rowLookup[$rowId])) {
-                    throw OfficeException::resourceUnavailable();
-                }
-            }
-            $requestedSet = array_flip($requestedRowIds);
-            $orderedBindings = array_values(array_filter(
-                $orderedBindings,
-                static fn (stdClass $b): bool => is_string($b->row_id ?? null) && isset($requestedSet[$b->row_id]),
-            ));
+        // A narrow read needs only the requested bindings, ordered by their current position.
+        $orderedBindings = WorkbookSnapshot::orderedRowBindings($table, $requestedRowIds);
+        if ($requestedRowIds !== null && (count($orderedBindings) !== count($requestedRowIds)
+            || array_diff($requestedRowIds, self::bindingRowIds($orderedBindings)) !== [])) {
+            throw OfficeException::resourceUnavailable();
         }
 
         return [$columnMap, $orderedBindings];

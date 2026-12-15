@@ -19,6 +19,7 @@ final readonly class ConfigHostPolicy implements HostPolicy
 {
     public function __construct(
         private ConfigRepository $config,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function profile(CallContext $context): HostProfile
@@ -42,8 +43,12 @@ final readonly class ConfigHostPolicy implements HostPolicy
             }
         }
 
+        $mandate = $this->authority?->current($context);
+        if ($mandate !== null) {
+            $commands = array_values(array_intersect($commands, $mandate->commands()));
+        }
         $rawApproval = is_string($raw['approval'] ?? null) ? $raw['approval'] : 'human';
-        $approval = match ($rawApproval) {
+        $approval = match ($mandate === null ? $rawApproval : 'human') {
             'automatic' => ApprovalMode::Automatic,
             default => ApprovalMode::Human,
         };
@@ -96,7 +101,10 @@ final readonly class ConfigHostPolicy implements HostPolicy
     /** @return list<string> */
     public function allowedCommands(CallContext $context, ResourceEntry $resource): array
     {
-        return $this->profile($context)->commands;
+        $commands = $this->profile($context)->commands;
+        $allowed = $this->authority?->current($context)?->commands($resource->resourceId);
+
+        return $allowed === null ? $commands : array_values(array_intersect($commands, $allowed));
     }
 
     public function allowsCommand(CallContext $context, ResourceEntry $resource, string $command): bool

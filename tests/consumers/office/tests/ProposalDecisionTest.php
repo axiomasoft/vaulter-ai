@@ -6,26 +6,41 @@ use App\Models\StandActor;
 use App\Models\StandOwner;
 use App\Providers\StandServiceProvider;
 use Carbon\Laravel\ServiceProvider;
+use Composer\InstalledVersions;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
+use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Facade;
 use Laravel\Ai\AiServiceProvider;
+use Laravel\Ai\ObjectSchema;
 use Packman\PackmanServiceProvider;
 use Packman\Plugins\Laravel\PluginsServiceProvider;
 use Packman\Schema\Laravel\SchemaServiceProvider;
 use Symfony\Component\HttpFoundation\Response;
+use Vaulter\Ai\AgenTools\OfficeToolDescriptorRegistry;
+use Vaulter\Ai\Core\Contracts\CallContextResolver;
+use Vaulter\Ai\Core\Contracts\LlmPort;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\OfficeRequest;
+use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
+use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\OfficeServiceProvider;
+use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Core\Workspace\ChatTools;
+use Vaulter\Ai\Core\Workspace\ChatTurn;
+use Vaulter\Ai\Core\Workspace\ChatWorkspace;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
 use Vaulter\Ai\LaravelAi\LaravelAiServiceProvider;
+use Vaulter\Ai\LaravelAi\LaravelOfficeExecutor;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Documents\VaulterDocumentsServiceProvider;
 use Vaulter\Drive\Facades\Vaulter;
@@ -452,5 +467,110 @@ test('consumer stand web view and P/Q approval handlers enforce race safety, sep
             $entry->isDir() ? @rmdir($entry->getPathname()) : @unlink($entry->getPathname());
         }
         @rmdir($runtimeDir);
+    }
+});
+
+test('installed executor follows the same human decision and verification contract as MCP and Python', function (): void {
+    $fixture = json_decode(file_get_contents(__DIR__.'/executor-parity-v1.json'), true, flags: JSON_THROW_ON_ERROR);
+    $name = getenv('STAND_PROFILE');
+    if (! isAsyncPgStand() || ! isset($fixture['profiles'][$name]) || ! is_file('/app/bootstrap/app.php')) {
+        $this->markTestSkipped('This scenario uses one isolated text consumer installation.');
+    }
+    $executor = $fixture['profiles'][$name];
+    $other = $name === 'ai-text' ? 'agentools' : 'laravel-ai';
+    $runtime = sys_get_temp_dir().'/executor-parity-'.bin2hex(random_bytes(6));
+    mkdir($runtime, 0700);
+    $app = bootConsumerStandHost('', $runtime);
+    Facade::clearResolvedInstances();
+    Facade::setFacadeApplication($app);
+    try {
+        expect(InstalledVersions::isInstalled('axiomasoft/vaulter-ai-'.$executor))->toBeTrue()
+            ->and(InstalledVersions::isInstalled('axiomasoft/vaulter-ai-'.$other))->toBeFalse();
+        // Deliver jobs explicitly to inspect the two sides of the human decision without a worker race.
+        Bus::fake([ExecuteChatRun::class, DispatchApprovedCommand::class]);
+        $provider = $app->make(LlmPort::class);
+        $chat = $app->make(ChatWorkspace::class);
+        $turn = $app->make(ChatTurn::class);
+        $workspace = $app->make(OfficeWorkspaceService::class);
+        $runs = $app->make(Runs::class);
+        $resolve = static function (string $token) use ($app): CallContext {
+            $request = Request::create('/', server: ['HTTP_AUTHORIZATION' => 'Bearer '.$token]);
+
+            return $app->make(CallContextResolver::class)->resolve($request);
+        };
+        $response = standRequest($app, 'POST', '/_fixture/seed', '', ['approval' => 'human'], [
+            'X-Fixture-Token' => getenv('FIXTURE_TOKEN'), 'Content-Type' => 'application/json', 'Accept' => 'application/json',
+        ]);
+        $seed = json_decode((string) $response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        $writer = $resolve($seed['writer_token']);
+        $reviewer = $resolve($seed['reviewer_token']);
+        foreach (['resource_id' => false, 'second_resource_id' => true] as $key => $approve) {
+            $id = (string) $seed[$key];
+            if ($executor === 'laravel-ai') {
+                $tools = $app->make(LaravelOfficeExecutor::class)->toolsFor($writer, resourceIds: [$id]);
+                $tool = array_find($tools, static fn ($tool) => $tool->name() === 'office_prepare');
+                $fields = $tool->schema(new JsonSchemaTypeFactory);
+                $required = (new ObjectSchema($fields))->toSchema()['required'];
+            } else {
+                $entry = $app->make(ResourceDirectory::class)->findAccessible($writer, $id);
+                $tools = $app->make(OfficeToolDescriptorRegistry::class)->forContext($writer, $entry);
+                $required = $tools->descriptor('office_prepare')->inputSchema['required'];
+            }
+            expect($required)->toEqualCanonicalizing($fixture['required']);
+            $schema = $app->make(ChatTools::class)->catalog($writer, [$id])['office_prepare'];
+            expect($schema['input_schema']->required)->toEqualCanonicalizing($fixture['required'])
+                ->and($schema['resource_ids'])->toBe([$id])
+                ->and($schema['command_metadata'][$id][$fixture['command']]['required_permission'])->toBe($fixture['permission']);
+            $session = $chat->open($writer);
+            $runId = $chat->post($writer, $session, 'parity-'.$key, 'Update payment days from 15 to 30.', [$id]);
+            expect($turn->execute($writer, $runId, $provider))->toBe(30);
+            // Usage events are journaled as office.status steps; the parity check is about the tool steps.
+            $steps = array_values(array_filter(
+                $runs->listSteps($writer, $runId),
+                static fn ($step): bool => $step->operation !== OfficeOperation::Status,
+            ));
+            expect(array_map(static fn ($step) => $step->operation->value, $steps))->toBe(['office.read', 'office.prepare', 'office.commit']);
+            $read = json_decode($steps[0]->resumeInput['tool_input'], true, flags: JSON_THROW_ON_ERROR);
+            $input = json_decode($steps[1]->resumeInput['tool_input'], true, flags: JSON_THROW_ON_ERROR);
+            $draft = $steps[1]->compactResult['result'];
+            $writes = static fn (): int => DB::table('v_ai_text_commands')->where('resource_id', $id)->count();
+            expect($read['selector'])->toEqual($fixture['selector'])
+                ->and($input['resource_id'])->toBe($id)
+                ->and($input['command'])->toBe($fixture['command'])
+                ->and($input['arguments'])->toEqual($fixture['arguments'])
+                ->and($draft['approval'])->toBe($fixture['approval'])
+                ->and($draft['targets'])->toBe($fixture['targets'])
+                ->and($writes())->toBe($fixture['writes_before']);
+            $decision = $workspace->decideProposal($reviewer, $draft['proposal_id'], $draft['digest'], $approve);
+            $late = $workspace->decideProposal($reviewer, $draft['proposal_id'], $draft['digest'], ! $approve);
+            expect((int) $decision['won'] + (int) $late['won'])->toBe($fixture['decisions'])
+                ->and($decision['proposal']['approval']['decision'])->toBe($approve ? 'approved' : 'rejected');
+            if (! $approve) {
+                expect($writes())->toBe($fixture['writes_rejected']);
+                Bus::assertNotDispatched(DispatchApprovedCommand::class);
+
+                continue;
+            }
+
+            $app->call([new DispatchApprovedCommand($writer->tenantId, $draft['proposal_id']), 'handle']);
+            $turn->execute($writer, $runId, $provider);
+            $snapshot = $chat->show($writer, $session);
+            $commits = array_values(array_filter($snapshot['tool_calls'], static fn ($call) => isset($call['receipt_id'])));
+            expect($writes())->toBe($fixture['writes_approved'])
+                ->and($commits)->toHaveCount(1)
+                ->and($commits[0]['receipt_verified'])->toBeTrue();
+            $proof = $app->make(Office::class)->handle($writer, new OfficeRequest(
+                1, OfficeOperation::Verify, (object) [
+                    'resource_id' => $id, 'receipt_id' => $commits[0]['receipt_id'], 'mode' => $fixture['verify']['mode'],
+                ],
+            ));
+            expect($proof->result->outcome)->toBe($fixture['verify']['outcome'])
+                ->and($proof->result->receipt_id)->toBe($commits[0]['receipt_id']);
+        }
+    } finally {
+        $app->flush();
+        Facade::clearResolvedInstances();
+        @unlink($runtime.'/.env');
+        @rmdir($runtime);
     }
 });

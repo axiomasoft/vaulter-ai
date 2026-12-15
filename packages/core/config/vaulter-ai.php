@@ -14,7 +14,10 @@ return [
     'workspace_middleware' => ['web'],
     'default_profile' => env('VAULTER_AI_DEFAULT_PROFILE', 'documents'),
     'profiles' => [
+        // Use 'published' only with a host PublishedRevisionPolicy and a PublicationDirectory.
+        // Validate the effective bindings with php artisan office:check-publications.
         'documents' => [
+            'publication' => 'workspace',
             'executor' => 'laravel-ai',
             'provider_connection' => 'office_model',
             'commands' => ['text.replace_exact@1', 'text.insert_block@1', 'text.delete_block@1'],
@@ -32,6 +35,11 @@ return [
             'commands' => ['text.replace_exact@1', 'sheet.fill_formula@2'],
             'approval' => 'human',
             'require_host_revision' => true,
+            // Optional for other profiles. Apply AI migration 000711 before enabling these.
+            'max_run_steps' => 32,
+            'max_run_reads' => 20,
+            'max_run_seconds' => 3600,
+            'run_context_ttl_seconds' => 86400,
         ],
     ],
     'limits' => [

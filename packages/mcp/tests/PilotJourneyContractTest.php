@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Enums\ErrorCode;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ExternalDraftRun;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
@@ -259,10 +261,17 @@ test('P6.1-P6.2 pilot scope, T01-T10 dual-resource journey on MCP, and switch be
             ],
         ],
     ));
-    $ws->decideProposal($ctxB, $pBookId, $pBookDigest, true);
+    $failed = null;
+    try {
+        $ws->decideProposal($ctxB, $pBookId, $pBookDigest, true);
+    } catch (OfficeException $e) {
+        $failed = $e;
+    }
+    expect($failed?->errorCode)->toBe(ErrorCode::PreconditionFailed);
+    $ws->decideProposal($ctxB, $pBookId, $pBookDigest, false);
 
     $bookStatus1 = pilotMcpCall($this, 'workspace_proposal_status', ['proposal_id' => $pBookId])->assertOk();
-    expect($bookStatus1->json('result.structuredContent.result.owner_status'))->toBe('rejected')
+    expect($bookStatus1->json('result.structuredContent.result.human_status'))->toBe('rejected')
         ->and(DB::table('v_ai_owner_routes')->where('resource_id', $bookNode->id)->whereNotNull('receipt_id')->count())->toBe(0);
 
     // T06: Run state is partially_applied

@@ -8,6 +8,8 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
+use Vaulter\Ai\Core\Contracts\EstimateSource;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -17,10 +19,13 @@ use Vaulter\Ai\Sheets\Host\SheetCommandWriteCapability;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\SheetResourceDirectory;
 use Vaulter\Ai\Sheets\Persistence\SheetsTransactionRunner;
+use Vaulter\Ai\Sheets\Read\EstimateComparison;
 use Vaulter\Ai\Sheets\Read\SheetReader;
 use Vaulter\Ai\Sheets\Search\SheetSearchMetadataProvider;
+use Vaulter\Ai\Sheets\Writing\FormulaCompatibility;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
 use Vaulter\Laravel\VaulterPluginRegistrar;
+use Vaulter\Sheets\Contracts\WorkbookSemanticReferenceReader;
 
 /**
  * Service provider for axiomasoft/vaulter-ai-sheets.
@@ -37,6 +42,9 @@ final class SheetsAiServiceProvider extends ServiceProvider
         $this->app->scoped(SheetResourceDirectory::class);
         $this->app->scoped(SheetsTransactionRunner::class);
         $this->app->scoped(SheetReader::class);
+        if (interface_exists(WorkbookSemanticReferenceReader::class)) {
+            $this->app->scopedIf(EstimateSource::class, EstimateComparison::class);
+        }
         $this->app->scoped(SheetSearchMetadataProvider::class);
         $this->app->tag([SheetSearchMetadataProvider::class], 'office.search_citation_provider');
         $this->app->scoped(FillFormula::class);
@@ -63,6 +71,13 @@ final class SheetsAiServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // Wait until every provider has registered its text or host-specific policy.
+        if ($this->app->bound(ProposalTargetCompatibility::class)) {
+            $this->app->extend(ProposalTargetCompatibility::class, static fn (ProposalTargetCompatibility $other, Container $app) => new FormulaCompatibility($app->make(SheetDocumentAccess::class), $other));
+        } else {
+            $this->app->scoped(ProposalTargetCompatibility::class, static fn (Container $app) => new FormulaCompatibility($app->make(SheetDocumentAccess::class)));
+        }
+
         $this->publishes([
             __DIR__.'/../config/vaulter-ai-sheets.php' => $this->app->configPath('vaulter-ai-sheets.php'),
         ], 'vaulter-ai-sheets-config');

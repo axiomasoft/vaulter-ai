@@ -4,46 +4,10 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Mcp\Tests;
 
-use Illuminate\Testing\TestResponse;
-use Vaulter\Ai\Mcp\Http\McpHeaders;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
-
-function mcpPost(
-    OfficeTestCase $test,
-    string $rawBody,
-    array $headers = [],
-    string $token = 'tok-a',
-): TestResponse {
-    $defaultHeaders = [
-        'Authorization' => 'Bearer '.$token,
-        'Accept' => 'application/json, text/event-stream',
-        'Content-Type' => 'application/json',
-        'MCP-Protocol-Version' => McpHeaders::PROTOCOL_VERSION,
-        'Origin' => 'https://app.example.test',
-    ];
-    foreach ($headers as $k => $v) {
-        if ($v === null) {
-            unset($defaultHeaders[$k]);
-        } else {
-            $defaultHeaders[$k] = $v;
-        }
-    }
-
-    $server = [];
-    foreach ($defaultHeaders as $k => $v) {
-        $key = 'HTTP_'.strtoupper(str_replace('-', '_', $k));
-        if ($key === 'HTTP_CONTENT_TYPE') {
-            $server['CONTENT_TYPE'] = $v;
-        } else {
-            $server[$key] = $v;
-        }
-    }
-
-    return $test->call('POST', '/mcp/office', [], [], [], $server, $rawBody);
-}
 
 test('GET /mcp/office returns 405 with Allow: POST and disabled config returns 404', function (): void {
     new McpTestFixture($this->app, enableRoutes: true);

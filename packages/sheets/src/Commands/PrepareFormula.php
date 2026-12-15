@@ -13,9 +13,11 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
+use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Sheets\Host\FormulaTargets;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
@@ -107,7 +109,7 @@ final readonly class PrepareFormula
             $targetRowIds[] = $id;
         }
 
-        if ($addition && count(array_unique($targetRowIds)) !== count($targetRowIds)) {
+        if (count(array_unique($targetRowIds)) !== count($targetRowIds)) {
             throw OfficeException::invalidInput('Selected row_ids must be unique.');
         }
 
@@ -122,6 +124,15 @@ final readonly class PrepareFormula
             throw OfficeException::limitExceeded('Target row count exceeds prepare_max_targets.');
         }
 
+        $meta = $this->access->metadata($context, $resource);
+        if (($resource->writeMode ?? 'snapshot') !== 'snapshot' || ($meta->writeMode ?? 'snapshot') !== 'snapshot') {
+            throw OfficeException::unsupportedContent('Formula fills require snapshot mode.');
+        }
+        $protected = FormulaTargets::protectedRows($resource, $tableId, $targetRowIds);
+        $approval = $this->policy->profile($context)->approval;
+        if ($protected !== [] && $approval !== ApprovalMode::Human) {
+            throw OfficeException::preconditionFailed('The selected batch includes protected rows.');
+        }
         $workbooks = $this->access->workbooks($context, $resource);
         $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($resource->resourceId));
         $operandColumns = $addition ? array_values(array_unique([$leftColId, $rightColId, $destColId])) : [$leftColId, $rightColId];
@@ -151,11 +162,9 @@ final readonly class PrepareFormula
             throw OfficeException::preconditionFailed('Workbook changed while preparing proposal.');
         }
 
-        if ($addition) {
-            $catalogMarker = WorkbookProblemMapper::marker($catalog['marker'] ?? null);
-            if ($catalogMarker->generation !== $readMarker->generation || $catalogMarker->position !== $readMarker->position) {
-                throw OfficeException::preconditionFailed('Workbook changed while preparing proposal.');
-            }
+        $catalogMarker = WorkbookProblemMapper::marker($catalog['marker'] ?? null);
+        if ($catalogMarker->generation !== $readMarker->generation || $catalogMarker->position !== $readMarker->position) {
+            throw OfficeException::preconditionFailed('Workbook changed while preparing proposal.');
         }
 
         $command = $prepared['command'] ?? null;
@@ -163,9 +172,17 @@ final readonly class PrepareFormula
             throw OfficeException::preconditionFailed('Table sheet mismatch.');
         }
 
-        $allRowIds = is_array($command->row_ids ?? null) ? $command->row_ids : [];
+        $rawRowIds = is_array($command->row_ids ?? null) ? $command->row_ids : [];
         $allExpected = is_array($command->expected_destination ?? null) ? $command->expected_destination : [];
-        if (count($allRowIds) !== count($allExpected)) {
+        $allRowIds = [];
+        foreach ($rawRowIds as $id) {
+            if (! is_string($id) || $id === '') {
+                throw OfficeException::temporarilyUnavailable('Malformed prepareFormula response.');
+            }
+            $allRowIds[] = $id;
+        }
+        if (! array_is_list($rawRowIds) || ! array_is_list($allExpected)
+            || count(array_unique($allRowIds)) !== count($allRowIds) || count($allRowIds) !== count($allExpected)) {
             throw OfficeException::temporarilyUnavailable('Malformed prepareFormula response.');
         }
 
@@ -179,9 +196,7 @@ final readonly class PrepareFormula
 
         $expectedByRow = [];
         foreach ($allRowIds as $idx => $rId) {
-            if (is_string($rId)) {
-                $expectedByRow[$rId] = $allExpected[$idx];
-            }
+            $expectedByRow[$rId] = $allExpected[$idx];
         }
 
         $targetExpected = [];
@@ -225,7 +240,7 @@ final readonly class PrepareFormula
             $rightRaw = WorkbookSnapshot::rawCell($rawCellData, $rowNum, $rightCol);
             $destRaw = WorkbookSnapshot::rawCell($rawCellData, $rowNum, $destCol);
 
-            if ($addition) {
+            if ($addition || is_array($tokenContents)) {
                 $readContents = $tokenContents[$rowId] ?? null;
                 $leftContent = WorkbookSnapshot::cellContent($leftCell);
                 $rightContent = WorkbookSnapshot::cellContent($rightCell);
@@ -237,7 +252,7 @@ final readonly class PrepareFormula
                 foreach ([
                     [$leftColId, $leftContent],
                     [$rightColId, $rightContent],
-                    [$destColId, $destination],
+                    ...(in_array($destColId, $readColumns, true) ? [[$destColId, $destination]] : []),
                 ] as [$columnId, $content]) {
                     if (! is_array($readContents) || ! array_key_exists($columnId, $readContents)) {
                         throw OfficeException::preconditionFailed('Selected cell content changed since read.');
@@ -250,8 +265,8 @@ final readonly class PrepareFormula
                         throw OfficeException::preconditionFailed('Selected cell content changed since read.');
                     }
                 }
-                if ((! isset($leftContent['formula']) && ! isset($leftContent['number']))
-                    || (! isset($rightContent['formula']) && ! isset($rightContent['number']))) {
+                if ($addition && ((! isset($leftContent['formula']) && ! isset($leftContent['number']))
+                    || (! isset($rightContent['formula']) && ! isset($rightContent['number'])))) {
                     throw OfficeException::unsupportedContent('Addition operands must contain a numeric literal or formula.');
                 }
             }
@@ -268,13 +283,11 @@ final readonly class PrepareFormula
                 throw OfficeException::unsupportedContent('Formula operand cell must evaluate to a finite number.');
             }
 
-            if ($addition) {
-                $result = $operation->expected($leftNum, $rightNum);
-                if (! is_finite($result)) {
-                    throw OfficeException::unsupportedContent('Addition result must be finite.');
-                }
-                $expectedValues[] = $result;
+            $result = $operation->expected($leftNum, $rightNum);
+            if (! is_finite($result)) {
+                throw OfficeException::unsupportedContent('Formula result must be finite.');
             }
+            $expectedValues[] = $result;
 
             $readRow = $tokenRowValues[$rowId] ?? null;
             if (is_array($readRow)) {
@@ -314,9 +327,10 @@ final readonly class PrepareFormula
             ? "Записать формулы ({$destLetter} = {$leftLetter} {$symbol} {$rightLetter}) в {$count} выбранные строки"
             : "Записать формулы ({$destLetter} = {$leftLetter} {$symbol} {$rightLetter}) во все {$count} строк";
 
-        if ($addition) {
-            $addresses = array_map(static fn (string $id): string => $destLetter.$rowMap[$id], $targetRowIds);
-            $summary .= ' ('.implode(', ', $addresses).')';
+        $addresses = array_map(static fn (string $id): string => $destLetter.$rowMap[$id], $targetRowIds);
+        $summary .= ' ('.implode(', ', $addresses).')';
+        if ($protected !== []) {
+            $summary = 'Запись заблокирована. Защищено строк в выборе — '.count($protected).' из '.$count.'.';
         }
 
         return new PreparedPlan(
@@ -324,7 +338,7 @@ final readonly class PrepareFormula
             command: $commandName,
             resourceId: $resource->resourceId,
             base: $token->marker,
-            approval: $this->policy->profile($context)->approval,
+            approval: $approval,
             summary: $summary,
             targets: $targetRowIds,
             expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
@@ -338,6 +352,9 @@ final readonly class PrepareFormula
                 'table_id' => $tableId,
                 'scope' => $scope,
                 'row_ids' => $targetRowIds,
+                'protected_row_ids' => $protected,
+                'prepared_position' => $readMarker->position,
+                'prepared_rows' => array_map(static fn (string $id): int => $rowMap[$id], $targetRowIds),
                 'destination_column_id' => $destColId,
                 'left_column_id' => $leftColId,
                 'right_column_id' => $rightColId,

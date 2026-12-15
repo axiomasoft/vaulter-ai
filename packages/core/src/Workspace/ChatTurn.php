@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Workspace;
 
+use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Context;
 use Throwable;
@@ -11,13 +12,16 @@ use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\LlmPort;
 use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
 
+/** @phpstan-import-type LlmEvent from LlmPort */
 final readonly class ChatTurn
 {
     private const int MAX_TOOL_CALLS = 32;
@@ -41,6 +45,7 @@ final readonly class ChatTurn
         private HostPolicy $policy,
         private ?ConfigRepository $config = null,
         private ?ProviderSecretStore $secretStore = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     /** Returns the next delivery delay for a live or recoverable run. */
@@ -67,6 +72,13 @@ final readonly class ChatTurn
         try {
             $input = $this->chat->turnInput($context, $session, $runId);
             $scope = $input['resource_ids'];
+            $mandate = $this->authority?->current($context, $runId);
+            if ($mandate !== null) {
+                if (array_diff($scope, $mandate->resources()) !== []) {
+                    throw OfficeException::resourceUnavailable();
+                }
+                $this->authority->checkSources($context, $mandate);
+            }
             $userMessage = ['role' => 'user', 'content' => $input['content']];
             if ($input['selection'] !== null) {
                 $userMessage['selection'] = $input['selection'];
@@ -112,7 +124,7 @@ final readonly class ChatTurn
 
                 return 5;
             }
-            $this->finish($context, $session, $runId, $lease, '', $scope, $exception->errorCode);
+            $this->finish($context, $session, $runId, $lease, '', $scope, $exception->errorCode, $exception->getMessage());
 
             return null;
         } catch (Throwable $exception) {
@@ -174,7 +186,8 @@ final readonly class ChatTurn
         $deltaBuffer = '';
         $deltaBufferStartedNs = null;
 
-        $deadline = hrtime(true) + 70_000_000_000;
+        $remaining = $this->runs->remainingSeconds($context, $runId);
+        $deadline = hrtime(true) + min(70, $remaining ?? 70) * 1_000_000_000;
         $nextCancelCheck = 0;
         $cancelPollNs = $this->db->driver() === 'sqlite' ? self::SQLITE_CANCEL_POLL_NS : self::TRANSACTIONAL_CANCEL_POLL_NS;
         $requested = false;
@@ -191,10 +204,31 @@ final readonly class ChatTurn
             return $requested;
         };
         while (! $cancelled()) {
+            $mandate = $this->authority?->current($context, $runId);
+            if ($mandate !== null) {
+                $this->authority->checkSources($context, $mandate);
+            }
             $hasUsage = false;
-            $stream = $llm->stream($messages, $this->tools->catalog($context, $scope), $profile, $cancelled);
+            $unavailable = function () use ($context, $session, $runId, $lease, $scope, $messages): void {
+                // A failed follow-up answer says nothing about an earlier write.
+                if (array_intersect(['office_prepare', 'office_commit'], array_filter(array_column($messages, 'name'), is_string(...))) !== []) {
+                    return;
+                }
+                $this->db->transaction(function () use ($context, $session, $runId, $lease, $scope): void {
+                    $this->ledger->lockRun($context, $runId, $lease);
+                    if (! $this->chat->cancellationRequested($context, $runId)) {
+                        $this->chat->appendOnceForRun($context, $session, $runId, 'assistant.interrupted', [
+                            'reason' => 'provider_unavailable',
+                        ], $scope);
+                    }
+                }, $context->tenantId);
+            };
+            $stream = $this->providerEvents($llm, $messages, $this->tools->catalog($context, $scope), $profile, $cancelled, $unavailable);
             foreach ($stream as $event) {
                 if ($cancelled()) {
+                    if ($remaining !== null && $this->runs->remainingSeconds($context, $runId) === 0) {
+                        throw OfficeException::limitExceeded('max_run_seconds');
+                    }
                     throw OfficeException::temporarilyUnavailable();
                 }
                 if ($event['type'] === 'toolInputStart' || $event['type'] === 'toolInputDelta') {
@@ -299,10 +333,42 @@ final readonly class ChatTurn
 
             // A provider disconnect must leave the turn resumable.
             $this->flushDeltaBuffer($context, $session, $runId, $lease, $scope, $deltaBuffer, $deltaBufferStartedNs);
+            $unavailable();
             break;
         }
 
+        if ($remaining !== null && $this->runs->remainingSeconds($context, $runId) === 0) {
+            throw OfficeException::limitExceeded('max_run_seconds');
+        }
         throw OfficeException::temporarilyUnavailable();
+    }
+
+    /**
+     * Report failures from the provider only. Tool and storage failures have separate recovery paths.
+     *
+     * @param  list<array<string,mixed>>  $messages
+     * @param  array<string,array<string,mixed>>  $tools
+     * @param  Closure():bool  $cancelled
+     * @param  Closure():void  $unavailable
+     * @return iterable<LlmEvent>
+     */
+    private function providerEvents(
+        LlmPort $llm, array $messages, array $tools, HostProfile $profile, Closure $cancelled, Closure $unavailable,
+    ): iterable {
+        try {
+            foreach ($llm->stream($messages, $tools, $profile, $cancelled) as $event) {
+                if ($event['type'] === 'error' && $event['code'] === ErrorCode::TemporarilyUnavailable) {
+                    throw OfficeException::temporarilyUnavailable();
+                }
+                yield $event;
+            }
+        } catch (Throwable $failure) {
+            if (! $failure instanceof OfficeException || $failure->errorCode === ErrorCode::TemporarilyUnavailable) {
+                $unavailable();
+            }
+
+            throw $failure;
+        }
     }
 
     /** @param list<string> $scope */
@@ -359,13 +425,17 @@ final readonly class ChatTurn
     /** @param list<string> $scope */
     private function finish(
         CallContext $context, string $session, string $runId, string $lease, string $text, array $scope, ErrorCode|string|null $error = null,
+        string $reason = 'budget_exceeded',
     ): void {
-        $this->db->transaction(function () use ($context, $session, $runId, $lease, $text, $scope, $error): void {
+        $this->db->transaction(function () use ($context, $session, $runId, $lease, $text, $scope, $error, $reason): void {
             $this->ledger->lockRun($context, $runId, $lease);
             $cancelled = $this->chat->cancellationRequested($context, $runId);
             $state = $cancelled ? 'cancelled' : ($error === null ? 'completed' : 'rejected');
             if ($state === 'completed' && $text !== '') {
                 $this->chat->finishAssistantMessage($context, $session, $runId, $text, $scope);
+            }
+            if (! $cancelled && ($error === ErrorCode::LimitExceeded || $error === 'budget_exceeded')) {
+                $this->runs->stopBudgetInTransaction($context, $runId, $reason);
             }
             $errorCode = $error instanceof ErrorCode ? $error->value : $error;
             $this->chat->append($context, $session, $runId, 'run.finished', ['state' => $state, 'error' => $cancelled ? null : $errorCode], $scope);

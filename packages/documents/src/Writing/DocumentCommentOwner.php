@@ -29,6 +29,7 @@ use Vaulter\Ai\Core\Persistence\BinaryExpression;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Documents\Contracts\OfficeSettlementReader;
@@ -73,6 +74,7 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
         private PayloadCipher $cipher,
         private EventRecorder $events,
         private Clock $clock,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function key(): string
@@ -120,6 +122,9 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                 return $existing;
             }
             $assertCanCommit();
+            if (isset($citation['comparison'])) {
+                $this->lockEstimate($scope->context, $resource, $citation);
+            }
 
             $meta = $this->access->metadata($scope->context, $resource);
             $conditions = $plan->preconditions;
@@ -135,7 +140,11 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                 if ($meta->schemaVersion !== ($conditions['schema'] ?? null)) {
                     throw OfficeException::schemaChanged();
                 }
-                if ($meta->stateVersion < $plan->base->position) {
+                if (isset($citation['comparison']) && ($conditions['write_mode'] ?? null) !== $meta->writeMode) {
+                    throw OfficeException::scopeChanged();
+                }
+                $marker = $this->access->commentMarker($scope->context, $resource, $meta);
+                if ($marker->position < $plan->base->position) {
                     throw OfficeException::projectionPending();
                 }
 
@@ -157,7 +166,10 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                         throw OfficeException::resourceUnavailable();
                     }
                 }
-                TextReplacement::find($docArray, $blockId);
+                [, $block] = TextReplacement::find($docArray, $blockId);
+                if (isset($citation['comparison']) && TextReplacement::identity($block) !== ($conditions['block_identity'] ?? null)) {
+                    throw OfficeException::preconditionFailed();
+                }
 
                 $anchor = array_filter([
                     'block_id' => $blockId,
@@ -193,7 +205,6 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
             }
 
             $receipt = (string) Str::uuid7();
-            $marker = new Marker($meta->generation, $meta->stateVersion);
             $outcome = new CommandOutcome($scope->commandId, 'committed', $receipt, $marker);
             $this->commands->record($db, $scope, $plan->proposalId, $fingerprint, $meta->documentId, $outcome);
 
@@ -201,6 +212,8 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
                 'comment_id' => $comment->id,
                 'block_id' => $blockId,
                 'expected_body' => $body,
+                'accepted_body' => $comment->body,
+                'accepted_anchor_digest' => $comment->anchor['anchor_digest'] ?? null,
                 'body_sha256' => hash('sha256', $body),
                 'anchor_digest' => $anchorDigest,
                 'citation' => $citation,
@@ -248,26 +261,40 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
             if ($meta->generation > $marker->generation) {
                 throw OfficeException::generationChanged();
             }
-            if ($meta->generation < $marker->generation || $meta->stateVersion < $marker->position) {
+            $current = $this->access->commentMarker($context, $resource, $meta);
+            if ($meta->generation < $marker->generation || $current->position < $marker->position) {
                 throw OfficeException::temporarilyUnavailable();
             }
             if ((string) $receipt['document_id'] !== $meta->documentId) {
                 throw OfficeException::resourceUnavailable();
             }
-            $marker = new Marker($meta->generation, $meta->stateVersion);
+            $marker = $current;
         }
 
         $citation = is_array($evidence['citation'] ?? null) ? $evidence['citation'] : null;
-        $citationAccessible = true;
         if ($citation !== null) {
-            $citId = is_string($citation['resource_id'] ?? null) ? $citation['resource_id'] : '';
-            $citationAccessible = $citId !== '' && $this->directory->findAccessible($context, $citId, 'view') !== null;
+            $id = $citation['resource_id'] ?? null;
+            if (! is_string($id) || $this->directory->findAccessible($context, $id, 'view') === null) {
+                throw OfficeException::resourceUnavailable();
+            }
         }
 
-        $comment = $this->findComment($context, $resource, $commentId);
-        $bodyMatches = $comment !== null && hash('sha256', $comment->body) === $expectedHash;
-        $anchorDigest = $comment !== null && is_array($comment->anchor) ? ($comment->anchor['anchor_digest'] ?? null) : null;
-        $anchorMatches = $anchorDigest === $expectedDigest && $citationAccessible;
+        if ($mode === 'at_commit' && is_string($evidence['accepted_body'] ?? null)) {
+            $actualBody = $evidence['accepted_body'];
+            $anchorDigest = $evidence['accepted_anchor_digest'] ?? null;
+            $actualId = $commentId;
+            $sourceMatches = true;
+        } else {
+            // Older receipts only stored the expectation. Preserve their live lookup.
+            $comment = $this->findComment($context, $resource, $commentId);
+            $actualBody = $comment->body ?? '';
+            $actualId = $comment->id ?? $commentId;
+            $anchorDigest = $comment->anchor['anchor_digest'] ?? null;
+            $sourceMatches = $mode !== 'current' || $citation === null
+                || $this->authority?->citationCurrent($context, $citation) === true;
+        }
+        $bodyMatches = hash_equals($expectedHash, hash('sha256', $actualBody));
+        $anchorMatches = $anchorDigest === $expectedDigest && $sourceMatches;
 
         return (object) [
             'receipt_id' => $receiptId,
@@ -275,8 +302,8 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
             'outcome' => ($bodyMatches && $anchorMatches) ? 'passed' : 'failed',
             'marker' => $marker->toStdClass(),
             'checks' => [
-                (object) ['name' => 'text_exact', 'passed' => $bodyMatches, 'actual' => $comment !== null ? $comment->body : ''],
-                (object) ['name' => 'marks', 'passed' => $anchorMatches, 'actual' => [$comment !== null ? $comment->id : $commentId, is_string($anchorDigest) ? $anchorDigest : 'missing']],
+                (object) ['name' => 'text_exact', 'passed' => $bodyMatches, 'actual' => $actualBody],
+                (object) ['name' => 'marks', 'passed' => $anchorMatches, 'actual' => [$actualId, is_string($anchorDigest) ? $anchorDigest : 'missing']],
             ],
         ];
     }
@@ -294,6 +321,33 @@ final readonly class DocumentCommentOwner implements GuardedCommandOwner, Office
         }
 
         return ['text_exact' => $body, 'marks' => [$commentId, $anchorDigest]];
+    }
+
+    /** @param array<string,mixed> $citation */
+    private function lockEstimate(CallContext $context, ResourceEntry $target, array $citation): void
+    {
+        $id = $citation['resource_id'] ?? null;
+        $expected = $citation['revision_marker'] ?? null;
+        $source = is_string($id) ? $this->directory->findAccessible($context, $id) : null;
+        if ($source === null || $source->resourceType !== ResourceType::Sheet || ! is_array($expected)) {
+            throw OfficeException::resourceUnavailable();
+        }
+        // The costly checkpoint comparison ran before taking these locks. Lock in
+        // node order, fence the workbook head and then read the current block.
+        $resources = [$target, $source];
+        usort($resources, static fn (ResourceEntry $a, ResourceEntry $b): int => strcmp($a->resourceId, $b->resourceId));
+        try {
+            foreach ($resources as $resource) {
+                $documents = $this->documents->in($this->access->drive($context, $resource));
+                $documents->lockForRelatedWrite($resource->resourceId);
+            }
+            $head = $this->access->metadata($context, $source);
+            if ($head->generation !== ($expected['generation'] ?? null) || $head->stateVersion !== ($expected['position'] ?? null)) {
+                throw OfficeException::scopeChanged();
+            }
+        } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException|ProfileRestrictionException) {
+            throw OfficeException::resourceUnavailable();
+        }
     }
 
     /** @param array<string, mixed>|null $citation */
