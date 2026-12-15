@@ -61,6 +61,12 @@ use Vaulter\Laravel\VaulterPluginRegistrar;
  */
 final class DocumentsAiServiceProvider extends ServiceProvider
 {
+    /** Directory for hosts that manage package migrations explicitly. */
+    public static function migrationPath(): string
+    {
+        return __DIR__.'/../database/migrations';
+    }
+
     #[Override]
     public function register(): void
     {
@@ -128,7 +134,7 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         ], 'vaulter-ai-documents-config');
 
         if ($this->app->make(Repository::class)->get('packman.schema.auto_load_migrations', true) === true) {
-            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+            $this->loadMigrationsFrom(self::migrationPath());
         }
 
         if ($this->app->runningInConsole()) {

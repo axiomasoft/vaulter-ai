@@ -77,6 +77,12 @@ use Vaulter\Ai\Core\Workspace\Wakeup\RedisStreamsWakeupTransport;
  */
 final class OfficeServiceProvider extends ServiceProvider
 {
+    /** Directory for hosts that manage package migrations explicitly. */
+    public static function migrationPath(): string
+    {
+        return __DIR__.'/../database/migrations';
+    }
+
     #[Override]
     public function register(): void
     {
@@ -187,7 +193,7 @@ final class OfficeServiceProvider extends ServiceProvider
 
         $config = $this->app->make(ConfigRepository::class);
         if ($config->get('packman.schema.auto_load_migrations', true) === true) {
-            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+            $this->loadMigrationsFrom(self::migrationPath());
         }
         if ((bool) $config->get('vaulter-ai.database.auto_load_routes', true)) {
             $this->loadRoutesFrom(__DIR__.'/../routes/api.php');
