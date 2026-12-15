@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PDOException;
 use Psr\Log\LoggerInterface;
@@ -40,7 +41,7 @@ use Vaulter\Tenancy\RestoreTenantContext;
  * @phpstan-type ProjectionRow stdClass&object{
  *     id: string, tenant_id: string, project_scope: string, resource_id: string, proposal_id: string,
  *     initiator_subject: string, owner_key: string, fingerprint: string, source_version: int|numeric-string,
- *     phase: string, receipt_id: ?string, reason: ?string, attempts: int|numeric-string, lease_token: ?string,
+ *     phase: string, command_id: ?string, receipt_id: ?string, reason: ?string, attempts: int|numeric-string, lease_token: ?string,
  *     decided_at: ?string, decided_by_subject: ?string, occurred_at: string
  * }
  */
@@ -129,6 +130,48 @@ final readonly class ReviewReconciler
         }
 
         return $count;
+    }
+
+    /** Re-present an acknowledged terminal event after a missing edit context or a Review upgrade. */
+    public function refreshHistory(string $tenant, string $proposalId): ?MirrorResult
+    {
+        $port = $this->notifications->port();
+        if ($port === null || trim($tenant) === '' || ! Str::isUuid($proposalId) || strtolower($proposalId) !== $proposalId) {
+            return null;
+        }
+
+        return $this->tenancy->run($tenant, function () use ($tenant, $proposalId, $port): ?MirrorResult {
+            $pair = $this->db->transaction(function () use ($tenant, $proposalId): ?array {
+                /** @var ProjectionRow|null $row */
+                $row = $this->queue($tenant)->where('proposal_id', $proposalId)
+                    ->whereIn('phase', ['committed', 'declined'])->whereNull('lease_token')
+                    ->whereNull('last_error')->whereColumn('source_version', 'delivered_version')->first();
+                if ($row === null) {
+                    return null;
+                }
+                $proposal = $this->readProposal($tenant, $proposalId, $row);
+
+                return $proposal !== null && $this->matches($proposal, $row) ? [$row, $proposal] : null;
+            }, $tenant);
+            if ($pair === null) {
+                return null;
+            }
+            [$row, $proposal] = $pair;
+            $context = $this->context($proposal, terminal: true);
+            if ($context === null || ($event = $this->event($proposal, $row, $context)) === null || $event->target === null) {
+                return null;
+            }
+            // Review serializes by proposal identity and source version. Do not rewind the delivery
+            // cursor or reopen a dispatch, including on an uncertain or repeated response.
+            $result = $port->project($event, $context);
+            if ($result === MirrorResult::Projected) {
+                $this->db->transaction(fn (): int => $this->current($row)
+                    ->whereNull('lease_token')->whereColumn('source_version', 'delivered_version')
+                    ->update(['delivery_result' => $result->value]), $tenant);
+            }
+
+            return $result;
+        });
     }
 
     /** @param ProjectionRow $row */
@@ -438,12 +481,31 @@ final readonly class ReviewReconciler
             : str_replace(['%', ':'], ['%25', '%3A'], $actor->type)
                 .':'.str_replace(['%', ':'], ['%25', '%3A'], (string) $actor->id);
 
+        // A decision can predate execution. Only a settled owner command establishes the
+        // executor, under the effective subject of the immutable route (never the queue user).
+        $evidence = [];
+        if (property_exists(OfficeMirrorState::class, 'executorSubject')) {
+            $settled = $phase === MirrorPhase::Committed && $row->receipt_id !== null && $row->command_id !== null;
+            $evidence = [
+                $settled ? self::identifier($row->initiator_subject) : null,
+                $decidedAt !== null ? self::identifier($proposal->decisionCommandId) : null,
+                $settled ? self::identifier($row->command_id) : null,
+            ];
+        }
+
         return new OfficeMirrorState(
             $row->tenant_id, $row->project_scope, $row->resource_id, $facts['document_id'], $row->proposal_id,
             (int) $row->source_version, $phase, $row->initiator_subject, $row->decided_by_subject, $decidedAt,
             $occurredAt, $plan->base->generation, $plan->base->position, $facts['schema'], $plan->digest, $row->receipt_id, $target,
-            $row->reason, $legacyAuthor,
+            $row->reason, $legacyAuthor, ...$evidence,
         );
+    }
+
+    private static function identifier(?string $value): ?string
+    {
+        // Match Review's v1 identifier contract, including morph class names and opaque Unicode IDs.
+        return $value !== null && trim($value) !== '' && strlen($value) <= 255
+            && preg_match('/[\x00-\x1f\x7f]/u', $value) === 0 ? $value : null;
     }
 
     private function backfill(ProposalMirrorPort $port, string $tenant, int $limit): void

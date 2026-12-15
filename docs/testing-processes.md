@@ -74,6 +74,17 @@ run_id=$(./stack.sh prepare ai-sheets /absolute/path/to/artifacts.json)
 
 Для существующих манифестов сегодня из корня Vaulter выполняются `docker compose -f e2e/docker-compose.yml config --services` и `docker compose -f packages/collaboration/hub/stand/docker-compose.yml config --services`. В первом результате четыре сервиса: postgres, laravel, hub, vite. Во втором пять: postgres, backend, redis, hub-a, hub-b. Проверено Docker Compose 5.6.1. Команды проверяют разрешение конфигурации. Запуск новых закрытых runtime и фазовые испытания оформляются отдельными результатами.
 
+### Проверка архива Sheets
+
+При запуске `./stack.sh test` локальный сборщик сохраняет ограничения Sheets на Core, Media, Drive и Documents из исходного `composer.json`. Перед запуском контейнеров матрица сверяет все четыре ограничения в ZIP с исходником соседнего репозитория. Например, диапазон `^1.0` допускает другой совместимый патч базы. Конкретный комплект стенда задают версии архивов в `artifacts.json`, а фактическое разрешение зависимостей после `prepare` хранится в `.fixture/<run-id>/host/composer.lock`.
+
+Для отдельной проверки из `tests/consumers/office` укажите новый пустой каталог в `OFFICE_ARTIFACT_DIR` и выполните
+
+```bash
+artifacts=$(php bin/build-artifacts.php --out="$OFFICE_ARTIFACT_DIR")
+python3 tests/check_sheets_artifact.py "$artifacts" ../../../../vaulter-sheets/packages/sheets/composer.json
+```
+
 ## Сбой и остановка
 
 | Действие теста | Наблюдаемый результат |

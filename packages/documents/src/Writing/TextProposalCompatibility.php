@@ -11,7 +11,9 @@ use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
@@ -29,21 +31,27 @@ final readonly class TextProposalCompatibility implements ProposalTargetCompatib
         private TextDocumentAccess $access,
         private DocumentsManager $documents,
         private OfficeRegistry $registry,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function incompatibility(CallContext $initiator, StoredProposal $proposal): ?ErrorCode
     {
         $plan = $proposal->plan;
-        if ($plan->command !== ReplaceExact::COMMAND || ! $proposal->hasPayload) {
+        $citation = $plan->preconditions['citation'] ?? null;
+        $estimate = $plan->command === AddComment::COMMAND && is_array($citation) && isset($citation['comparison']);
+        if ((! $estimate && $plan->command !== ReplaceExact::COMMAND) || ! $proposal->hasPayload) {
             return null;
         }
-        $resource = $this->directory->findAccessible($initiator, $plan->resourceId, 'edit');
+        $resource = $this->directory->findAccessible($initiator, $plan->resourceId, $estimate ? 'comment' : 'edit');
         if ($resource === null) {
             return ErrorCode::ResourceUnavailable;
         }
         $conditions = $plan->preconditions;
 
         try {
+            if ($estimate && $this->authority?->citationCurrent($initiator, $citation) !== true) {
+                return ErrorCode::ScopeChanged;
+            }
             $document = $this->documents->in($this->access->drive($initiator, $resource));
             $meta = $document->metadata($resource->resourceId);
             if ($meta->generation !== $plan->base->generation || $meta->documentId !== ($conditions['document_id'] ?? null)
@@ -58,9 +66,11 @@ final readonly class TextProposalCompatibility implements ProposalTargetCompatib
                 return ErrorCode::UnsupportedContent;
             }
             $snapshot = $this->access->content($initiator, $resource);
-            $position = $owner instanceof LiveTextJournal
-                ? $owner->projected($initiator, $resource, $snapshot->epoch, $snapshot->stateVersion)?->position
-                : $snapshot->stateVersion;
+            $position = match (true) {
+                $estimate => $this->access->commentMarker($initiator, $resource, $meta)->position,
+                $owner instanceof LiveTextJournal => $owner->projected($initiator, $resource, $snapshot->epoch, $snapshot->stateVersion)?->position,
+                default => $snapshot->stateVersion,
+            };
             if ($position === null || $position < $plan->base->position) {
                 return ErrorCode::ProjectionPending;
             }
@@ -72,7 +82,15 @@ final readonly class TextProposalCompatibility implements ProposalTargetCompatib
                 return ErrorCode::UnsupportedContent;
             }
             $body = $snapshot->content->toArray();
-            RichTextBlockExtractor::assertBlockEditable($body, $blockId, ContentProtectionPolicy::resolve($initiator, $resource));
+            $protection = ContentProtectionPolicy::resolve($initiator, $resource);
+            if ($estimate) {
+                $found = RichTextBlockExtractor::findBlockWithAncestors($body, $blockId);
+                if ($found === null || $protection->modeForPath([...$found['ancestors'], $found['rawBlock']]) === 'hidden') {
+                    return ErrorCode::PreconditionFailed;
+                }
+            } else {
+                RichTextBlockExtractor::assertBlockEditable($body, $blockId, $protection);
+            }
             [, $block] = TextReplacement::find($body, $blockId);
 
             return TextReplacement::identity($block) === ($conditions['block_identity'] ?? null)

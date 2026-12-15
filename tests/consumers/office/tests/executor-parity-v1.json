@@ -1,0 +1,15 @@
+{
+  "profiles": {"ai-text": "laravel-ai", "ai-agentools": "agentools"},
+  "selector": {"kind": "text_block", "block_id": "p42"},
+  "command": "text.replace_exact@1",
+  "arguments": {"block_id": "p42", "expected": "15", "replacement": "30"},
+  "required": ["resource_id", "command", "read_token", "arguments"],
+  "permission": "edit",
+  "approval": "human",
+  "targets": ["p42"],
+  "decisions": 1,
+  "writes_before": 0,
+  "writes_rejected": 0,
+  "writes_approved": 1,
+  "verify": {"mode": "at_commit", "outcome": "passed"}
+}

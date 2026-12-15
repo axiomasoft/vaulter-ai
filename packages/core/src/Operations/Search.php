@@ -18,6 +18,7 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\PublicationProfiles;
 use Vaulter\Ai\Core\Persistence\SearchPages;
 
 /**
@@ -31,6 +32,7 @@ final readonly class Search
         private ConfigRepository $config,
         private ?HostPolicy $policy = null,
         private ?SearchCitationProvider $citationProvider = null,
+        private ?PublicationProfiles $publications = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -73,10 +75,12 @@ final readonly class Search
             $cursor = $input->cursor;
         }
 
+        $published = $this->publications?->requiresPublishedCopy($context->profile, $this->directory) === true;
         try {
             $queryHashBinary = hash('sha256', json_encode([
                 'query' => $query,
                 'resource_type' => $resourceType?->value,
+                ...($published ? ['publication' => [$context->profile, $context->policyRevision, $context->driveId]] : []),
             ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE), true);
         } catch (JsonException $e) {
             throw new OfficeException(ErrorCode::InvalidInput, 'Invalid UTF-8 in search query.', $e);
@@ -94,6 +98,7 @@ final readonly class Search
                 queryHashBinary: $queryHashBinary,
                 limit: $limit,
                 directory: $this->directory,
+                publishedQuery: $published ? $query : null,
             );
         } else {
             $candidates = $this->directory->searchCandidates(
@@ -124,7 +129,7 @@ final readonly class Search
 
         $profile = $this->policy?->profile($context);
         $withCitations = $profile !== null && in_array('search_citations', $profile->additionalReadSelectors, true);
-        $providerCitations = $withCitations && $this->citationProvider !== null && $page['items'] !== []
+        $providerCitations = ! $published && $withCitations && $this->citationProvider !== null && $page['items'] !== []
             ? $this->citationProvider->citationsFor($context, $query, $page['items'])
             : [];
 

@@ -605,6 +605,78 @@ it('retains the encrypted payload through expiry until the terminal mirror is de
         ->and($this->db->query(OfficeReviewNotifications::TABLE)->count())->toBe(0);
 });
 
+it('separates the decision from execution and repeats a settled projection without a second change', function (bool $approve): void {
+    $fixture = $this->fixture;
+    $proposal = $fixture->prepare();
+    $real = $this->port;
+    $events = [];
+    app()->instance(ProposalMirrorPort::class, observeReviewPort($real, static function (OfficeMirrorState $event, ?DriveContext $context) use ($real, &$events) {
+        $events[] = $event;
+
+        return $real->project($event, $context);
+    }));
+    $reconciler = app(ReviewReconciler::class);
+    $reconciler->run('61', 10);
+    $command = $approve ? 'office-decision-1' : 'issuer=42/решение-2';
+    app(OfficeWorkspaceService::class)->decideProposal(
+        $fixture->context, $proposal->proposal_id, $proposal->digest, $approve, $command, true,
+    );
+    $reconciler->run('61', 10);
+    $decision = $events[array_key_last($events)];
+    expect($decision->receiptId)->toBeNull()->and($decision->decidedBySubject)->toBe($fixture->context->effectiveSubject);
+    if (property_exists(OfficeMirrorState::class, 'executorSubject')) {
+        expect($decision->executorSubject)->toBeNull()
+            ->and($decision->decisionId)->toBe($command)->and($decision->commandId)->toBeNull();
+    }
+    if ($approve) {
+        $receipt = commitMirrorOwner($fixture, $proposal);
+        $this->fixedClock->advanceSeconds(61);
+        $reconciler->run('61', 10);
+        $settled = $events[array_key_last($events)];
+        expect($settled->receiptId)->toBe($receipt);
+        if (property_exists(OfficeMirrorState::class, 'executorSubject')) {
+            expect($settled->executorSubject)->toBe($fixture->context->effectiveSubject)
+                ->and($settled->decisionId)->toBe($command)->and($settled->commandId)->toBe($command);
+        }
+    }
+    $reconciler->run('61', 10);
+    $rows = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'));
+    expect($rows->count())->toBe(1)
+        ->and($rows->value('receipt_id'))->toBe($approve ? $receipt : null)
+        ->and($fixture->snapshot()->stateVersion)->toBe($this->originalVersion + (int) $approve);
+})->with([true, false]);
+
+it('refreshes only an acknowledged terminal event once edit authority is restored', function (): void {
+    if (! property_exists(OfficeMirrorState::class, 'executorSubject')) {
+        $this->markTestSkipped('Requires Editor Pro Review with terminal history recovery.');
+    }
+    $fixture = $this->fixture;
+    $proposal = $fixture->prepare();
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->refreshHistory('61', $proposal->proposal_id))->toBeNull();
+    app(OfficeWorkspaceService::class)->decideProposal(
+        $fixture->context, $proposal->proposal_id, $proposal->digest, true, 'edit-recovered', true,
+    );
+    $receipt = commitMirrorOwner($fixture, $proposal);
+    $resolver = app(ApprovedCommandContextResolver::class);
+    app()->offsetUnset(ApprovedCommandContextResolver::class);
+    try {
+        $reconciler->run('61', 10);
+    } finally {
+        app()->instance(ApprovedCommandContextResolver::class, $resolver);
+    }
+    $rows = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'));
+    expect($rows->count())->toBe(0)
+        ->and($this->db->query(OfficeReviewNotifications::TABLE)->value('delivery_result'))->toBe('workspace_only');
+    $options = ['--tenant' => '61', '--refresh-proposal' => $proposal->proposal_id];
+    $this->artisan('vaulter-ai:review-reconcile', $options)->expectsOutput('projected')->assertSuccessful();
+    $this->artisan('vaulter-ai:review-reconcile', $options)->expectsOutput('already_applied')->assertSuccessful();
+    expect($rows->count())->toBe(1)
+        ->and($rows->value('receipt_id'))->toBe($receipt)
+        ->and($this->db->query('ai_dispatches')->count())->toBe(1)
+        ->and($fixture->snapshot()->stateVersion)->toBe($this->originalVersion + 1);
+});
+
 it('keeps reconciliation inside the caller tenant before retry and claim writes', function (): void {
     $this->fixture->prepare();
     $rows = $this->db->query(OfficeReviewNotifications::TABLE);

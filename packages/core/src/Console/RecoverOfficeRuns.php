@@ -39,11 +39,12 @@ final class RecoverOfficeRuns extends Command
             foreach ($this->candidates($db, $runs, $limit, 'run_id')->get() as $row) {
                 $runId = QueryRecord::str($row, 'run_id');
                 $state = QueryRecord::str($row, 'state');
-                $nextState = $state === 'running' ? 'reconcile' : $state;
+                $cancelled = QueryRecord::bool($row, 'cancel_requested');
+                $nextState = $cancelled ? 'rejected' : ($state === 'running' ? 'reconcile' : $state);
                 $changed = (clone $runs)->where('run_id', $runId)->where('lease_token', QueryRecord::str($row, 'lease_token'))
                     ->update($expired + ['state' => $nextState, 'updated_at' => $stamp]);
                 $runCount += $changed;
-                if ($changed === 1 && ! in_array($state, ['completed', 'rejected'], true)) {
+                if ($changed === 1 && ! $cancelled && ! in_array($state, ['completed', 'rejected'], true)) {
                     $restore = $db->query('ai_runs')->where('run_id', $runId)
                         ->where('state', $nextState)->where('updated_at', $stamp)->whereNull('lease_token');
                     $this->dispatch($db, $bus, new ResumeOfficeRun(QueryRecord::str($row, 'tenant_id'), $runId),

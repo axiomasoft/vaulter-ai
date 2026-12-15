@@ -12,6 +12,7 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\NextAction;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Documents\Projection\DefaultDocumentScopeResolver;
@@ -121,6 +122,9 @@ test('spreadsheet search, read, describe, prepare, commit, status, and verify en
 
     // Reader can read catalog & table, CANNOT describe, prepare, or commit.
     $readerGrant = $fixture->downgradeToReader();
+    $caps = app(OfficeCapabilities::class)->forResource($fixture->context, $fixture->node->id);
+    expect($caps['commands'])->toBe([])
+        ->and($caps['unavailable_reason'])->toBe('permission_required');
     expect($fixture->call(OfficeOperation::Read, ['selector' => (object) ['kind' => 'sheet_catalog']])->ok)->toBeTrue()
         ->and($fixture->call(OfficeOperation::Describe, ['command' => 'sheet.fill_formula@1'])->errorCode)->toBe(ErrorCode::ResourceUnavailable)
         ->and($fixture->call(OfficeOperation::Commit, [

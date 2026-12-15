@@ -42,10 +42,12 @@ final readonly class Status
         }
         $owner = $this->registry->owner($route->ownerKey) ?? throw OfficeException::temporarilyUnavailable();
         $outcome = $owner->status(new CommandScope($context, $resourceId, $commandId, $route->fingerprint));
-        if ($outcome->commandId !== $commandId) {
+        if ($outcome->commandId !== $commandId
+            || ($outcome->state === 'committed' && ($outcome->receiptId === null || $outcome->receiptId === '' || $outcome->marker === null))
+            || ($route->receiptId !== null && ($outcome->state !== 'committed' || $route->receiptId !== $outcome->receiptId))) {
             throw OfficeException::temporarilyUnavailable();
         }
-        if ($outcome->state === 'committed' && $outcome->receiptId !== null && $outcome->receiptId !== $route->receiptId) {
+        if ($outcome->state === 'committed' && $outcome->receiptId !== $route->receiptId) {
             $this->routes->settle($scope, $outcome->receiptId);
         }
 

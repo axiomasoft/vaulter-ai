@@ -9,7 +9,7 @@ change, waits for a person (or a policy) to approve it, commits it
 idempotently and verifies the result. Chat runs stream to the browser over
 resumable Server-Sent Events.
 
-Private channel for FlexCrm and Edufy.
+Private distribution channel.
 
 ## Packages
 

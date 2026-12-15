@@ -24,16 +24,21 @@ use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
+use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Operations\Commit;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Workspace\ChatTools;
 use Vaulter\Ai\Tests\Support\InMemoryResourceDirectory;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Vaulter\Ai\Tests\Support\TextCommandFixture;
 
 uses(OfficeTestCase::class);
 
@@ -122,6 +127,63 @@ test('OfficeCapabilities computes profile and per-resource capabilities with ACL
     $editorDoc = $caps->forResource($editor, 'doc-1');
     expect($editorDoc['selectors'])->toBe(['text_outline', 'text_block'])
         ->and($editorDoc['limits']['range_max_cells'])->toBeNull();
+});
+
+test('an explicit resource lock wins even with a permissive host write capability', function (): void {
+    config()->set('vaulter-ai.profiles.default', [
+        'executor' => 'laravel-ai',
+        'approval' => 'automatic',
+        'commands' => ['text.replace_exact@1'],
+    ]);
+    [$editor, , $directory] = bindCapabilitiesDirectory($this);
+    $office = app(OfficeCapabilities::class);
+    expect($office->forResource($editor, 'doc-1')['approval'])->toBe('automatic');
+    $directory->put('61', 'default', 'user/editor', new ResourceEntry('doc-1', ResourceType::Text, 'Contract', 'read_only'), ['view', 'edit']);
+    $locked = $office->forResource($editor, 'doc-1');
+    expect($locked['commands'])->toBe([])
+        ->and($locked['unavailable_reason'])->toBe('read_only')
+        ->and($locked)->not->toHaveKey('approval');
+});
+
+test('read_only rejects writes before token processing and keeps only read tools with a permissive host', function (OfficeOperation $operation): void {
+    config()->set('vaulter-ai.profiles.default', [
+        'executor' => 'laravel-ai', 'approval' => 'automatic', 'commands' => ['text.replace_exact@1'],
+    ]);
+    [$editor, , $directory] = bindCapabilitiesDirectory($this);
+    $directory->put('61', 'default', 'user/editor', new ResourceEntry('doc-1', ResourceType::Text, 'Contract', 'read_only'), ['view', 'edit']);
+    $input = ['resource_id' => 'doc-1', 'command' => 'text.replace_exact@1'];
+    if ($operation === OfficeOperation::Prepare) {
+        $input['read_token'] = 'obsolete';
+        $input['arguments'] = (object) ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'];
+    }
+    $response = app(Office::class)->handle($editor, new OfficeRequest(1, $operation, (object) $input));
+    expect($response->errorCode)->toBe(ErrorCode::UnsupportedContent);
+    $tools = app(ChatTools::class)->catalog($editor, ['doc-1']);
+    expect(array_keys($tools))->toBe(['office_read', 'office_status', 'office_verify']);
+})->with([OfficeOperation::Describe, OfficeOperation::Prepare]);
+
+test('a lock applied after preparation stops a new effect but permits receipt replay', function (): void {
+    $fixture = new TextCommandFixture($this->app);
+    $previous = $fixture->prepare();
+    $committed = $fixture->call(OfficeOperation::Commit, $fixture->commitInput($previous));
+    expect($committed->ok)->toBeTrue();
+    $pending = $fixture->prepare('30', '45');
+    $snapshot = $fixture->snapshot();
+    $directory = new InMemoryResourceDirectory;
+    $entry = new ResourceEntry($fixture->node->id, ResourceType::Text, 'Contract', 'read_only');
+    $directory->put('61', 'default', $fixture->context->effectiveSubject, $entry, ['view', 'edit']);
+    app()->instance(ResourceDirectory::class, $directory);
+    app()->forgetInstance(Commit::class);
+    $commit = app(Commit::class);
+    $call = fn (object $proposal, string $key) => $commit->handle($fixture->context, new OfficeRequest(1, OfficeOperation::Commit, (object) [
+        'resource_id' => $entry->resourceId, ...$fixture->commitInput($proposal, $key),
+    ]));
+    expect(fn () => $call($pending, 'edit-2'))->toThrow(function (OfficeException $e): void {
+        expect($e->errorCode)->toBe(ErrorCode::UnsupportedContent);
+    });
+    expect($fixture->snapshot()->stateVersion)->toBe($snapshot->stateVersion)
+        ->and(app(OfficeDatabase::class)->query('ai_owner_routes')->count())->toBe(1)
+        ->and($call($previous, 'edit-1')->result->receipt_id)->toBe($committed->result->receipt_id);
 });
 
 test('GET /capabilities enforces headers, schema_for filtering, duplicate query guards, and ACL', function (): void {

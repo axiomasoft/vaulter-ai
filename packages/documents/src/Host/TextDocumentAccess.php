@@ -5,9 +5,14 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Documents\Host;
 
 use Illuminate\Contracts\Auth\Access\Authorizable;
+use Illuminate\Contracts\Container\Container;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Documents\Commands\ReplaceExact;
+use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
 use Vaulter\Documents\Data\Documents\DocumentMetadata;
 use Vaulter\Documents\Data\Snapshots\DocumentSnapshot;
 use Vaulter\Documents\DocumentsManager;
@@ -26,6 +31,7 @@ final readonly class TextDocumentAccess
         private Vaulter $vaulter,
         private DocumentsManager $documents,
         private VaulterResourceDirectory $directory,
+        private ?Container $container = null,
     ) {}
 
     public function resource(CallContext $context, string $resourceId): ResourceEntry
@@ -56,6 +62,23 @@ final readonly class TextDocumentAccess
         } catch (DocumentTypeUnavailableException|DocumentContentDegradedException) {
             throw OfficeException::unsupportedContent();
         }
+    }
+
+    /** A journal position can advance several times before the next Documents projection. */
+    public function commentMarker(CallContext $context, ResourceEntry $resource, DocumentMetadata $meta): Marker
+    {
+        if ($meta->writeMode === 'journal' && $this->container !== null) {
+            $journal = $this->container->bound(LiveTextJournal::class)
+                ? $this->container->make(LiveTextJournal::class)
+                : $this->container->make(OfficeRegistry::class)->ownerFor(ReplaceExact::COMMAND, 'journal');
+            if ($journal instanceof LiveTextJournal) {
+                return $journal->projected($context, $resource, $meta->generation, $meta->stateVersion)
+                    ?? new Marker($meta->generation, $meta->stateVersion);
+            }
+        }
+
+        // Snapshot-only hosts may provide a collaboration session without a strict journal owner.
+        return new Marker($meta->generation, $meta->stateVersion);
     }
 
     public function metadata(CallContext $context, ResourceEntry $resource): DocumentMetadata

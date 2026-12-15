@@ -11,6 +11,7 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\Commands\AddComment;
@@ -89,6 +90,7 @@ test('text.add_comment@1 works for Commenter-only actors in snapshot and journal
     expect($read->ok)->toBeTrue();
     $readToken = $read->result->read_token;
 
+    $sheetMarker = $sheetFixture->catalog()['marker'];
     $validArgs = (object) [
         'block_id' => 'p42',
         'body' => 'Сверьте этот срок с таблицей расходов.',
@@ -100,7 +102,10 @@ test('text.add_comment@1 works for Commenter-only actors in snapshot and journal
             'table_id' => 'costs',
             'row_id' => 'r-telecom',
             'column_id' => 'actual',
-            'revision_marker' => (object) ['generation' => 1, 'position' => 1],
+            'revision_marker' => (object) [
+                'generation' => $sheetMarker->generation,
+                'position' => $sheetMarker->position,
+            ],
             'display_value' => '120',
         ],
     ];
@@ -231,8 +236,8 @@ test('text.add_comment@1 works for Commenter-only actors in snapshot and journal
         $revokedProp->result->digest,
         true,
         'dec-comment-revoked-sheet',
-    ))->not->toThrow(Throwable::class);
-    // DispatchApprovedCommand on revoked sheet throws ResourceUnavailable or records failure; ensure 0 new comments persisted:
+    ))->toThrow(OfficeException::class, 'Resource is unavailable.');
+    // A withdrawn citation closes the preview and decision before dispatch.
     $afterRevokeCount = count(Documents::comments($fixture->drive->actingAs($commenter))->list($fixture->node->id)->items);
     expect($afterRevokeCount)->toBe($beforeRevokeCount);
 

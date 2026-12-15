@@ -20,9 +20,12 @@ use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
+use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
+use Vaulter\Ai\Core\Persistence\RunControls;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
 
@@ -52,11 +55,14 @@ final readonly class ChatWorkspace
         private Dispatcher $dispatcher,
         private ?ProviderSecretStore $secretStore = null,
         private ?ChatEventWakeup $wakeup = null,
+        private ?OwnerRoutes $routes = null,
+        private ?RunControls $controls = null,
     ) {}
 
     /** Host entry point for opening a chat in an already authenticated workspace. */
     public function open(CallContext $context, int $retentionSeconds = 86400): string
     {
+        $retentionSeconds = $this->controls?->retention($context, $retentionSeconds) ?? $retentionSeconds;
         $revision = $this->policy->profile($context)->revision;
         if ($retentionSeconds < 1 || $revision === '' || mb_strlen($revision) > 128) {
             throw OfficeException::invalidInput();
@@ -126,7 +132,7 @@ final readonly class ChatWorkspace
                 $this->sessionQuery($context, $sessionId)->update(['updated_at' => $this->db->utcTimestamp($now)]);
             }
 
-            if (! in_array($run->state, ['completed', 'rejected', 'cancelled'], true)) {
+            if (! RunStateReducer::terminal($run->state)) {
                 $this->dispatch($context, $run->runId);
             }
 
@@ -241,7 +247,7 @@ final readonly class ChatWorkspace
                     $input['content'], $input['resource_ids'], $this->db->decodeBinary(QueryRecord::raw($source, 'content_digest')), $input['selection']);
                 $this->sessionQuery($context, $sessionId)->update(['updated_at' => $this->db->utcTimestamp($now)]);
             }
-            if (! in_array($retry->state, ['completed', 'rejected', 'cancelled'], true)) {
+            if (! RunStateReducer::terminal($retry->state)) {
                 $this->dispatch($context, $retry->runId);
             }
 
@@ -436,7 +442,7 @@ final readonly class ChatWorkspace
         return [$scope, $normalizedSelection, $digest];
     }
 
-    /** @return array{session_id:string, state:string, profile_revision:string, last_seq:int, provider:array{configured:bool, connection:string, driver:?string, model:?string, hint:?string}, runs:list<array<string,mixed>>, tool_calls:list<array<string,mixed>>, messages:list<array<string,mixed>>, next_before:?string, live_fragments:list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool}>} */
+    /** @return array{session_id:string, state:string, profile_revision:string, last_seq:int, provider:array{configured:bool, connection:string, driver:?string, model:?string, hint:?string}, runs:list<array<string,mixed>>, tool_calls:list<array<string,mixed>>, messages:list<array<string,mixed>>, next_before:?string, live_fragments:list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool, reason?:string}>} */
     public function show(CallContext $context, string $sessionId, ?string $before = null): array
     {
         return $this->db->transaction(function () use ($context, $sessionId, $before): array {
@@ -526,7 +532,7 @@ final readonly class ChatWorkspace
                 $messages[] = $item;
             }
 
-            $runsById = $this->runs->findByIdsInTransaction($context, array_values($runIds));
+            $runsById = $this->runs->findByIdsInTransaction($context, array_values($runIds), includeInput: false);
             foreach (array_values($runIds) as $rid) {
                 $run = $runsById[$rid] ?? null;
                 if ($run !== null) {
@@ -543,6 +549,25 @@ final readonly class ChatWorkspace
                 }
             }
 
+            // A delivered owner route can precede the chat worker or its final SSE event.
+            // Reconcile visible calls in a single scoped query without resuming the model.
+            $unresolved = [];
+            $commits = [];
+            foreach ($callRows as $callRow) {
+                $proposal = QueryRecord::raw($callRow, 'proposal_id');
+                if (! is_string($proposal)) {
+                    continue;
+                }
+                $operation = QueryRecord::str($callRow, 'tool_name');
+                if ($operation === OfficeOperation::Commit->value) {
+                    $commits[$proposal] = true;
+                }
+                if (QueryRecord::raw($callRow, 'receipt_id') === null
+                    && in_array($operation, [OfficeOperation::Commit->value, OfficeOperation::Prepare->value], true)) {
+                    $unresolved[$proposal] = $proposal;
+                }
+            }
+            $settlements = $this->routes?->forProposalsInTransaction($context, array_values($unresolved), $context->effectiveSubject) ?? [];
             foreach ($callRows as $callRow) {
                 $rid = QueryRecord::str($callRow, 'run_id');
                 $cid = QueryRecord::str($callRow, 'call_id');
@@ -562,13 +587,33 @@ final readonly class ChatWorkspace
                     continue;
                 }
                 $state = QueryRecord::str($callRow, 'state');
+                if ($state === 'awaiting_approval' && isset($runsById[$rid]) && RunStateReducer::terminal($runsById[$rid]->state)) {
+                    $state = 'finished';
+                }
+                $proposalId = QueryRecord::raw($callRow, 'proposal_id');
+                $commandId = QueryRecord::raw($callRow, 'command_id');
                 $receiptId = QueryRecord::raw($callRow, 'receipt_id');
+                $route = is_string($proposalId) ? ($settlements[$proposalId] ?? null) : null;
                 $result = $step?->compactResult['result'] ?? null;
+                $matchesCall = $route !== null && match ($step?->operation) {
+                    OfficeOperation::Commit => $step->proposalId === $route->proposalId,
+                    OfficeOperation::Prepare => ! isset($commits[$route->proposalId]) && is_array($result)
+                        && ($result['proposal_id'] ?? null) === $route->proposalId,
+                    default => false,
+                };
+                if ($matchesCall && $route->receiptId !== null && $receiptId === null
+                    && $stepResource === $route->resourceId && ($commandId === null || $commandId === $route->commandId)
+                    && $this->canRead($runScopeByRunId[$rid] ?? [], $allowed)) {
+                    $state = 'committed';
+                    $commandId = $route->commandId;
+                    $receiptId = $route->receiptId;
+                }
                 $verification = $step?->compactResult['verification'] ?? null;
                 $verificationFailed = $step?->operation === OfficeOperation::Commit && $state === 'committed' && is_array($verification);
                 $receiptVerified = is_string($receiptId) && $state === 'verified' && (
                     $step?->operation === OfficeOperation::Commit
-                    || ($step?->operation === OfficeOperation::Verify && is_array($result) && ($result['outcome'] ?? null) === 'passed')
+                    || ($step?->operation === OfficeOperation::Verify && is_array($result) && ($result['outcome'] ?? null) === 'passed'
+                        && ($result['mode'] ?? 'at_commit') === 'at_commit' && ($result['receipt_id'] ?? $receiptId) === $receiptId)
                 );
                 $callsOut[] = [
                     'call_id' => $cid,
@@ -578,8 +623,8 @@ final readonly class ChatWorkspace
                     'tool_version' => QueryRecord::str($callRow, 'tool_version'),
                     'state' => $state,
                     'resource_id' => $stepResource,
-                    'proposal_id' => QueryRecord::raw($callRow, 'proposal_id'),
-                    'command_id' => QueryRecord::raw($callRow, 'command_id'),
+                    'proposal_id' => $proposalId,
+                    'command_id' => $commandId,
                     'receipt_id' => $receiptId,
                     'receipt_verified' => $receiptVerified,
                     'receipt_verification_failed' => $verificationFailed,
@@ -768,7 +813,7 @@ final readonly class ChatWorkspace
      * @param  list<string>  $runIds
      * @param  array<string, true>  $completedAssistantRuns
      * @param  array<string, ResourceEntry>  $allowed
-     * @return list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool}>
+     * @return list<array{run_id:?string, seqs:list<int>, text:string, interrupted:bool, hidden:bool, reason?:string}>
      */
     private function liveFragments(CallContext $context, string $sessionId, int $lastSeq, array $runIds, array $completedAssistantRuns, array $allowed): array
     {
@@ -807,6 +852,12 @@ final readonly class ChatWorkspace
             $fragment['seqs'][] = $seq;
             $fragment['text'] .= $text;
             $fragment['interrupted'] = ! $hidden && $type === 'assistant.interrupted';
+            if ($fragment['interrupted']) {
+                $data = $this->eventPayload($context, $sessionId, $row, $seq, $type, $scope);
+                if (($data['reason'] ?? null) === 'provider_unavailable') {
+                    $fragment['reason'] = 'provider_unavailable';
+                }
+            }
         }
         if ($fragment !== null) {
             $fragments[] = $fragment;
@@ -892,7 +943,7 @@ final readonly class ChatWorkspace
             $proposalId = $call['proposal_id'] ?? null;
             if (($call['state'] ?? null) === 'awaiting_approval'
                 && ((is_string($proposalId) && isset($settledProposals[$proposalId]))
-                    || ($runStates[$call['run_id']] ?? null) === 'rejected')) {
+                    || RunStateReducer::terminal($runStates[$call['run_id']] ?? ''))) {
                 $call['state'] = 'finished';
             }
         }

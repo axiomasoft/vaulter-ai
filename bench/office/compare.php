@@ -30,8 +30,11 @@ use Vaulter\Ai\Core\Contracts\CallContextResolver;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\LlmPort;
+use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ReadPhaseObserver;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\HostProfile;
+use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 use Vaulter\Ai\Core\Workspace\ChatTools;
@@ -87,6 +90,7 @@ final class OfficeCostCompare
         self::$limits = self::limitsFrom($app, $workload);
         self::attachProbe($app);
         self::$probe = new SqlProbe;
+        $app->instance(ReadPhaseObserver::class, self::$probe);
 
         $clock = $app->make(Clock::class);
         if ($clock instanceof FixedClock) {
@@ -127,11 +131,18 @@ final class OfficeCostCompare
         $liveJournal = self::measureLiveJournalProfile($app, $workload);
         $chatProfile = self::measureChatStreamProfile($app, $workload);
         $corpus100x = self::measure100xCorpus($app, $workload);
+        $search = self::measureSearch($app, $workload);
 
-        foreach (['text' => $textProfile, 'live-journal' => $liveJournal, 'chat' => $chatProfile, '100x' => $corpus100x] as $suiteName => $suite) {
+        foreach (['search' => $search, 'text' => $textProfile, 'live-journal' => $liveJournal, 'chat' => $chatProfile, '100x' => $corpus100x] as $suiteName => $suite) {
             if (($suite['correct'] ?? false) !== true) {
                 $valid = false;
                 $reasons[] = $suiteName.': '.implode('; ', $suite['errors'] ?? ['failed']);
+            }
+        }
+
+        if (! $valid) {
+            foreach ($scales as $index => $scale) {
+                $scales[$index]['optimization'] = ['status' => 'excluded', 'reduced' => null];
             }
         }
 
@@ -152,14 +163,10 @@ final class OfficeCostCompare
             ];
         }, $scales);
 
-        $totalMeasuredInput = (int) $textProfile['tokens']['tokenizer_estimate_input']['tokens']
-            + (int) $chatProfile['tokens']['tokenizer_estimate_input']['tokens']
-            + (int) $corpus100x['tokens']['tokenizer_estimate_input']['tokens']
-            + array_sum(array_map(static fn (array $s): int => (int) $s['tokens']['sdk_selection']['tokenizer_estimate_input']['tokens'], $sheetsWithTokens));
-        $totalMeasuredOutput = (int) $textProfile['tokens']['tokenizer_estimate_output']['tokens']
-            + (int) $chatProfile['tokens']['tokenizer_estimate_output']['tokens']
-            + (int) $corpus100x['tokens']['tokenizer_estimate_output']['tokens']
-            + array_sum(array_map(static fn (array $s): int => (int) $s['tokens']['sdk_selection']['tokenizer_estimate_output']['tokens'], $sheetsWithTokens));
+        $totals = self::tokenTotals([
+            $textProfile['tokens'], $chatProfile['tokens'], $corpus100x['tokens'],
+            ...array_map(static fn (array $scale): array => $scale['tokens']['sdk_selection'], $sheetsWithTokens),
+        ]);
 
         return [
             'schema' => 'vaulter-ai-office-bench-report/v1',
@@ -168,18 +175,14 @@ final class OfficeCostCompare
             'invalid_reason' => $reasons === [] ? null : implode(' | ', $reasons),
             'identity' => $identity,
             'scales' => $scales,
-            'tokens_summary' => [
-                'status' => 'measured',
-                'source' => 'gpt-tokenizer',
+            'tokens_summary' => $totals + [
                 'tokenizer' => $encoding,
                 'payload_scope' => 'full_model_payload',
                 'provider_usage_status' => 'unmeasured',
                 'provider_usage_reason' => 'fake_model',
-                'total_input_tokens' => $totalMeasuredInput,
-                'total_output_tokens' => $totalMeasuredOutput,
-                'total_tokens' => $totalMeasuredInput + $totalMeasuredOutput,
             ],
             'profiles' => [
+                'search' => $search,
                 'text' => $textProfile,
                 'sheets' => [
                     'command' => $workload['assignment']['command'],
@@ -190,6 +193,122 @@ final class OfficeCostCompare
             ],
             'corpus_100x' => $corpus100x,
         ];
+    }
+
+    /**
+     * @param  list<array<string,mixed>>  $records
+     * @return array<string,mixed>
+     */
+    public static function tokenTotals(array $records): array
+    {
+        $inputs = $outputs = 0;
+        foreach ($records as $record) {
+            $input = $record['tokenizer_estimate_input']['tokens'] ?? null;
+            $output = $record['tokenizer_estimate_output']['tokens'] ?? null;
+            if (! is_int($input) || ! is_int($output)) {
+                return [
+                    'status' => 'unmeasured', 'reason' => 'missing_token_count',
+                    'total_input_tokens' => null, 'total_output_tokens' => null, 'total_tokens' => null,
+                ];
+            }
+            $inputs += $input;
+            $outputs += $output;
+        }
+
+        return [
+            'status' => 'measured', 'source' => 'gpt-tokenizer',
+            'total_input_tokens' => $inputs, 'total_output_tokens' => $outputs, 'total_tokens' => $inputs + $outputs,
+        ];
+    }
+
+    /**
+     * Grow the accessible corpus under one actor. The same five hits must be
+     * returned on every page, independently of the number of unrelated nodes.
+     *
+     * @param  array<string, mixed>  $workload
+     * @return array<string, mixed>
+     */
+    private static function measureSearch(Application $app, array $workload): array
+    {
+        $fixture = new TextCommandFixture($app);
+        $office = $app->make(Office::class);
+        $request = new OfficeRequest(1, OfficeOperation::Search, (object) [
+            'query' => 'axialcost', 'resource_type' => 'text', 'limit' => 5,
+        ]);
+        $results = $errors = $expected = [];
+        $count = 1; // One unrelated contract is part of the fixture.
+        foreach ([10, 100] as $target) {
+            while ($count < $target) {
+                $hit = $count <= 5;
+                $node = Documents::in($fixture->drive)->create("Report {$count}", 'vaulter/rich-text', [
+                    'type' => 'doc',
+                    'content' => [self::block('paragraph', 'p1', [self::text($hit ? 'Quarterly axialcost metric' : 'General notes')])],
+                ]);
+                if ($hit) {
+                    $expected[] = $node->id;
+                }
+                $count++;
+            }
+            sort($expected);
+            $samples = [];
+            $iterations = $workload['iterations'];
+            for ($i = 0; $i < $iterations['warmup'] + $iterations['measured']; $i++) {
+                $observation = self::phase(static function () use ($fixture, $office, $request): array {
+                    $response = $office->handle($fixture->context, $request);
+                    $ids = array_column($response->result->items ?? [], 'resource_id');
+                    sort($ids);
+
+                    return ['ids' => $ids, 'response_utf8_bytes' => $response->wireBytes()];
+                });
+                if ($observation['value']['ids'] !== $expected) {
+                    $errors[] = "Search returned unexpected hits with {$target} visible documents.";
+                }
+                if ($i >= $iterations['warmup']) {
+                    $samples[] = $observation;
+                }
+            }
+            $results[] = [
+                'visible_documents' => $count,
+                'page_size' => 5,
+                'response_utf8_bytes' => array_column(array_column($samples, 'value'), 'response_utf8_bytes'),
+                'local_sdk' => self::phaseReport(null, 'search', $samples, 0, 0),
+            ];
+        }
+
+        return ['correct' => $errors === [], 'errors' => array_unique($errors), 'scales' => $results];
+    }
+
+    /**
+     * @param  array<string,mixed>  $selection
+     * @param  array<string,mixed>  $assignment
+     */
+    public static function matchesSelection(array $selection, array $assignment): bool
+    {
+        foreach (['clause', 'sheet'] as $name) {
+            if (($selection[$name]['admission']['admissible'] ?? false) !== true) {
+                return false;
+            }
+        }
+        $clause = $selection['clause']['result']['data'] ?? null;
+        $table = $selection['sheet']['result']['data'] ?? null;
+        $rows = $table['rows'] ?? null;
+        if (($clause['kind'] ?? null) !== 'text_block' || ($clause['block_id'] ?? null) !== $assignment['clause_block_id']
+            || self::segmentText($selection['clause']) !== $assignment['clause_text']
+            || ($table['kind'] ?? null) !== 'sheet_table' || ($table['sheet_id'] ?? null) !== $assignment['sheet_id']
+            || ($table['table_id'] ?? null) !== $assignment['table_id'] || ! is_array($rows)
+            || count($rows) !== count($assignment['target_row_ids']) || array_column($rows, 'row_id') !== $assignment['target_row_ids']) {
+            return false;
+        }
+        foreach ($rows as $row) {
+            $spec = $assignment['truth'][$row['row_id']];
+            $values = $row['values'] ?? [];
+            if (! is_array($values) || count($values) !== 2
+                || ($values['plan'] ?? null) !== $spec['plan'] || ($values['actual'] ?? null) !== $spec['actual']) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -280,9 +399,10 @@ final class OfficeCostCompare
                 $report = [
                     'schema' => 'vaulter-ai-office-bench-report/v1',
                     'mode' => 'dry-run',
-                    'comparison_valid' => true,
+                    'comparison_valid' => false,
+                    'invalid_reason' => 'configuration only',
                     'identity' => self::identity($app, $workload),
-                    'profiles' => ['text', 'sheets', 'live-journal', 'chat'],
+                    'profiles' => ['text', 'sheets', 'live-journal', 'chat', 'search'],
                     'scales' => ['1x', '10x', '100x'],
                     'engine_buffers' => self::bufferCounters(),
                 ];
@@ -304,7 +424,7 @@ final class OfficeCostCompare
             file_put_contents($output, $json);
         }
 
-        return ($report['comparison_valid'] ?? false) === true ? 0 : 3;
+        return $dryRun || ($report['comparison_valid'] ?? false) === true ? 0 : 3;
     }
 
     /**
@@ -335,8 +455,7 @@ final class OfficeCostCompare
             $narrowed = $strategy === 'full_snapshot' && (! $snapshotFits || ! $outlineOk || ! $wideOk);
             $useSnapshot = $strategy === 'full_snapshot' && ! $narrowed;
             $modelText = $useSnapshot ? $discovery['snapshot_text'] : $selection['text'];
-            $selectionRejected = $selection['sheet']['admission']['admissible'] !== true
-                || $selection['clause']['admission']['admissible'] !== true;
+            $selectionRejected = ! self::matchesSelection($selection, $assignment);
 
             return [
                 'search' => self::callBrief($search),
@@ -403,6 +522,8 @@ final class OfficeCostCompare
             return [
                 'ok' => $commit['ok'] === true,
                 'error' => $commit['ok'] === true ? null : 'commit '.$commit['error_code'],
+                'prepare' => $prepare['local_sdk'],
+                'commit' => $commit['local_sdk'],
                 'receipt_id' => $commit['result']['receipt_id'] ?? null,
                 'http_requests' => 2,
                 'http_bytes' => self::httpBytesOf([$prepare, $commit]),
@@ -434,7 +555,8 @@ final class OfficeCostCompare
                 'http_requests' => 1,
                 'http_bytes' => self::httpBytesOf([$read]),
                 'published_values' => $seen,
-                'read_ok' => $read['ok'] === true,
+                'read_ok' => $read['ok'] === true && $read['admission']['admissible'] === true
+                    && count($rows) === count($targets) && array_keys($seen) === $targets,
             ];
         });
 
@@ -454,6 +576,8 @@ final class OfficeCostCompare
             ]);
 
             return [
+                'verify_at_commit' => $atCommit['local_sdk'],
+                'verify_current' => $current['local_sdk'],
                 'at_commit' => $atCommit['result']['outcome'] ?? null,
                 'current' => $current['result']['outcome'] ?? null,
                 'http_requests' => 2,
@@ -491,13 +615,33 @@ final class OfficeCostCompare
                     'http_requests' => 2,
                     'http_bytes' => self::httpBytesOf([$selection['clause'], $selection['sheet']]),
                     'bytes' => strlen($selection['text']),
+                    'selection' => $selection,
                 ];
             });
+            if (isset($sample['value']['selection'])) {
+                if (! self::matchesSelection($sample['value']['selection'], $assignment)) {
+                    $errors[] = "warm read {$i} did not return the complete assignment";
+                }
+                unset($sample['value']['selection']);
+            }
             if ($i >= $iterations['warmup']) {
+                if ($strategy === 'sdk_selection' && array_diff(
+                    ['authorization', 'table_selector', 'table_cells', 'table_values', 'read_token', 'serialization'],
+                    array_keys($sample['read_timing']),
+                ) !== []) {
+                    $errors[] = "warm read {$i} is missing SDK timings";
+                }
                 $warmSamples[] = $sample;
             }
         }
 
+        $expectedValues = [];
+        foreach ($targets as $id) {
+            $expectedValues[$id] = $assignment['truth'][$id]['delta'];
+        }
+        if (! $lag['value']['read_ok'] || $lag['value']['published_values'] !== $expectedValues) {
+            $errors[] = 'publication read omitted or changed the target results';
+        }
         if ($coldValue['selection_fatal'] === true) {
             $errors[] = 'addressed selection was not admissible';
         }
@@ -556,6 +700,13 @@ final class OfficeCostCompare
             ],
             'observed_truth' => $observed['truth'],
             'model_calls' => ['provider' => 0, 'scripted' => 1],
+            'provider_latency' => ['status' => 'unmeasured', 'reason' => 'fake_model'],
+            'local_sdk' => [
+                'prepare' => $write['value']['prepare'] ?? null,
+                'commit' => $write['value']['commit'] ?? null,
+                'verify_at_commit' => $recovery['value']['verify_at_commit'] ?? null,
+                'verify_current' => $recovery['value']['verify_current'] ?? null,
+            ],
             'tokens' => self::unmeasuredTokens(),
             'tokenizer_tokens' => $tokenizerTokens,
             'utf8_bytes' => [
@@ -572,6 +723,7 @@ final class OfficeCostCompare
                     'sheet_publication_ms' => $lag['ms'],
                     'projection_build_id' => $seed['projection_build_id'],
                     'sheet_published_values' => $lag['value']['published_values'],
+                    'read_ok' => $lag['value']['read_ok'],
                     'sql_queries' => $lag['sql_queries'],
                     'http_requests' => $lag['value']['http_requests'],
                     'http_bytes' => $lag['value']['http_bytes'],
@@ -953,6 +1105,8 @@ final class OfficeCostCompare
             'p95_method' => 'nearest rank ceil(p*n)',
             'p95_confidence' => count($samples) >= 20 ? 'nearest_rank' : 'indicative',
             'sql_queries' => self::nearestRankInt($sql, 0.50),
+            'sql_ms' => self::nearestRank(array_column($samples, 'sql_ms'), 0.50),
+            'read_timing_samples' => array_column($samples, 'read_timing'),
             'http_requests' => $requests ?? 0,
             'http_bytes' => $bytes ?? 0,
             'buffers' => $buffers,
@@ -1032,6 +1186,8 @@ final class OfficeCostCompare
         if ($operation !== 'office.search' && ! isset($input['resource_id'])) {
             throw new RuntimeException('resource_id is required');
         }
+        $start = hrtime(true);
+        $queries = self::$probe?->queries ?? 0;
         $payload = ['version' => 1, 'operation' => $operation, 'input' => $input];
         $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $request = Request::create(
@@ -1077,7 +1233,7 @@ final class OfficeCostCompare
             'ok' => $ok,
             'error_code' => $error,
             'truncated' => $truncated,
-            'complete' => $ok && ! $truncated && ($cursor === null || $cursor === ''),
+            'complete' => $ok && ! $truncated && ! isset($input['cursor']) && ($cursor === null || $cursor === ''),
             'bytes' => $responseBytes,
             'rows' => $rows,
         ], self::$limits);
@@ -1090,6 +1246,12 @@ final class OfficeCostCompare
             'request_bytes' => strlen($body),
             'response_bytes' => $responseBytes,
             'http_status' => $response->getStatusCode(),
+            'local_sdk' => [
+                'ms' => round((hrtime(true) - $start) / 1_000_000, 3),
+                'sql_queries' => (self::$probe?->queries ?? 0) - $queries,
+                'request_bytes' => strlen($body),
+                'response_bytes' => $responseBytes,
+            ],
             'admission' => $admission,
         ];
     }
@@ -1120,6 +1282,8 @@ final class OfficeCostCompare
             'ms' => round($elapsed, 3),
             'sql_queries' => $probe->queries,
             'sql_chars' => $probe->sqlChars,
+            'sql_ms' => round($probe->sqlMs, 3),
+            'read_timing' => $probe->timing,
             'buffers' => $buffers,
             'disk' => $buffers['status'] === 'measured'
                 ? ['status' => 'measured', 'blocks_read' => $buffers['blks_read']]
@@ -1179,7 +1343,7 @@ final class OfficeCostCompare
     {
         $connections = [DB::connection(), $app->make(VaulterDatabase::class)->connection()];
         foreach ($connections as $connection) {
-            $id = spl_object_id($connection);
+            $id = spl_object_id($connection->getEventDispatcher() ?? $connection);
             if (isset(self::$attached[$id])) {
                 continue;
             }
@@ -1190,6 +1354,7 @@ final class OfficeCostCompare
                     return;
                 }
                 $probe->queries++;
+                $probe->sqlMs += $query->time ?? 0;
                 $probe->sqlChars += strlen($query->sql);
             });
         }
@@ -1513,6 +1678,9 @@ JS;
         string $encoding = 'cl100k_base',
         ?array $providerUsage = null,
     ): array {
+        if ($encoding === 'none') {
+            return self::unmeasuredTokens();
+        }
         [$inTokens, $outTokens] = self::tokenizeTexts([$fullInputPayload, $outputPayload], $encoding);
 
         return [
@@ -2582,11 +2750,44 @@ JS;
     }
 }
 
+if (! class_exists(OfficeTestCase::class)) {
+    require dirname(__DIR__, 2).'/vendor/autoload.php';
+}
+
 /**
  * Counts SQL that runs while a bench phase is open.
  */
-final class SqlProbe
+final class SqlProbe implements ReadPhaseObserver
 {
+    /** @var array<string, array{ms:float,sql_queries:int}> */
+    public array $timing = [];
+
+    public float $sqlMs = 0.0;
+
+    private ?string $active = null;
+
+    private int $started = 0;
+
+    private int $before = 0;
+
+    public function phase(?string $name): void
+    {
+        if (! $this->on) {
+            return;
+        }
+
+        $now = hrtime(true);
+        if ($this->active !== null) {
+            $key = $this->active;
+            $this->timing[$key] ??= ['ms' => 0.0, 'sql_queries' => 0];
+            $this->timing[$key]['ms'] += ($now - $this->started) / 1_000_000;
+            $this->timing[$key]['sql_queries'] += $this->queries - $this->before;
+        }
+        $this->active = $name;
+        $this->started = $now;
+        $this->before = $this->queries;
+    }
+
     public bool $on = false;
 
     public int $queries = 0;
@@ -2611,11 +2812,10 @@ final class SqlProbe
     {
         $this->queries = 0;
         $this->sqlChars = 0;
+        $this->sqlMs = 0.0;
+        $this->timing = [];
+        $this->active = null;
     }
-}
-
-if (! class_exists(OfficeTestCase::class)) {
-    require dirname(__DIR__, 2).'/vendor/autoload.php';
 }
 
 /**

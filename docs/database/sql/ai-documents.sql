@@ -1,10 +1,12 @@
 -- Package axiomasoft/vaulter-ai-documents. OWNER connection, after Vaulter Documents.
 -- Resource in an external command = v_nodes.id. Local document FK = v_documents.id.
+-- PostgreSQL UUID host-key profile. For other profiles, use the type returned by
+-- HostKeyColumns::sqlType (bigint, char(26) or varchar(64)) for each tenant_id.
 BEGIN;
 
 CREATE TABLE v_ai_text_commands (
     row_id uuid PRIMARY KEY DEFAULT uuidv7(),
-    tenant_id bigint NOT NULL,
+    tenant_id uuid NOT NULL,
     project_scope varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(project_scope) BETWEEN 1 AND 255),
     effective_subject varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(effective_subject) BETWEEN 1 AND 255),
     resource_id uuid NOT NULL,
@@ -39,7 +41,7 @@ CREATE TABLE v_ai_text_command_evidence (
 CREATE INDEX v_ai_text_command_evidence_expiry ON v_ai_text_command_evidence (expires_at);
 
 CREATE TABLE v_ai_text_projection_heads (
-    tenant_id bigint NOT NULL,
+    tenant_id uuid NOT NULL,
     project_scope varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(project_scope) BETWEEN 1 AND 255),
     document_id uuid NOT NULL REFERENCES v_documents(id) ON DELETE CASCADE,
     source_generation bigint NOT NULL CHECK (source_generation BETWEEN 0 AND 9007199254740991),
@@ -52,7 +54,7 @@ CREATE TABLE v_ai_text_projection_heads (
 CREATE INDEX v_ai_text_heads_document ON v_ai_text_projection_heads (document_id);
 
 CREATE TABLE v_ai_text_blocks (
-    tenant_id bigint NOT NULL,
+    tenant_id uuid NOT NULL,
     project_scope varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(project_scope) BETWEEN 1 AND 255),
     document_id uuid NOT NULL REFERENCES v_documents(id) ON DELETE CASCADE,
     source_generation bigint NOT NULL CHECK (source_generation BETWEEN 0 AND 9007199254740991),

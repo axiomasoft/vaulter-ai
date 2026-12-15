@@ -14,6 +14,7 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -27,6 +28,7 @@ final readonly class OfficeCapabilities
         private ResourceDirectory $directory,
         private ConfigRepository $config,
         private ?CommandWriteCapability $writeCapability = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     /**
@@ -41,6 +43,7 @@ final readonly class OfficeCapabilities
     public function forProfile(CallContext $context): array
     {
         $profile = $this->policy->profile($context);
+        $mandate = $this->authority?->current($context);
         $selectors = [];
         $commands = [];
 
@@ -62,7 +65,11 @@ final readonly class OfficeCapabilities
         }
 
         foreach ($profile->commands as $name) {
-            if ($this->registry->command($name) !== null) {
+            if ($mandate !== null && ! in_array($name, $mandate->commands(), true)) {
+                continue;
+            }
+            $command = $this->registry->command($name);
+            if ($command !== null && $this->registry->reader($command->descriptor()->resourceType) !== null) {
                 $commands[] = $name;
             }
         }
@@ -80,6 +87,10 @@ final readonly class OfficeCapabilities
         }
         $operations[] = OfficeOperation::Status->value;
         $operations[] = OfficeOperation::Verify->value;
+
+        if ($mandate !== null) {
+            $operations = array_values(array_filter($operations, static fn (string $operation): bool => $mandate->permits(OfficeOperation::from($operation))));
+        }
 
         return [
             'version' => 1,
@@ -100,12 +111,18 @@ final readonly class OfficeCapabilities
      *   selectors: list<string>,
      *   commands: list<string>,
      *   command_permissions: array<string, string>,
+     *   approval?: string,
+     *   unavailable_reason?: string,
      *   operations: list<string>,
      *   limits: array{read_max_rows: int, read_max_bytes: int, range_max_cells: ?int}
      * }
      */
     public function forResource(CallContext $context, string $resourceId): array
     {
+        $mandate = $this->authority?->current($context);
+        if ($mandate !== null && ! in_array($resourceId, $mandate->resources(), true)) {
+            throw OfficeException::resourceUnavailable();
+        }
         $entry = $this->directory->findAccessible($context, $resourceId, 'view');
         if ($entry === null) {
             throw OfficeException::resourceUnavailable();
@@ -126,25 +143,45 @@ final readonly class OfficeCapabilities
             }
         }
 
-        $commands = [];
-        $commandPermissions = [];
-        $permCache = ['view' => true];
-        foreach ($this->registry->allowedDescriptors($context, $this->policy, $entry, $this->writeCapability) as $descriptor) {
-            $perm = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
-            if (! array_key_exists($perm, $permCache)) {
-                $permCache[$perm] = $this->directory->findAccessible($context, $resourceId, $perm) !== null;
-            }
-            if ($permCache[$perm]) {
-                $commands[] = $descriptor->command;
-                $commandPermissions[$descriptor->command] = $perm;
-            }
-        }
-        $commands = array_values(array_unique($commands));
-        $readOnly = $commands === [];
         $rawMode = $entry->writeMode;
         if ($rawMode === null && $this->writeCapability instanceof ResolvesResourceWriteMode) {
             $rawMode = $this->writeCapability->writeMode($context, $entry);
         }
+        $commands = [];
+        $commandPermissions = [];
+        $permCache = ['view' => true];
+        $descriptors = $rawMode === 'read_only'
+            ? []
+            : $this->registry->allowedDescriptors($context, $this->policy, $entry);
+        $hasPermission = false;
+        foreach ($descriptors as $descriptor) {
+            if ($mandate !== null && ! in_array($descriptor->command, $mandate->commands($resourceId), true)) {
+                continue;
+            }
+            $perm = $descriptor->requiredPermission !== '' ? $descriptor->requiredPermission : 'view';
+            if (! array_key_exists($perm, $permCache)) {
+                $permCache[$perm] = $this->directory->findAccessible($context, $resourceId, $perm) !== null;
+            }
+            // Some owners check edit rights themselves. Check ACL first to distinguish
+            // a denied action from one the installed owner cannot perform.
+            if (! $permCache[$perm]) {
+                continue;
+            }
+            $hasPermission = true;
+            if ($this->writeCapability !== null && ! $this->writeCapability->canWrite($context, $entry, $descriptor)) {
+                continue;
+            }
+            $commands[] = $descriptor->command;
+            $commandPermissions[$descriptor->command] = $perm;
+        }
+        $commands = array_values(array_unique($commands));
+        $readOnly = $commands === [];
+        // Never identify a denied command or publish the raw mode of a protected resource.
+        $reason = match (true) {
+            $rawMode === 'read_only' => 'read_only',
+            $descriptors !== [] && ! $hasPermission => 'permission_required',
+            default => 'no_supported_commands',
+        };
         $writeMode = $readOnly ? 'read_only' : ($rawMode === 'journal' ? 'journal' : 'snapshot');
 
         $operations = [OfficeOperation::Read->value];
@@ -156,12 +193,17 @@ final readonly class OfficeCapabilities
         $operations[] = OfficeOperation::Status->value;
         $operations[] = OfficeOperation::Verify->value;
 
+        if ($mandate !== null) {
+            $operations = array_values(array_filter($operations, static fn (string $operation): bool => $mandate->permits(OfficeOperation::from($operation))));
+        }
+
         return [
             'version' => 1,
             'resource_id' => $entry->resourceId,
             'resource_type' => $entry->resourceType->value,
             'write_mode' => $writeMode,
             'read_only' => $readOnly,
+            ...($readOnly ? ['unavailable_reason' => $reason] : ['approval' => $profile->approval->value]),
             'selectors' => $selectors,
             'commands' => $commands,
             'command_permissions' => $commandPermissions,

@@ -31,12 +31,31 @@ final readonly class DefaultProposalApprovalPolicy implements ProposalApprovalPo
             return false;
         }
 
-        return $this->directory->findAccessible($viewer, $resource->resourceId, 'view') !== null;
+        return self::sourcesVisible($this->directory, $viewer, $proposal)
+            && $this->directory->findAccessible($viewer, $resource->resourceId, 'view') !== null;
+    }
+
+    public static function sourcesVisible(ResourceDirectory $directory, CallContext $viewer, StoredProposal $proposal): bool
+    {
+        $binding = $proposal->plan->preconditions[RunAuthority::BINDING] ?? null;
+        $sources = is_array($binding) && is_array($binding['sources'] ?? null) ? $binding['sources'] : [];
+        $citation = $proposal->plan->preconditions['citation'] ?? null;
+        if (is_array($citation) && is_string($citation['resource_id'] ?? null)) {
+            $sources[$citation['resource_id']] = true;
+        }
+        foreach (array_keys($sources) as $id) {
+            if ($directory->findAccessible($viewer, (string) $id) === null) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function canApprove(CallContext $approver, ResourceEntry $resource, StoredProposal $proposal): bool
     {
-        if (! $this->canView($approver, $resource, $proposal)) {
+        if (($approver->attributes['office_subagent'] ?? null) === true || isset($approver->attributes['office_run_id'])
+            || ! $this->canView($approver, $resource, $proposal)) {
             return false;
         }
 
@@ -58,6 +77,6 @@ final readonly class DefaultProposalApprovalPolicy implements ProposalApprovalPo
 
     public function isApprovalStillValidForCommit(CallContext $initiator, ResourceEntry $resource, StoredProposal $proposal): bool
     {
-        return true;
+        return self::sourcesVisible($this->directory, $initiator, $proposal);
     }
 }

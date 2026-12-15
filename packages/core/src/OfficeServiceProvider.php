@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core;
 
 use Closure;
+use Illuminate\Container\Container as LaravelContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\DatabaseManager;
@@ -12,6 +13,7 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
+use Vaulter\Ai\Core\Console\CheckPublications;
 use Vaulter\Ai\Core\Console\PruneOfficeData;
 use Vaulter\Ai\Core\Console\RecoverOfficeRuns;
 use Vaulter\Ai\Core\Console\RotateProviderSecrets;
@@ -44,8 +46,11 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\PublicationProfiles;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
+use Vaulter\Ai\Core\Persistence\RunControls;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\SearchPages;
 use Vaulter\Ai\Core\Persistence\SystemClock;
@@ -72,16 +77,23 @@ use Vaulter\Ai\Core\Workspace\Wakeup\RedisStreamsWakeupTransport;
  */
 final class OfficeServiceProvider extends ServiceProvider
 {
+    /** Directory for hosts that manage package migrations explicitly. */
+    public static function migrationPath(): string
+    {
+        return __DIR__.'/../database/migrations';
+    }
+
     #[Override]
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/vaulter-ai.php', 'vaulter-ai');
 
-        $this->app->scoped(Clock::class, SystemClock::class);
+        $this->app->scopedIf(Clock::class, SystemClock::class);
         $this->app->scoped(WireValidator::class);
         $this->app->scoped(WireErrorMapper::class);
         $this->app->scoped(OfficeRegistry::class);
 
+        $hadHostTransactionRunner = $this->app->bound(TransactionRunner::class);
         $this->app->scopedIf(DefaultTransactionRunner::class);
         $this->app->scopedIf(TransactionRunner::class, DefaultTransactionRunner::class);
 
@@ -100,10 +112,13 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scoped(ReadTokens::class);
         $this->app->scoped(Proposals::class);
         $this->app->scoped(OwnerRoutes::class);
+        $this->app->scoped(RunControls::class);
         $this->app->scoped(Runs::class);
+        $this->app->scoped(RunAuthority::class);
 
-        $this->app->scoped(HostPolicy::class, ConfigHostPolicy::class);
+        $this->app->scopedIf(HostPolicy::class, ConfigHostPolicy::class);
         $this->app->scopedIf(ProposalApprovalPolicy::class, DefaultProposalApprovalPolicy::class);
+        $this->app->scoped(PublicationProfiles::class);
         $this->app->scopedIf(PublicationVisibilityPolicy::class, AllowAllPublicationVisibilityPolicy::class);
         $this->app->scopedIf(SearchCitationProvider::class, static function (Container $app): SearchCitationProvider {
             $providers = [];
@@ -118,14 +133,37 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scopedIf(ConfigProviderSecretStore::class);
         $this->app->scopedIf(DatabaseProviderSecretStore::class);
         $this->app->scopedIf(ProviderSecretStore::class, DatabaseProviderSecretStore::class);
+        $hadHostCommandWriteCapability = $this->app->bound(CommandWriteCapability::class);
         $this->app->scopedIf(RegistryCommandWriteCapability::class);
         $this->app->scopedIf(CommandWriteCapability::class, RegistryCommandWriteCapability::class);
-        $this->app->scoped(CallContextResolver::class, NullCallContextResolver::class);
+        $this->app->scopedIf(CallContextResolver::class, NullCallContextResolver::class);
+
+        $vendorDefaults = $this->app->bound('vaulter-ai.core.vendor_default_closures')
+            ? $this->app->make('vaulter-ai.core.vendor_default_closures')
+            : [];
+        $vendorDefaults = is_array($vendorDefaults) ? $vendorDefaults : [];
+        $readConcrete = Closure::bind(
+            fn (string $abstract): mixed => $this->bindings[$abstract]['concrete'] ?? null,
+            $this->app,
+            LaravelContainer::class,
+        );
+
+        if ($readConcrete instanceof Closure) {
+            if (! $hadHostTransactionRunner && ($concrete = $readConcrete(TransactionRunner::class)) !== null) {
+                $vendorDefaults[TransactionRunner::class] = $concrete;
+            }
+
+            if (! $hadHostCommandWriteCapability && ($concrete = $readConcrete(CommandWriteCapability::class)) !== null) {
+                $vendorDefaults[CommandWriteCapability::class] = $concrete;
+            }
+        }
+
+        $this->app->instance('vaulter-ai.core.vendor_default_closures', $vendorDefaults);
 
         $this->app->scoped(Search::class);
         $this->app->scoped(Read::class);
         $this->app->scoped(Describe::class);
-        $this->app->scoped(Office::class, DispatchOfficeOperation::class);
+        $this->app->scopedIf(Office::class, DispatchOfficeOperation::class);
         $this->app->scoped(RunStateReducer::class);
         $this->app->scoped(StepCommitCoordinator::class);
         $this->app->scoped(ProposalDiffBuilder::class);
@@ -155,7 +193,7 @@ final class OfficeServiceProvider extends ServiceProvider
 
         $config = $this->app->make(ConfigRepository::class);
         if ($config->get('packman.schema.auto_load_migrations', true) === true) {
-            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+            $this->loadMigrationsFrom(self::migrationPath());
         }
         if ((bool) $config->get('vaulter-ai.database.auto_load_routes', true)) {
             $this->loadRoutesFrom(__DIR__.'/../routes/api.php');
@@ -163,7 +201,7 @@ final class OfficeServiceProvider extends ServiceProvider
         }
 
         if ($this->app->runningInConsole()) {
-            $this->commands([RotateProviderSecrets::class, RecoverOfficeRuns::class, PruneOfficeData::class]);
+            $this->commands([CheckPublications::class, RotateProviderSecrets::class, RecoverOfficeRuns::class, PruneOfficeData::class]);
         }
 
         $this->app->booted(function (): void {

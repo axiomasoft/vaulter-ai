@@ -8,6 +8,7 @@ use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\CurrentResourceMarker;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -17,16 +18,19 @@ use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Schema\EditorContextSchema;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
 use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
+use Vaulter\Ai\Documents\Host\PublishedText;
 use Vaulter\Ai\Documents\Persistence\TextCommands;
 use Vaulter\Ai\Documents\Projection\ExtractedTextBlock;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Projection\TextProjectionReader;
+use Vaulter\Ai\Documents\Writing\DocumentCommentOwner;
 use Vaulter\Documents\Content\TipTap\TipTapContent;
 use Vaulter\Documents\Content\TipTap\TipTapSchema;
 use Vaulter\Documents\Data\Snapshots\DocumentSnapshot;
@@ -44,7 +48,7 @@ use Vaulter\Support\Identity;
  * Authorized ResourceReader for rich-text documents supporting text_outline and text_block selectors
  * with projection snapshot consistency, restore generation fencing, and after_receipt checks.
  */
-final readonly class TextReader implements ResourceReader
+final readonly class TextReader implements CurrentResourceMarker, ResourceReader
 {
     public function __construct(
         private Vaulter $vaulter,
@@ -59,11 +63,45 @@ final readonly class TextReader implements ResourceReader
         private ?LiveTextJournal $live = null,
         private ?OfficeRegistry $registry = null,
         private ?PublicationVisibilityPolicy $publicationVisibility = null,
+        private ?PublishedText $published = null,
+        private ?OwnerRoutes $routes = null,
     ) {}
 
     public function resourceType(): ResourceType
     {
         return ResourceType::Text;
+    }
+
+    public function currentMarker(CallContext $context, ResourceEntry $resource): Marker
+    {
+        $actor = $context->actor;
+        $driveId = $resource->driveId ?? $context->driveId;
+        $drive = $driveId !== null ? $this->vaulter->findDriveById($driveId) : null;
+        if (! $actor instanceof Authorizable || $drive === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+        $policy = $this->published?->policy($context);
+        if ($policy !== null) {
+            $copy = $this->published->resolve($policy, $context, $drive, $resource->resourceId);
+
+            return $copy[2] ?? throw OfficeException::resourceUnavailable();
+        }
+        try {
+            $meta = $this->documents->in($drive->actingAs($actor))->metadata($resource->resourceId);
+        } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
+            throw OfficeException::resourceUnavailable();
+        }
+        if ($meta->writeMode === 'journal') {
+            $live = $this->live ?? $this->registry?->ownerFor(ReplaceExact::COMMAND, 'journal');
+            if (! $live instanceof LiveTextJournal) {
+                throw OfficeException::projectionPending();
+            }
+
+            return $live->projected($context, $resource, $meta->generation, $meta->stateVersion)
+                ?? new Marker($meta->generation, $meta->stateVersion);
+        }
+
+        return new Marker($meta->generation, $meta->stateVersion);
     }
 
     public function read(
@@ -94,8 +132,21 @@ final readonly class TextReader implements ResourceReader
             throw OfficeException::resourceUnavailable();
         }
 
-        $actingDrive = $drive->actingAs($actor);
+        $policy = $this->published?->policy($context);
+        if ($policy !== null) {
+            $copy = $this->published->resolve($policy, $context, $drive, $resource->resourceId);
+            if ($copy === null || $afterReceipt !== null) {
+                throw OfficeException::resourceUnavailable();
+            }
+            [$entry, $document, $marker] = $copy;
 
+            return $this->serveBlocks(
+                $context, $entry->resourceId, $marker, (int) $entry->schemaRevision,
+                $this->published->blocks($context, $document), [], $kind, $selector, $limit, $cursor,
+            );
+        }
+
+        $actingDrive = $drive->actingAs($actor);
         try {
             $meta = $this->documents->in($actingDrive)->metadata($resource->resourceId);
         } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
@@ -132,10 +183,15 @@ final readonly class TextReader implements ResourceReader
         $live = $this->live ?? $this->registry?->ownerFor(ReplaceExact::COMMAND, 'journal');
         if ($live instanceof LiveTextJournal) {
             $liveReceipt = $afterReceipt === null ? null : $live->receiptMarker($context, $resource, $afterReceipt);
+            $projection = $live->projected($context, $resource, $meta->generation, $meta->stateVersion);
+            if ($projection !== null && $meta->writeMode === 'journal' && $afterReceipt !== null && $liveReceipt === null
+                && $this->routes?->byReceipt($context, $resource->resourceId, $afterReceipt)?->ownerKey === DocumentCommentOwner::KEY) {
+                $liveReceipt = $this->commands->findCommittedReceipt($context, $resource->resourceId, $afterReceipt)['marker']
+                    ?? throw OfficeException::resourceUnavailable();
+            }
             if ($liveReceipt !== null && $liveReceipt->generation !== $meta->generation) {
                 throw OfficeException::generationChanged();
             }
-            $projection = $live->projected($context, $resource, $meta->generation, $meta->stateVersion);
             if ($projection !== null && ($afterReceipt === null || $liveReceipt !== null)) {
                 [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
 
@@ -170,7 +226,7 @@ final readonly class TextReader implements ResourceReader
         $head = $this->projection->head($scope['tenant_id'], $scope['project_scope'], $documentKey);
         $useLiveFallback = (bool) $this->config->get('vaulter-ai-documents.read.live_fallback_on_lag', false);
 
-        if ($head === null || $head['generation'] !== $meta->generation) {
+        if ($head === null || $head['generation'] !== $meta->generation || $head['position'] !== $meta->stateVersion) {
             if ($useLiveFallback) {
                 [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
 
@@ -370,7 +426,6 @@ final readonly class TextReader implements ResourceReader
         $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
         $marker = $position ?? new Marker($snapshot->epoch, $snapshot->stateVersion);
         $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
-        $schemaRevision = (string) $snapshot->schemaVersion;
         $protection = ContentProtectionPolicy::resolve($context);
         $hiddenModes = $protection->isEmpty()
             ? []
@@ -379,6 +434,26 @@ final readonly class TextReader implements ResourceReader
                 static fn (string $mode): bool => $mode === 'hidden',
             );
 
+        return $this->serveBlocks($context, $snapshot->nodeId, $marker, $snapshot->schemaVersion, $blocks, $hiddenModes, $kind, $selector, $limit, $cursor);
+    }
+
+    /**
+     * @param  list<ExtractedTextBlock>  $blocks
+     * @param  array<string,string>  $hiddenModes
+     */
+    private function serveBlocks(
+        CallContext $context,
+        string $resourceId,
+        Marker $marker,
+        int $schemaVersion,
+        array $blocks,
+        array $hiddenModes,
+        string $kind,
+        stdClass $selector,
+        ?int $limit,
+        ?string $cursor,
+    ): ReadPage {
+        $schemaRevision = (string) $schemaVersion;
         if ($kind === 'text_outline') {
             $query = property_exists($selector, 'query') && is_string($selector->query) ? trim($selector->query) : '';
             $splitTerms = $query === '' ? [] : preg_split('/[^\p{L}\p{N}_-]+/u', mb_strtolower($query), -1, PREG_SPLIT_NO_EMPTY);
@@ -410,7 +485,7 @@ final readonly class TextReader implements ResourceReader
 
             $afterOrdinal = -1;
             if ($cursor !== null) {
-                $afterOrdinal = $this->decodeLiveCursor($context, $snapshot, $query, $cursor);
+                $afterOrdinal = $this->decodeLiveCursor($context, $resourceId, $marker, $query, $cursor);
             }
 
             $filtered = array_values(array_filter(
@@ -441,7 +516,7 @@ final readonly class TextReader implements ResourceReader
                 $lastOrdinal = $b->ordinal;
             }
 
-            $nextCursor = $hasMore ? $this->encodeLiveCursor($context, $snapshot, $query, $lastOrdinal) : null;
+            $nextCursor = $hasMore ? $this->encodeLiveCursor($context, $resourceId, $marker, $query, $lastOrdinal) : null;
 
             return new ReadPage(
                 marker: $marker,
@@ -498,7 +573,7 @@ final readonly class TextReader implements ResourceReader
             selectorDependencies: [
                 'block_id' => $blockId,
                 'formatted_node' => $target->formattedNode,
-                'schema_version' => $snapshot->schemaVersion,
+                'schema_version' => $schemaVersion,
             ],
         );
     }
@@ -525,14 +600,14 @@ final readonly class TextReader implements ResourceReader
         return is_int($configured) && $configured > 0 ? $configured : 20;
     }
 
-    private function encodeLiveCursor(CallContext $context, DocumentSnapshot $snapshot, string $query, int $lastOrdinal): string
+    private function encodeLiveCursor(CallContext $context, string $resourceId, Marker $marker, string $query, int $lastOrdinal): string
     {
         $ttl = $this->config->get('vaulter-ai.limits.read_token_ttl_seconds', 900);
         $ttlSeconds = is_int($ttl) && $ttl > 0 ? $ttl : 900;
         $payload = rtrim(strtr(base64_encode(json_encode([
             'v' => 1,
-            'g' => $snapshot->epoch,
-            'p' => $snapshot->stateVersion,
+            'g' => $marker->generation,
+            'p' => $marker->position,
             'o' => $lastOrdinal,
             'q' => hash('sha256', $query),
             'exp' => $this->clock->now()->getTimestamp() + $ttlSeconds,
@@ -544,13 +619,13 @@ final readonly class TextReader implements ResourceReader
             $context->tenantId,
             $context->projectScope,
             $context->effectiveSubject,
-            $snapshot->nodeId,
+            $resourceId,
         ]))), '+/', '-_'), '=');
 
         return $payload.'.'.$mac;
     }
 
-    private function decodeLiveCursor(CallContext $context, DocumentSnapshot $snapshot, string $query, string $cursor): int
+    private function decodeLiveCursor(CallContext $context, string $resourceId, Marker $marker, string $query, string $cursor): int
     {
         $parts = explode('.', $cursor, 2);
         if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
@@ -564,7 +639,7 @@ final readonly class TextReader implements ResourceReader
             $context->tenantId,
             $context->projectScope,
             $context->effectiveSubject,
-            $snapshot->nodeId,
+            $resourceId,
         ]))), '+/', '-_'), '=');
 
         if (! hash_equals($expectedMac, $encodedMac)) {
@@ -580,8 +655,8 @@ final readonly class TextReader implements ResourceReader
         $data = json_decode($decoded, true);
         if (
             ! is_array($data)
-            || ($data['g'] ?? null) !== $snapshot->epoch
-            || ($data['p'] ?? null) !== $snapshot->stateVersion
+            || ($data['g'] ?? null) !== $marker->generation
+            || ($data['p'] ?? null) !== $marker->position
             || ! is_int($data['o'] ?? null)
             || ! is_string($data['q'] ?? null)
             || ! hash_equals($data['q'], hash('sha256', $query))
@@ -603,6 +678,9 @@ final readonly class TextReader implements ResourceReader
         ResourceEntry $resource,
         ?ContentProtectionPolicy $override = null,
     ): EditorContextSchema {
+        if ($this->published?->policy($context) !== null) {
+            throw OfficeException::resourceUnavailable();
+        }
         $protection = ContentProtectionPolicy::resolve($context, $resource, $override);
         $schema = TipTapSchema::richText();
 

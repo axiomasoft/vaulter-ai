@@ -5,6 +5,7 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from vaulter_office import AsyncOfficeClient, OfficeClient, OfficeDiscoveryError, OfficeProtocolError
@@ -14,6 +15,7 @@ class _DiscoveryServer:
     def __init__(self) -> None:
         self.requests: list[tuple[str, str]] = []
         self.mode = "ok"
+        self.document: dict[str, object] | None = None
 
         server_ref = self
 
@@ -52,6 +54,8 @@ class _DiscoveryServer:
                             "range_max_cells": 100,
                         },
                     }
+                    if server_ref.document is not None:
+                        data = server_ref.document.copy()
                     if schema_for is not None:
                         data["input_schema"] = {"type": "object", "properties": {"resource_id": {"type": "string"}}}
                     self._send(200, {"Vaulter-Office-Discovery": "1"}, json.dumps({"data": data}).encode())
@@ -75,6 +79,9 @@ class _DiscoveryServer:
                 server_ref.requests.append(("POST", self.path))
                 op = decoded.get("operation")
                 inp = decoded.get("input", {})
+                if op == "office.read" and inp.get("selector") == {"kind": "text_outline"}:
+                    self._send(200, {}, json.dumps({"version": 1, "operation": op, "ok": True, "result": {}}).encode())
+                    return
                 if op == "office.prepare":
                     self._send(
                         200,
@@ -178,6 +185,41 @@ class CapabilitiesClientTest(unittest.TestCase):
         self.assertIsNotNone(async_caps)
         assert async_caps is not None
         self.assertEqual(async_caps["limits"]["range_max_cells"], 100)
+
+    def test_text_capabilities_per_role_and_write_mode(self) -> None:
+        matrix = json.loads(
+            (Path(__file__).resolve().parents[3] / "tests/Fixtures/resource-capabilities-v1.json").read_text()
+        )
+        supported = ["text.replace_exact@1", "text.add_comment@1", "sheet.fill_formula@2"]
+        for case in matrix["cases"]:
+            with self.subTest(role=case["role"], mode=case["mode"]):
+                expected = matrix["base"] | matrix["responses"][case["response"]]
+                self.server.document = expected | {"future_extension": {"v": 2}}
+                caps = self.client.capabilities("memo-1")
+                assert caps is not None
+                self.assertEqual(caps, self.server.document)
+                self.assertEqual(self.client.available_commands(caps, supported), expected["commands"])
+                self.assertEqual(self.async_client.available_commands(caps, supported), expected["commands"])
+
+        editable = matrix["base"] | matrix["responses"]["edit"]
+        self.server.document = editable | {"commands": ["text.replace_exact@9"]}
+        caps = asyncio.run(self.async_client.capabilities("memo-1"))
+        assert caps is not None
+        self.assertEqual(self.client.available_commands(caps, supported), [])
+        self.assertTrue(self.client.read("memo-1", {"kind": caps["selectors"][0]})["ok"])
+        self.assertEqual(self.server.requests[-1][0], "POST")
+        for update in (
+            {"write_mode": "read_only"},
+            {"read_only": True},
+            {"write_mode": "future"},
+            {"operations": ["office.read"]},
+            {"version": 2},
+        ):
+            self.assertEqual(self.client.available_commands(editable | update, supported), [])
+        for bad in ({"commands": [1]}, {"approval": False}, {"command_permissions": {"command": [1]}}):
+            self.server.document = editable | bad
+            with self.assertRaises(OfficeProtocolError):
+                self.client.capabilities("memo-1")
 
     def test_404_variants_and_401_no_fallback(self) -> None:
         self.server.mode = "old_404"

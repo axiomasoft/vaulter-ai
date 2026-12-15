@@ -17,6 +17,7 @@ use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -40,6 +41,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
         private ?CommandWriteCapability $writeCapability = null,
         private ?ResourceDirectory $directory = null,
         private ?array $scopedResources = null,
+        private ?RunAuthority $authority = null,
     ) {
         $this->descriptors = $this->buildDescriptors();
     }
@@ -53,6 +55,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
             directory: $this->directory,
+            authority: $this->authority,
             scopedResources: $resource !== null ? [$resource] : null,
         );
     }
@@ -69,6 +72,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
             directory: $this->directory,
+            authority: $this->authority,
             scopedResources: $resources,
         );
     }
@@ -80,6 +84,10 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             return null;
         }
 
+        $mandate = $this->context === null ? null : $this->authority?->current($this->context);
+        if ($mandate !== null && ! $mandate->permits($canonical)) {
+            return null;
+        }
         if ($canonical === OfficeOperation::Search && ($this->scopedResources !== null || $this->resource !== null)) {
             return null;
         }
@@ -418,9 +426,9 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             }
         }
 
-        if (in_array('sheet.fill_formula@2', $profile->commands, true)) {
-            if ($this->officeRegistry === null || $this->officeRegistry->command('sheet.fill_formula@2') !== null) {
-                $features[] = 'sheet.fill_formula@2';
+        foreach ($profile->commands as $command) {
+            if ($this->officeRegistry === null || $this->officeRegistry->command($command) !== null) {
+                $features[] = $command;
             }
         }
 

@@ -237,7 +237,7 @@ async function main() {
     const runIdAfterReset = await pageA2.locator('[data-testid="office-chat-panel"]').getAttribute('data-run-id')
     assert.equal(runIdAfterReset, runId, 'run_id must stay identical after SSE reset')
 
-    // 3. External edit E2=17 (keeping C2=400, D2=50) -> stale P2 fails with precondition_failed & 0 AI writes -> reread & resume -> P2_new approved -> R2.
+    // 3. External edit E2=17 (keeping C2=400, D2=50) -> stale P2 is blocked with precondition_failed & 0 AI writes -> reviewer dismisses stale P2 -> reread & resume -> P2_new approved -> R2.
     const editRes = await apiJson(
       baseUrl,
       'POST',
@@ -249,34 +249,50 @@ async function main() {
 
     const sheetWorkspaceUrl = `${baseUrl}/office/workspace?resource_id=${encodeURIComponent(sheetId)}`
     await pageB.goto(sheetWorkspaceUrl, { waitUntil: 'domcontentloaded' })
-    await pageB.locator('[data-action="approve"]').first().waitFor({ state: 'visible' })
-    const staleProposalId = await pageB.locator('article[data-proposal-id]').first().getAttribute('data-proposal-id')
+    const staleCard = pageB.locator('article[data-proposal-id]').first()
+    await staleCard.waitFor({ state: 'visible', timeout: 20000 })
+    const staleProposalId = await staleCard.getAttribute('data-proposal-id')
+    const staleDigest = await staleCard.getAttribute('data-digest')
+    assert.ok(staleProposalId && staleDigest, 'Expected stale sheet proposal card with proposal_id and digest')
+
+    // FormulaCompatibility detects E2=17 before approval: workspace hides approve and blocks direct approval with 409 precondition_failed.
+    assert.equal(await staleCard.locator('[data-action="approve"]').count(), 0, 'Stale sheet proposal must not expose approve button')
+    const staleCardText = await staleCard.innerText()
+    assert.ok(staleCardText.includes('Цель изменилась'), `Expected conflict notice on stale sheet proposal, got: ${staleCardText}`)
+
+    const stalePropRes = await apiJson(baseUrl, 'GET', `/office/proposals/${encodeURIComponent(staleProposalId)}`, {
+      Authorization: `Bearer ${seed.reviewer_token}`,
+    })
+    assert.equal(stalePropRes.status, 200, `getProposal(stale) failed: ${stalePropRes.raw}`)
+    assert.equal(stalePropRes.data?.data?.compatibility?.state, 'conflict', `Expected conflict state, got: ${stalePropRes.raw}`)
+    assert.equal(stalePropRes.data?.data?.compatibility?.reason, 'precondition_failed', `Expected precondition_failed reason, got: ${stalePropRes.raw}`)
+    assert.equal(stalePropRes.data?.data?.approval?.can_approve, false, `Expected can_approve=false, got: ${stalePropRes.raw}`)
+
+    const blockedApproveRes = await apiJson(
+      baseUrl,
+      'POST',
+      `/office/proposals/${encodeURIComponent(staleProposalId)}/decision`,
+      { Authorization: `Bearer ${seed.reviewer_token}` },
+      { digest: staleDigest, approved: true },
+    )
+    assert.equal(blockedApproveRes.status, 409, `Expected 409 approving stale sheet proposal, got ${blockedApproveRes.status}: ${blockedApproveRes.raw}`)
+    assert.equal(blockedApproveRes.data?.error?.code, 'precondition_failed', `Expected precondition_failed error, got: ${blockedApproveRes.raw}`)
+
+    const obsSheetConflict = await apiJson(
+      baseUrl,
+      'GET',
+      `/_fixture/agentools/observe?resource_id=${encodeURIComponent(sheetId)}&owner_id=${seed.owner_id}&run_id=${encodeURIComponent(runId)}`,
+      { 'X-Fixture-Token': fixtureToken },
+    )
+    assert.equal(obsSheetConflict.status, 200, `observe sheet failed: ${obsSheetConflict.raw}`)
+    assert.equal(obsSheetConflict.data.owner_write_count, 0, 'Expected 0 owner writes after stale sheet proposal conflict')
+
+    // Reviewer dismisses stale P2 so the run re-reads E2=17 and prepares P2_new.
+    await staleCard.locator('[data-action="reject"]').waitFor({ state: 'visible' })
     await Promise.all([
       pageB.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-      pageB.locator('[data-action="approve"]').first().click(),
+      staleCard.locator('[data-action="reject"]').click(),
     ])
-
-    // Wait for stale P2 to hit precondition_failed with 0 owner writes on sheetId.
-    const conflictDeadline = Date.now() + 20000
-    let conflictObserved = false
-    while (Date.now() < conflictDeadline) {
-      const obsSheet = await apiJson(
-        baseUrl,
-        'GET',
-        `/_fixture/agentools/observe?resource_id=${encodeURIComponent(sheetId)}&owner_id=${seed.owner_id}&run_id=${encodeURIComponent(runId)}`,
-        { 'X-Fixture-Token': fixtureToken },
-      )
-      const propRes = await apiJson(baseUrl, 'GET', `/office/proposals/${encodeURIComponent(staleProposalId)}`, {
-        Authorization: `Bearer ${seed.reviewer_token}`,
-      })
-      const ownerStatus = propRes.data?.data?.execution?.owner_status
-      if (obsSheet.status === 200 && obsSheet.data.owner_write_count === 0 && (ownerStatus === 'rejected' || ownerStatus === 'failed' || propRes.data?.data?.compatibility?.state === 'stale')) {
-        conflictObserved = true
-        break
-      }
-      await new Promise((res) => setTimeout(res, 300))
-    }
-    assert.ok(conflictObserved, 'Expected stale sheet proposal P2 to fail with 0 owner writes after external edit E2=17')
 
     // Wait for new sheet proposal P2_new (automatically prepared by reread/reconcile on the same run) and approve it.
     let newProposalId = null

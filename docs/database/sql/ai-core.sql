@@ -123,11 +123,15 @@ CREATE TABLE v_ai_runs (
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    run_controls text,
+    context_until timestamptz,
+    context_pruned_at timestamptz,
     lease_token uuid,
     lease_until timestamptz,
     CHECK ((lease_token IS NULL) = (lease_until IS NULL)),
     UNIQUE (tenant_id, project_scope, effective_subject, channel, source_event_id)
 );
+CREATE INDEX v_ai_runs_context_expiry ON v_ai_runs (context_pruned_at, context_until);
 CREATE INDEX v_ai_runs_ready ON v_ai_runs (next_attempt_at,run_id) WHERE state IN ('queued','running','partially_applied');
 CREATE INDEX v_ai_runs_lease ON v_ai_runs (lease_until,run_id) WHERE lease_until IS NOT NULL;
 
@@ -141,6 +145,7 @@ CREATE INDEX v_ai_run_inputs_expiry ON v_ai_run_inputs (expires_at);
 
 CREATE TABLE v_ai_run_steps (
     run_id uuid NOT NULL REFERENCES v_ai_runs(run_id) ON DELETE CASCADE,
+    verified_at_commit boolean,
     step_id integer NOT NULL CHECK (step_id > 0),
     operation varchar(32) NOT NULL CHECK (operation IN ('office.search','office.read','office.describe','office.prepare','office.commit','office.status','office.verify')),
     resource_id varchar(255) COLLATE "C" CHECK (octet_length(resource_id) BETWEEN 1 AND 255),

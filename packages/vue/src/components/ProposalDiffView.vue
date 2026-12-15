@@ -134,6 +134,16 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
         <span class="vai-diff__label">Комментарий:</span>
         <span>{{ diff.body }}</span>
       </div>
+      <div v-if="diff.citation?.kind === 'sheet_ref' && diff.citation.comparison" data-testid="estimate-comparison">
+        <strong>{{ diff.citation.comparison.before_total }} → {{ diff.citation.comparison.total }}</strong>
+        <span> · изменение {{ diff.citation.comparison.difference }}</span>
+        <div>
+          {{ diff.citation.comparison.quantity }} ×
+          ({{ diff.citation.comparison.price }} − {{ diff.citation.comparison.before_price }})
+          = {{ diff.citation.comparison.difference }}
+        </div>
+        <small>Расчёты версий {{ diff.citation.comparison.before_calculated_position }} и {{ diff.citation.calculated_position }}</small>
+      </div>
       <div v-if="diff.citation" class="vai-diff__location" data-testid="diff-comment-citation">
         <span v-if="diff.citation.kind === 'sheet_ref'">
           Таблица {{ diff.citation.resource_id }} · {{ diff.citation.sheet_id }}/{{ diff.citation.table_id }}
@@ -152,10 +162,26 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
         · формула <code>{{ diff.formula_template }}</code>
       </div>
       <div class="vai-diff__rows" data-testid="diff-sheet-rows">
-        Строки: {{ diff.row_ids.join(', ') }}
+        <strong>{{ diff.row_ids.length }} стр.</strong>
+        <template v-if="diff.scope === 'current_rows'">
+          Все текущие строки. При изменении состава потребуется новое решение.
+        </template>
+        <template v-else>
+          Только выбранные строки. Новые строки в запись не попадут.
+        </template>
+        {{ diff.row_ids.join(', ') }}
       </div>
       <template v-for="input in diff.inputs" :key="input.row_id">
-        <div v-if="input.expected_after !== undefined" data-testid="diff-sheet-result">
+        <div v-if="input.change" class="vai-diff__row" data-testid="diff-sheet-change">
+          <strong>{{ input.row_id }} · {{ input.change.address }}</strong>
+          <span v-if="input.change.protected" role="status">Строка защищена. Пакет не будет записан.</span>
+          <span>Было <code>{{ input.change.before ?? 'пусто' }}</code></span>
+          <span>Формула <code>{{ input.change.expression }}</code></span>
+          <span data-testid="diff-sheet-result">
+            {{ input.row_id }}: {{ input.left }} {{ input.change.operator }} {{ input.right }} = {{ input.change.result }}
+          </span>
+        </div>
+        <div v-else-if="input.expected_after !== undefined" data-testid="diff-sheet-result">
           {{ input.row_id }}: {{ input.left }} + {{ input.right }} = {{ input.expected_after }}
         </div>
       </template>

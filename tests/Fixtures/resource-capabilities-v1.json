@@ -1,0 +1,59 @@
+{
+  "base": {
+    "version": 1,
+    "resource_id": "memo-1",
+    "resource_type": "text",
+    "selectors": ["text_outline", "text_block"],
+    "limits": {"read_max_rows": 20, "read_max_bytes": 16384, "range_max_cells": null}
+  },
+  "roles": {
+    "reader": ["view"],
+    "commenter": ["view", "comment"],
+    "writer": ["view", "comment", "edit"]
+  },
+  "profile": {
+    "executor": "laravel-ai",
+    "approval": "human",
+    "commands": ["text.add_comment@1", "text.replace_exact@1", "text.replace_exact@9", "sheet.fill_formula@2"],
+    "additional_read_selectors": ["sheet_range", "future_selector"]
+  },
+  "cases": [
+    {"role": "reader", "mode": "snapshot", "response": "reader"},
+    {"role": "reader", "mode": "journal", "response": "reader"},
+    {"role": "reader", "mode": "read_only", "response": "locked"},
+    {"role": "commenter", "mode": "snapshot", "response": "comment"},
+    {"role": "commenter", "mode": "journal", "response": "journalComment"},
+    {"role": "commenter", "mode": "read_only", "response": "locked"},
+    {"role": "writer", "mode": "snapshot", "response": "edit"},
+    {"role": "writer", "mode": "journal", "response": "journalComment"},
+    {"role": "writer", "mode": "read_only", "response": "locked"}
+  ],
+  "responses": {
+    "reader": {
+      "write_mode": "read_only", "read_only": true, "unavailable_reason": "permission_required",
+      "commands": [], "command_permissions": {},
+      "operations": ["office.read", "office.status", "office.verify"]
+    },
+    "locked": {
+      "write_mode": "read_only", "read_only": true, "unavailable_reason": "read_only",
+      "commands": [], "command_permissions": {},
+      "operations": ["office.read", "office.status", "office.verify"]
+    },
+    "comment": {
+      "write_mode": "snapshot", "read_only": false, "approval": "human",
+      "commands": ["text.add_comment@1"], "command_permissions": {"text.add_comment@1": "comment"},
+      "operations": ["office.read", "office.describe", "office.prepare", "office.commit", "office.status", "office.verify"]
+    },
+    "journalComment": {
+      "write_mode": "journal", "read_only": false, "approval": "human",
+      "commands": ["text.add_comment@1"], "command_permissions": {"text.add_comment@1": "comment"},
+      "operations": ["office.read", "office.describe", "office.prepare", "office.commit", "office.status", "office.verify"]
+    },
+    "edit": {
+      "write_mode": "snapshot", "read_only": false, "approval": "human",
+      "commands": ["text.add_comment@1", "text.replace_exact@1"],
+      "command_permissions": {"text.add_comment@1": "comment", "text.replace_exact@1": "edit"},
+      "operations": ["office.read", "office.describe", "office.prepare", "office.commit", "office.status", "office.verify"]
+    }
+  }
+}

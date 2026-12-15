@@ -17,7 +17,9 @@ use Vaulter\Ai\Collaboration\Tests\Support\LiveJournalTestCase;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\OfficeRequest;
+use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -25,6 +27,7 @@ use Vaulter\Ai\Core\Workspace\ChatTools;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
+use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
 use Vaulter\Ai\LaravelAi\LaravelAiServiceProvider;
 use Vaulter\Ai\LaravelAi\LaravelOfficeExecutor;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
@@ -156,7 +159,7 @@ test('live journal mode without the collaboration adapter excludes write tools a
     expect(array_keys($journalCatalog))->toBe(['office_read', 'office_status', 'office_verify']);
 
     $laravelTools = array_map(static fn ($t): string => $t->name(), $laravelExecutor->toolsFor($fixture->context, resourceIds: [$fixture->node->id]));
-    expect($laravelTools)->toBe(['office_search', 'office_read', 'office_status', 'office_verify']);
+    expect($laravelTools)->toBe(['office_read', 'office_status', 'office_verify']);
 
     $scopedAgenTools = $agenToolsRegistry->forScope($fixture->context, [$entryBefore]);
     expect($scopedAgenTools->descriptor('office_read'))->not->toBeNull()
@@ -182,7 +185,28 @@ test('live journal mode without the collaboration adapter excludes write tools a
         ->and($prepare->errorCode)->toBe(ErrorCode::UnsupportedContent);
 });
 
-test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in live journal mode', function (): void {
+test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in live journal mode', function (?bool $compacted): void {
+    if ($compacted !== null) {
+        app()->instance(LiveTextJournal::class, new class($compacted) implements LiveTextJournal
+        {
+            public function __construct(private bool $compacted) {}
+
+            public function supportsLiveJournal(CallContext $context, ResourceEntry $resource, int $generation, int $version): bool
+            {
+                return true;
+            }
+
+            public function receiptMarker(CallContext $context, ResourceEntry $resource, string $receipt): ?Marker
+            {
+                return null;
+            }
+
+            public function projected(CallContext $context, ResourceEntry $resource, int $generation, int $version): ?Marker
+            {
+                return $this->compacted ? new Marker($generation, $version + 4) : null;
+            }
+        });
+    }
     Config::set('vaulter-ai.profiles.journal_comment_profile', [
         'executor' => 'agentools',
         'commands' => ['text.replace_exact@1', AddComment::COMMAND],
@@ -234,4 +258,14 @@ test('Commenter-only actor can prepare, commit, and verify text.add_comment@1 in
     ]));
     expect($verify->ok)->toBeTrue()
         ->and($verify->result->outcome ?? null)->toBe('passed');
-});
+    if ($compacted !== null) {
+        $reread = $fixture->call(OfficeOperation::Read, [
+            'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
+            'after_receipt' => $commit->result->receipt_id,
+        ], $commenterCtx);
+        expect($read->result->marker->position)->toBe($fixture->snapshot()->stateVersion + ($compacted ? 4 : 0))
+            ->and($commit->result->marker->position)->toBe($read->result->marker->position)
+            ->and($verify->result->marker->position)->toBe($read->result->marker->position)
+            ->and($reread->result->marker->position)->toBe($read->result->marker->position);
+    }
+})->with([[null], [false], [true]]);

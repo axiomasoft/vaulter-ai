@@ -10,6 +10,7 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Console\Kernel as ConsoleKernelContract;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
+use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseServiceProvider;
 use Illuminate\Database\MigrationServiceProvider;
 use Illuminate\Encryption\EncryptionServiceProvider;
@@ -25,8 +26,13 @@ use Illuminate\Routing\RoutingServiceProvider;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Translation\TranslationServiceProvider;
 use Illuminate\Validation\ValidationServiceProvider;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
+use Vaulter\Ai\Core\Contracts\TransactionRunner;
+use Vaulter\Ai\Core\Contracts\WakeupTransport;
 use Vaulter\Ai\Core\OfficeServiceProvider;
 use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
+use Vaulter\Ai\Documents\Persistence\VaulterTransactionRunner;
 use Vaulter\Documents\VaulterDocumentsServiceProvider;
 use Vaulter\Drive\VaulterDriveServiceProvider;
 use Vaulter\Media\VaulterMediaServiceProvider;
@@ -136,3 +142,43 @@ test('S21 guards suppress migration paths and routes when disabled while keeping
     'boolean false' => [false],
     'string false' => ['false'],
 ]);
+
+test('host SPI bindings for HostPolicy, ProposalSuggestionPort, WakeupTransport and transient TransactionRunner preserve their lifetimes across provider registration', function (): void {
+    $previousApp = Facade::getFacadeApplication();
+    $previousContainer = Container::getInstance();
+
+    try {
+        $app = bootIsolatedAiApp(autoLoadMigrations: false, autoLoadRoutes: false);
+        expect($app->bound(HostPolicy::class))->toBeTrue()
+            ->and($app->bound(ProposalSuggestionPort::class))->toBeTrue()
+            ->and($app->bound(WakeupTransport::class))->toBeTrue()
+            ->and($app->make(TransactionRunner::class))
+            ->toBeInstanceOf(VaulterTransactionRunner::class);
+
+        // An unresolved transient host TransactionRunner bound before OfficeServiceProvider & DocumentsAiServiceProvider must stay transient.
+        $transientApp = new Application(sys_get_temp_dir().'/vaulter-ai-tx-'.bin2hex(random_bytes(4)));
+        $transientApp->instance('config', new ConfigRepository([]));
+        $transientApp->bind(TransactionRunner::class, static fn (): TransactionRunner => new class implements TransactionRunner
+        {
+            public function run(Connection $connection, Closure $callback, ?string $tenantId = null, int $attempts = 3): mixed
+            {
+                return $callback($connection);
+            }
+
+            public function afterCommit(Connection $connection, Closure $callback): void
+            {
+                $callback();
+            }
+        });
+        $transientApp->register(OfficeServiceProvider::class);
+        $transientApp->register(DocumentsAiServiceProvider::class);
+
+        expect($transientApp->isShared(TransactionRunner::class))->toBeFalse()
+            ->and($transientApp->make(TransactionRunner::class))
+            ->not->toBe($transientApp->make(TransactionRunner::class));
+    } finally {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($previousApp);
+        Container::setInstance($previousContainer);
+    }
+});

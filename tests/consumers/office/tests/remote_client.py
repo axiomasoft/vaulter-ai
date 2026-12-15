@@ -4,6 +4,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from vaulter_office import OfficeClient
 
@@ -229,17 +230,25 @@ class RemoteOfficeClientTest(unittest.TestCase):
         reader_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {reader_token}'}, timeout=15.0)
         foreign_client = OfficeClient(endpoint, lambda: {'Authorization': f'Bearer {foreign_token}'}, timeout=15.0)
 
-        read_res = writer_client.read(resource_id, {'kind': 'text_block', 'block_id': 'p42'})
+        case = json.loads(Path(__file__).with_name('executor-parity-v1.json').read_text(encoding='utf-8'))
+        capabilities = writer_client.capabilities(resource_id, schema_for='office.prepare')
+        self.assertIsNotNone(capabilities)
+        self.assertEqual(capabilities['command_permissions'][case['command']], case['permission'])
+        self.assertCountEqual(capabilities['input_schema']['required'], case['required'])
+        self.assertEqual(capabilities['approval'], case['approval'])
+        read_res = writer_client.read(resource_id, case['selector'])
         self.assertTrue(read_res['ok'], f'Read failed: {read_res}')
         read_token = str(read_res['result']['read_token'])
 
         prep_res = writer_client.prepare(
             resource_id,
-            'text.replace_exact@1',
+            case['command'],
             read_token,
-            {'block_id': 'p42', 'expected': '15', 'replacement': '30'},
+            case['arguments'],
         )
         self.assertTrue(prep_res['ok'], f'Prepare failed: {prep_res}')
+        self.assertEqual(prep_res['result']['targets'], case['targets'])
+        self.assertEqual(prep_res['result']['approval'], case['approval'])
         proposal_id = str(prep_res['result']['proposal_id'])
         digest = str(prep_res['result']['digest'])
 
@@ -290,9 +299,9 @@ class RemoteOfficeClientTest(unittest.TestCase):
         self.assertNotEqual(server_command_id, client_key, 'Server must assign its own command_id when none is passed to decision')
         self.assertTrue(receipt_id, 'Expected committed receipt_id when resuming with server-assigned command_id')
 
-        verify = writer_client.verify(resource_id, receipt_id, 'at_commit')
+        verify = writer_client.verify(resource_id, receipt_id, case['verify']['mode'])
         self.assertTrue(verify['ok'], f'Verify failed: {verify}')
-        self.assertEqual(verify['result']['outcome'], 'passed')
+        self.assertEqual(verify['result']['outcome'], case['verify']['outcome'])
 
         # Re-sending the same (P, D) with a different command_id after completion must fail closed with idempotency_conflict/stop.
         conflict = writer_client.commit(resource_id, proposal_id, digest, command_id=f'py-human-other-{proposal_id[:8]}')

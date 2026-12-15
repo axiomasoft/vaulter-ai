@@ -9,6 +9,7 @@ use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Mcp\Auth\McpPrincipal;
@@ -30,11 +31,17 @@ final readonly class ToolCatalog
         'office_verify' => OfficeOperation::Verify,
     ];
 
+    private bool $supportsResourceDiscovery;
+
     public function __construct(
         private OfficeCapabilities $capabilities,
         private HostPolicy $policy,
         private Clock $clock,
-    ) {}
+        private WireValidator $validator = new WireValidator,
+    ) {
+        // Early v1 core only exposes withFeatures(). Keep unscoped tools/list working during upgrades.
+        $this->supportsResourceDiscovery = in_array('forDiscovery', get_class_methods($validator), true);
+    }
 
     /**
      * @return list<stdClass>
@@ -57,23 +64,68 @@ final readonly class ToolCatalog
 
         $profile = $this->policy->profile($context);
         $caps = $this->capabilities->forProfile($context);
-        $features = array_values(array_unique(array_merge(
-            $caps['selectors'],
-            $caps['commands'],
-            $profile->additionalReadSelectors,
-        )));
-        $validator = (new WireValidator)->withFeatures($features);
+        $citations = in_array('search_citations', $profile->additionalReadSelectors, true);
+        $validator = $this->supportsResourceDiscovery
+            ? $this->validator->forDiscovery($caps['selectors'], $caps['commands'], $citations)
+            : $this->validator->withFeatures([...$caps['selectors'], ...$caps['commands'], ...($citations ? ['search_citations'] : [])]);
 
-        $tools = [];
-        foreach (self::READ_TOOLS as $name => $operation) {
-            $tools[$name] = $this->buildOfficeDescriptor($name, $operation, $validator, $features);
+        $draft = in_array('office.draft', $scopes, true) && $profile->approval->value === 'human';
+
+        return $this->tools($validator, $draft, $caps['operations']);
+    }
+
+    /**
+     * Discovery for one authorized target. MCP never offers a direct commit.
+     *
+     * @return array{tools: list<stdClass>, capabilities: array<string, mixed>}
+     */
+    public function forResource(McpPrincipal $principal, string $resourceId): array
+    {
+        if (! $principal->hasScope('office.read') || ! $this->supportsResourceDiscovery) {
+            throw OfficeException::resourceUnavailable();
         }
+        $caps = $this->capabilities->forResource($principal->context, $resourceId);
+        $draft = $principal->hasScope('office.draft')
+            && $this->policy->profile($principal->context)->approval->value === 'human';
+        if (! $draft && ! $caps['read_only']) {
+            $caps['commands'] = [];
+            $caps['command_permissions'] = [];
+            $caps['read_only'] = true;
+            $caps['write_mode'] = 'read_only';
+            $caps['unavailable_reason'] = 'draft_unavailable';
+            unset($caps['approval']);
+        }
+        $caps['operations'] = array_values(array_filter(
+            $caps['operations'],
+            static fn (string $operation): bool => match ($operation) {
+                'office.read' => true,
+                'office.describe', 'office.prepare' => ! $caps['read_only'],
+                'office.status', 'office.verify' => $draft,
+                default => false,
+            },
+        ));
+        $validator = $this->validator->forDiscovery($caps['selectors'], $caps['commands']);
 
-        $hasDraft = in_array('office.draft', $scopes, true);
-        if ($hasDraft && $profile->approval->value === 'human') {
-            foreach (self::DRAFT_OFFICE_TOOLS as $name => $operation) {
-                $tools[$name] = $this->buildOfficeDescriptor($name, $operation, $validator, $features);
+        return [
+            'tools' => $this->tools($validator, $draft, $caps['operations']),
+            'capabilities' => $caps,
+        ];
+    }
+
+    /**
+     * @param  list<string>  $operations
+     * @return list<stdClass>
+     */
+    private function tools(WireValidator $validator, bool $draft, array $operations): array
+    {
+        $tools = [];
+        $catalog = $draft ? self::READ_TOOLS + self::DRAFT_OFFICE_TOOLS : self::READ_TOOLS;
+        foreach ($catalog as $name => $operation) {
+            if (in_array($operation->value, $operations, true)) {
+                $tools[$name] = $this->buildOfficeDescriptor($name, $operation, $validator);
             }
+        }
+        if ($draft) {
             $tools['workspace_proposal_status'] = $this->buildWorkspaceStatusDescriptor();
         }
 
@@ -93,14 +145,10 @@ final readonly class ToolCatalog
         return null;
     }
 
-    /**
-     * @param  list<string>  $features
-     */
-    private function buildOfficeDescriptor(string $name, OfficeOperation $operation, WireValidator $validator, array $features): stdClass
+    private function buildOfficeDescriptor(string $name, OfficeOperation $operation, WireValidator $validator): stdClass
     {
-        $patched = $validator->withFeatures($features);
-        $inputSchema = $patched->operationInputSchema($operation, $features);
-        $outputSchema = $this->buildOfficeOutputSchema($operation, $patched);
+        $inputSchema = $validator->operationInputSchema($operation);
+        $outputSchema = $this->buildOfficeOutputSchema($operation, $validator);
 
         return (object) [
             'name' => $name,
@@ -192,7 +240,8 @@ final readonly class ToolCatalog
     }
 
     /**
-     * @param  array<string, mixed>  $allDefs
+     * @param  array<array-key, mixed>  $allDefs
+     * @param  array<string, mixed>  $visited
      * @return array<string, mixed>
      */
     private function collectReachableDefs(mixed $node, array $allDefs, array $visited = []): array

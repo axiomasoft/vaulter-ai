@@ -35,6 +35,7 @@ use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 use Vaulter\Ai\Core\Workspace\ChatTurn;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
+use Vaulter\Ai\Core\Workspace\RunReport;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -258,6 +259,9 @@ test('chat reads cancellation from the writer with the run owner scope', functio
     $session = $chat->open($context);
     $run = $chat->post($context, $session, 'm1', 'Please continue', []);
     expect($chat->cancel($context, $session, $run))->toBe('cancelled');
+    $cancelled = $chat->show($context, $session);
+    expect($cancelled['runs'][0]['state'])->toBe('cancelled')
+        ->and($chat->events($context, $session, $cancelled['last_seq']))->toBe([]);
 
     $connection = $db->connection();
     $transactions = 0;
@@ -683,6 +687,51 @@ test('chat resumes a pending tool using the command bound by the human decision'
         ->and($db->query('ai_tool_calls')->value('state'))->toBe('verified');
 });
 
+test('chat recovers when a human decision binds the proposal route concurrently with standalone commit', function (): void {
+    Bus::fake([ExecuteChatRun::class, DispatchApprovedCommand::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $proposal = $fixture->prepare();
+    $chat = $this->app->make(ChatWorkspace::class);
+    $db = $this->app->make(OfficeDatabase::class);
+    $turn = $this->app->make(ChatTurn::class);
+    $resolve = $this->app->make(ResolveProposal::class);
+    $session = $chat->open($context);
+    $runId = $chat->post($context, $session, 'concurrent-approval-turn', 'Request an edit', [$fixture->node->id]);
+    $input = json_encode(['resource_id' => $fixture->node->id, 'proposal_id' => $proposal->proposal_id, 'digest' => $proposal->digest], JSON_THROW_ON_ERROR);
+
+    $callsTable = $db->table('ai_tool_calls');
+    $armed = true;
+    $db->connection()->beforeExecuting(function (string $sql) use ($callsTable, &$armed, $resolve, $context, $fixture, $proposal): void {
+        if ($armed && str_starts_with($sql, 'update "'.$callsTable.'"') && str_contains($sql, '"command_id"')) {
+            $armed = false;
+            $resolve->resolve(
+                new CommandScope($context, $fixture->node->id, 'human-concurrent-command'),
+                $proposal->proposal_id,
+                $proposal->digest,
+                $context,
+                true,
+            );
+        }
+    });
+
+    $llm = new ScriptedChatLlm(function (array $messages) use ($input): iterable {
+        if (count($messages) === 1) {
+            yield ['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input];
+
+            return;
+        }
+        expect($messages[1]['response']['ok'])->toBeTrue()
+            ->and($messages[1]['response']['result']['command_id'])->toBe('human-concurrent-command');
+        yield ['type' => 'finish'];
+    });
+
+    expect($turn->execute($context, $runId, $llm))->toBeNull()
+        ->and($armed)->toBeFalse()
+        ->and($db->query('ai_tool_calls')->value('command_id'))->toBe('human-concurrent-command')
+        ->and($db->query('ai_tool_calls')->value('state'))->toBe('verified');
+});
+
 test('CHAT recovers one receipt and replays a continuous SSE tail after a worker dies following owner commit', function (): void {
     Bus::fake([ExecuteChatRun::class]);
     $fixture = new TextCommandFixture($this->app);
@@ -943,4 +992,58 @@ test('chat refuses a retention, cursor, resource list or selection outside its b
         expect($this->get($url.'/events?cursor='.urlencode($cursor))->status())->toBe(400, $cursor);
     }
     expect($this->app->make(OfficeDatabase::class)->query('ai_chat_messages')->count())->toBe(0);
+});
+
+test('a provider outage before preparation shows a safe manual fallback without dispatching a write', function (): void {
+    Bus::fake([ExecuteChatRun::class, DispatchApprovedCommand::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $id = $chat->post($context, $session, 'outage', 'Prepare a change', [$fixture->node->id]);
+    $offline = new ScriptedChatLlm(static function (array $messages) use ($fixture): iterable {
+        if (count($messages) === 1) {
+            yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+                'resource_id' => $fixture->node->id, 'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+            ], JSON_THROW_ON_ERROR)];
+
+            return;
+        }
+
+        throw OfficeException::temporarilyUnavailable('provider details must remain private');
+    });
+    expect(app(ChatTurn::class)->execute($context, $id, $offline))->toBe(5);
+    $events = $chat->events($context, $session, 0);
+    $view = $chat->show($context, $session);
+    expect(end($events)['data']['reason'])->toBe('provider_unavailable')
+        ->and($view['live_fragments'][0]['reason'])->toBe('provider_unavailable')
+        ->and(json_encode([$events, $view]))->not->toContain('provider details')
+        ->and(app(OfficeDatabase::class)->query('ai_proposals')->count())->toBe(0)
+        ->and(app(OfficeDatabase::class)->query('ai_owner_routes')->count())->toBe(0)
+        ->and($chat->cancel($context, $session, $id))->toBe('cancelled');
+    Bus::assertNotDispatched(DispatchApprovedCommand::class);
+});
+
+test('chat stops at the durable read boundary before creating the next tool request', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    Config::set('vaulter-ai.profiles.documents.max_run_reads', 1);
+    $ctx = $fixture->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($ctx);
+    $run = $chat->post($ctx, $session, 'limited', 'PRIVATE', [$fixture->node->id]);
+    $llm = new ScriptedChatLlm(function () use ($fixture): iterable {
+        yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+            'resource_id' => $fixture->node->id,
+            'selector' => ['kind' => 'text_block', 'block_id' => 'p42'],
+        ], JSON_THROW_ON_ERROR)];
+    });
+    expect(app(ChatTurn::class)->execute($ctx, $run, $llm))->toBeNull();
+    $report = app(RunReport::class)->show($ctx, $run);
+    expect($report['state'])->toBe('rejected')
+        ->and($report['limit_reason'])->toBe('max_run_reads')
+        ->and($report['used_reads'])->toBe(1)
+        ->and($report['step_count'])->toBe(1)
+        ->and($chat->show($ctx, $session)['tool_calls'])->toHaveCount(1)
+        ->and(json_encode($report, JSON_THROW_ON_ERROR))->not->toContain('PRIVATE', 'Pay within');
 });

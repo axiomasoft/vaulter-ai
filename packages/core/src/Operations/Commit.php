@@ -29,6 +29,7 @@ use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -45,6 +46,7 @@ final readonly class Commit
         private ?ProposalApprovalPolicy $approvalPolicy = null,
         private ?ProposalSuggestionPort $suggestions = null,
         private ?ProposalCommitGuard $commitGuard = null,
+        private ?RunAuthority $authority = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -103,7 +105,13 @@ final readonly class Commit
 
     public function authorize(CommandScope $scope, StoredProposal $proposal): void
     {
-        $this->authorizeNewEffect($scope, $proposal, $this->editableResource($scope, $proposal));
+        $this->authorizePending($scope, $proposal, $this->editableResource($scope, $proposal), requireCurrent: true);
+    }
+
+    /** A reviewer can dismiss stale evidence while they can still see the source. */
+    public function authorizeRejection(CommandScope $scope, StoredProposal $proposal): void
+    {
+        $this->authorizePending($scope, $proposal, $this->editableResource($scope, $proposal), requireCurrent: false);
     }
 
     private function editableResource(CommandScope $scope, StoredProposal $proposal): ResourceEntry
@@ -120,8 +128,29 @@ final readonly class Commit
         return $entry;
     }
 
-    private function authorizeNewEffect(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry): void
+    private function authorizePending(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry, bool $requireCurrent): void
     {
+        if (isset($proposal->plan->preconditions[RunAuthority::BINDING]) && $this->authority === null) {
+            throw OfficeException::resourceUnavailable();
+        }
+        if ($requireCurrent) {
+            $this->authority?->assertPlan($scope->context, $proposal->plan);
+        } else {
+            $this->authority?->assertRejection($scope->context, $proposal->plan);
+        }
+        $citation = $proposal->plan->preconditions['citation'] ?? null;
+        if (is_array($citation) && (! is_string($citation['resource_id'] ?? null)
+            || $this->directory->findAccessible($scope->context, $citation['resource_id']) === null)) {
+            throw OfficeException::resourceUnavailable();
+        }
+        if ($requireCurrent && is_array($citation) && isset($citation['revision_marker'])
+            && $this->authority?->citationCurrent($scope->context, $citation) !== true) {
+            throw OfficeException::scopeChanged();
+        }
+        // A later lock must still allow replay of an already recorded receipt.
+        if ($entry->isReadOnly()) {
+            throw OfficeException::unsupportedContent();
+        }
         $profile = $this->policy->profile($scope->context);
         if (! $profile->acceptsHostRevision($proposal->hostPolicyRevision, $scope->context)) {
             throw OfficeException::scopeChanged();
@@ -137,12 +166,23 @@ final readonly class Commit
         }
     }
 
-    public function authorizeRoute(CommandScope $scope, StoredProposal $proposal, OwnerRoute $route, string $proposalId, string $digest): ?CommandOutcome
-    {
-        $entry = $this->editableResource($scope, $proposal);
+    public function authorizeRoute(
+        CommandScope $scope,
+        StoredProposal $proposal,
+        OwnerRoute $route,
+        string $proposalId,
+        string $digest,
+        bool $allowViewRecovery = false,
+    ): ?CommandOutcome {
+        $entry = $allowViewRecovery ? null : $this->editableResource($scope, $proposal);
+        // Host recovery can reconcile an already accepted command with view access after a role change.
         $outcome = $this->recordedOutcome($scope, $proposal, $route, $proposalId, $digest);
         if ($outcome === null) {
-            $this->authorizeNewEffect($scope, $proposal, $entry);
+            if ($entry === null) {
+                $this->authorize($scope, $proposal);
+            } else {
+                $this->authorizePending($scope, $proposal, $entry, requireCurrent: true);
+            }
         }
 
         return $outcome;
@@ -218,6 +258,9 @@ final readonly class Commit
                 if ($dispatchLease !== null && ($dispatch === null || $dispatch->state !== 'leased' || $dispatch->lease_token !== $dispatchLease
                     || $this->db->parseUtcTimestamp($dispatch->lease_until) <= $this->clock->now())) {
                     throw OfficeException::temporarilyUnavailable();
+                }
+                if (isset($proposal->plan->preconditions[RunAuthority::BINDING]) || isset($proposal->plan->preconditions['citation'])) {
+                    $this->authorize($scope, $proposal);
                 }
                 if (! $proposal->hasPayload) {
                     throw OfficeException::resourceUnavailable();

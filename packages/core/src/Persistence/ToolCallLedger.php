@@ -47,9 +47,7 @@ final readonly class ToolCallLedger
         if ($operation === OfficeOperation::Commit && ! property_exists($input, 'command_id')) {
             $wireInput = (object) (get_object_vars($input) + ['command_id' => 'assigned-by-chat']);
         }
-        $validator = ($wireInput->command ?? null) === 'sheet.fill_formula@2'
-            ? $this->validator->withSheetAddition() : $this->validator;
-        if (! $validator->isValidRequest((object) [
+        if (! $this->validator->isValidDispatchRequest((object) [
             'version' => 1, 'operation' => $operation->value, 'input' => $wireInput,
         ])) {
             throw OfficeException::invalidInput();
@@ -93,6 +91,7 @@ final readonly class ToolCallLedger
             return ['id' => $id, 'created' => false];
         }
 
+        $this->runs->admitTool($context, $runId, $operation);
         $resource = $request->input->resource_id ?? null;
         $proposal = $request->input->proposal_id ?? null;
         $step = $this->runs->recordStep(

@@ -16,7 +16,6 @@ use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\ProviderSecret;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
-use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\Persistence\ConfigProviderSecretStore;
 use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;
@@ -175,7 +174,7 @@ test('chat session open endpoint, bounded editor selection upload/encryption, an
         ->and(json_encode($redacted, JSON_THROW_ON_ERROR))->not->toContain('Pay within 15 working days.');
 });
 
-test('human approval in another session settles owner commit and wakes ExecuteChatRun to verify and finish run', function (): void {
+test('human approval in another session settles the owner receipt even when the wakeup is missed', function (bool $missedWakeup): void {
     $fixture = new TextCommandFixture($this->app, automatic: false);
     $reviewer = TestActor::query()->create(['name' => 'Reviewer B', 'email' => 'rev-b@example.test']);
     $fixture->drive->access()->grant($fixture->drive->root()->id, new GrantInput(Subject::ofModel($reviewer), RoleRegistry::WRITER));
@@ -225,6 +224,10 @@ test('human approval in another session settles owner commit and wakes ExecuteCh
     expect($this->app->make(ChatTurn::class)->execute($fixture->context, $runId, $firstLlm))->toBe(30)
         ->and($runs->find($fixture->context, $runId)?->state)->toBe('awaiting_approval');
 
+    $waiting = $chat->show($fixture->context, $session);
+    expect($waiting['runs'][0]['state'])->toBe('awaiting_approval')
+        ->and($chat->events($fixture->context, $session, $waiting['last_seq']))->toBe([]);
+
     // Step 2: Reviewer approves P while tab A is closed; swap LlmPort to resumed post-approval responder.
     $resumedLlm = new class implements LlmPort
     {
@@ -235,6 +238,9 @@ test('human approval in another session settles owner commit and wakes ExecuteCh
         }
     };
     $this->app->instance(LlmPort::class, $resumedLlm);
+    if ($missedWakeup) {
+        Bus::fake([ExecuteChatRun::class]);
+    }
 
     $this->app->make(ResolveProposal::class)->resolve(
         new CommandScope($fixture->context, $fixture->node->id, 'cross-tab-cmd-1'),
@@ -244,13 +250,32 @@ test('human approval in another session settles owner commit and wakes ExecuteCh
         true,
     );
 
-    // On sync queue, DispatchApprovedCommand settles owner route AND wakes ExecuteChatRun automatically!
+    if ($missedWakeup) {
+        $snapshot = $chat->show($fixture->context, $session);
+        $call = $snapshot['tool_calls'][0];
+        expect($call['state'])->toBe('committed')
+            ->and($call['command_id'])->toBe('cross-tab-cmd-1')
+            ->and($call['receipt_id'])->toBeString()
+            ->and($call['receipt_verified'])->toBeFalse()
+            ->and($chat->show($fixture->context, $session)['tool_calls'])->toBe($snapshot['tool_calls'])
+            ->and($chat->events($fixture->context, $session, $snapshot['last_seq']))->toBe([])
+            ->and($this->app->make(VaulterDatabase::class)->connection()->table('v_ai_text_commands')->count())->toBe(1);
+
+        return;
+    }
+    // With a wakeup, ExecuteChatRun adds a separate verification event.
     $events = $chat->events($fixture->context, $session, 0);
     $types = array_column($events, 'type');
+    $final = $chat->show($fixture->context, $session);
+    $tail = $chat->events($fixture->context, $session, $waiting['last_seq']);
+    expect($final['runs'][0]['state'])->toBe('completed')
+        ->and(array_column($final['tool_calls'], 'state'))->not->toContain('awaiting_approval')
+        ->and(array_column($tail, 'seq'))->toBe(range($waiting['last_seq'] + 1, $final['last_seq']))
+        ->and($chat->events($fixture->context, $session, $final['last_seq']))->toBe([]);
     expect($types)->toContain('tool.requested', 'approval.required', 'tool.committed', 'tool.verified', 'assistant.delta', 'run.finished')
         ->and($runs->find($fixture->context, $runId)?->state)->toBe('completed')
         ->and($this->app->make(VaulterDatabase::class)->connection()->table('v_ai_text_commands')->count())->toBe(1);
-});
+})->with([false, true]);
 
 test('ProviderSecretStore never leaks API keys via serialization or exceptions and decrypts encrypted keys', function (): void {
     $encrypter = $this->app->make(Encrypter::class);
