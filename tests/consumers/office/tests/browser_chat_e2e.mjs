@@ -333,9 +333,11 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
     await pageA2.locator('[data-testid="chat-status-owner-committed"]').waitFor({ state: 'visible', timeout: 25000 })
     await pageA2.locator('[data-testid="chat-status-verified"]').waitFor({ state: 'visible', timeout: 25000 })
     await pageA2.waitForFunction(() => {
-      const el = document.querySelector('[data-testid="chat-messages"]')
-      const text = el ? el.innerText : ''
-      return text.includes('Квитанция:') || text.includes('подтверждено')
+      const nodes = document.querySelectorAll('[data-testid="chat-messages"] .vai-chat-message__content')
+      return Array.from(nodes).some((el) => {
+        const text = el.textContent || ''
+        return text.includes('Квитанция:') || text.includes('подтверждено')
+      })
     }, null, { timeout: 25000 })
 
     const reopenedRunId = await pageA2.locator('[data-testid="office-chat-panel"]').getAttribute('data-run-id')
@@ -354,6 +356,13 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
     assert.equal(beforeReload.filter(text => text.includes('Квитанция:') || text.includes('подтверждено')).length, 1)
     await pageA2.reload({ waitUntil: 'domcontentloaded' })
     await pageA2.locator('[data-testid="chat-status-verified"]').waitFor({ state: 'visible', timeout: 25000 })
+    await pageA2.waitForFunction(() => {
+      const nodes = document.querySelectorAll('[data-testid="chat-messages"] .vai-chat-message__content')
+      return Array.from(nodes).some((el) => {
+        const text = el.textContent || ''
+        return text.includes('Квитанция:') || text.includes('подтверждено')
+      })
+    }, null, { timeout: 25000 })
     assert.deepEqual(await persistedReplies.allTextContents(), beforeReload)
     assert.equal(await pageA2.locator('[data-testid="chat-status-waiting-approval"]').count(), 0)
 
@@ -402,11 +411,11 @@ async function runProfileE2E(playwright, profile, remoteConfig = null) {
       const headers = { Authorization: `Bearer ${writerToken}`, Accept: 'application/json' }
       try {
         if (activeSessionId) {
-          const sRes = await fetch(`${baseUrl}/api/vaulter-ai/v1/chat/sessions/${encodeURIComponent(activeSessionId)}`, { headers })
-          console.error(`Diagnostics /chat/sessions/${activeSessionId} (${sRes.status}):`, await sRes.text())
+          const sRes = await fetch(`${baseUrl}/office/chat/sessions/${encodeURIComponent(activeSessionId)}`, { headers })
+          console.error(`Diagnostics /office/chat/sessions/${activeSessionId} (${sRes.status}):`, await sRes.text())
         }
-        const pRes = await fetch(`${baseUrl}/api/vaulter-ai/v1/proposals`, { headers })
-        console.error(`Diagnostics /proposals (${pRes.status}):`, await pRes.text())
+        const pRes = await fetch(`${baseUrl}/office/workspace`, { headers })
+        console.error(`Diagnostics /office/workspace (${pRes.status}):`, await pRes.text())
       } catch (diagErr) {
         console.error('Failed to collect E2E diagnostics:', diagErr)
       }

@@ -228,6 +228,7 @@ describe('@vaulter/ai-vue ChatPanel & useOfficeChat', () => {
     expect(fragments[1].attributes('data-interrupted')).toBe('false')
     expect(wrapper.text()).toContain('Черновик:')
     expect(wrapper.text()).toContain('подготовлено предложение.')
+    wrapper.unmount()
   })
 
   it('revalidates the transcript and redacts revoked content on an idle SSE reconnect', async () => {
