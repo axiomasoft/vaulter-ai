@@ -11,7 +11,7 @@ set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 workspace=$(dirname "$root")
-packman_version=$(jq -er '.repositories[] | select(.url == "../packman/packages/*") | .options.versions["axiomasoft/packman"]' "$root/composer.json")
+packman_ref=909b7472e57af20eb65e85bbc7434a2c912655bb
 
 auth=()
 if [[ -n "${VAULTER_READ_TOKEN:-}" ]]; then
@@ -41,4 +41,4 @@ fetch_dependency vaulter-sheets vaulter-sheets refs/heads/main
 fetch_dependency vaulter-collaboration vaulter-collaboration refs/heads/main
 fetch_dependency vaulter-editor-pro vaulter-editor-pro refs/heads/main
 fetch_dependency agentools agentools refs/heads/main
-fetch_dependency packman packman "refs/tags/v$packman_version"
+fetch_dependency packman packman "$packman_ref"
