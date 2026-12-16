@@ -1,9 +1,9 @@
-# Multi-stage PHP 8.4 consumer stand image (composer artifact build -> clean runtime + optional test-runtime).
+# Multi-stage PHP 8.5 consumer stand image (composer artifact build -> clean runtime + optional test-runtime).
 FROM node:26.13.1-bookworm-slim AS node_bin
 
 FROM composer:2 AS composer_bin
 
-FROM php:8.4-cli AS base
+FROM php:8.5-cli AS base
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
