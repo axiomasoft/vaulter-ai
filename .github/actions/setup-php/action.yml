@@ -4,7 +4,7 @@ description: Install PHP, cache Composer downloads, and install dependencies.
 inputs:
   php-version:
     description: PHP version to install
-    default: "8.4"
+    default: "8.5"
   extensions:
     description: Comma-separated PHP extensions
     default: "mbstring, xml, zip, pdo, pdo_sqlite, sqlite3, pdo_pgsql, pgsql, pcntl, posix"

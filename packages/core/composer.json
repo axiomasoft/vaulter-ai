@@ -11,7 +11,7 @@
         }
     ],
     "require": {
-        "php": ">=8.4 <8.7",
+        "php": ">=8.5 <8.7",
         "axiomasoft/packman": "^0.1",
         "illuminate/bus": "^13.0",
         "illuminate/console": "^13.0",
