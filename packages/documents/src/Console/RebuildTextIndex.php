@@ -24,7 +24,7 @@ final class RebuildTextIndex extends Command
     public function handle(IndexText $indexer, DocumentScopeResolver $scopes): int
     {
         $driveId = $this->argument('drive');
-        if ($driveId === '') {
+        if (! is_string($driveId) || $driveId === '') {
             $this->error('A valid drive ID is required.');
 
             return self::FAILURE;
