@@ -38,7 +38,7 @@ final class DescribeOfficeTools extends Command
             $list = $skills->all();
         }
 
-        if ($this->option('json')) {
+        if ($this->option('json') === true) {
             $this->line((string) json_encode([
                 'skills' => $list,
                 'disabled' => $skills->disabled(),
