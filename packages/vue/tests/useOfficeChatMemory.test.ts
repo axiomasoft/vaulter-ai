@@ -200,3 +200,66 @@ it('refreshes a peer once after a confirmed edit without echo or cross-scope upd
   }
   expect(channels).toHaveLength(0)
 })
+
+it('resets document-bound sessions on setResourceIds while preserving unbound sessions', async () => {
+  const boundSession = makeSession({
+    resource_id: 'doc-1',
+    messages: [{ message_id: 'm1', role: 'user', run_id: null, content: 'Bound msg' }],
+    rules: [{ rule_id: 'r1', body: 'Keep rule', pinned: true }],
+    summary: { summary: 'Earlier summary', covered_message_count: 1 },
+  })
+  const bound = useOfficeChat({
+    createChatSession: async () => boundSession,
+    getChatSession: async () => boundSession,
+    postChatMessage: async () => ({ message_id: 'm2', run_id: 'r2' }),
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  }, { initialSession: boundSession, resourceIds: ['doc-1'] })
+  bound.draftsByThread.value = { [boundSession.session_id]: 'secret draft' }
+  bound.setResourceIds(['doc-2'])
+  expect(bound.sessionId.value).toBeNull()
+  expect(bound.messages.value).toEqual([])
+  expect(bound.rules.value).toEqual([])
+  expect(bound.summary.value).toBeNull()
+  expect(bound.draftsByThread.value).toEqual({})
+
+  const unboundSession = makeSession({
+    resource_id: undefined,
+    messages: [{ message_id: 'u1', role: 'user', run_id: null, content: 'Unbound msg' }],
+    rules: [],
+    summary: null,
+  })
+  const unbound = useOfficeChat({
+    createChatSession: async () => unboundSession,
+    getChatSession: async () => unboundSession,
+    postChatMessage: async () => ({ message_id: 'u2', run_id: 'r2' }),
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  }, { initialSession: unboundSession, resourceIds: ['doc-1'] })
+  unbound.setResourceIds(['doc-2'])
+  expect(unbound.sessionId.value).toBe(unboundSession.session_id)
+  expect(unbound.messages.value.map((m) => m.message_id)).toEqual(['u1'])
+})
+
+it('binds resourceId on createChatSession only when workspaceId is set', async () => {
+  const session = makeSession({ resource_id: undefined })
+  const scopedCreate = vi.fn(async () => makeSession({ resource_id: 'doc-1' }))
+  const scoped = useOfficeChat({
+    createChatSession: scopedCreate,
+    getChatSession: async () => session,
+    postChatMessage: async () => ({ message_id: 'm1', run_id: 'r1' }),
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  }, { resourceIds: ['doc-1'], workspaceId: 'ws-1' })
+  await scoped.ensureSession()
+  expect(scopedCreate).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'doc-1' }))
+
+  const panelCreate = vi.fn(async (_input?: Record<string, unknown>) => session)
+  const panel = useOfficeChat({
+    createChatSession: panelCreate,
+    getChatSession: async () => session,
+    postChatMessage: async () => ({ message_id: 'm1', run_id: 'r1' }),
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  }, { resourceIds: ['doc-1'] })
+  await panel.ensureSession()
+  const panelArg = panelCreate.mock.calls[0]?.[0]
+  expect(panelArg).toBeDefined()
+  expect('resourceId' in (panelArg ?? {})).toBe(false)
+})

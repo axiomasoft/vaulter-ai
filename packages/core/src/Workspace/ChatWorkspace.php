@@ -246,7 +246,14 @@ final readonly class ChatWorkspace
             }
             $sessions = [];
             $rows = $query->orderByDesc('session_id')->limit(self::PAGE_SIZE + 1)->get();
-            $resources = $rows->pluck('resource_id')->filter()->unique()->values()->all();
+            $resourceMap = [];
+            foreach ($rows as $row) {
+                $rowResourceId = QueryRecord::nullableString($row, 'resource_id');
+                if ($rowResourceId !== null && $rowResourceId !== '') {
+                    $resourceMap[$rowResourceId] = $rowResourceId;
+                }
+            }
+            $resources = array_values($resourceMap);
             $allowed = $this->accessible($context, $resources);
             foreach ($rows->take(self::PAGE_SIZE) as $row) {
                 $bound = QueryRecord::nullableString($row, 'resource_id');
@@ -272,9 +279,11 @@ final readonly class ChatWorkspace
                 $sessions[] = $entry;
             }
 
+            $last = $rows->get(self::PAGE_SIZE - 1);
+
             return [
                 'sessions' => $sessions,
-                'next_cursor' => $rows->count() > self::PAGE_SIZE ? QueryRecord::str($rows[self::PAGE_SIZE - 1], 'session_id') : null,
+                'next_cursor' => $rows->count() > self::PAGE_SIZE && $last !== null ? QueryRecord::str($last, 'session_id') : null,
             ];
         }, $context->tenantId);
     }
@@ -293,10 +302,10 @@ final readonly class ChatWorkspace
         return $this->db->transaction(function () use ($context, $sessionId): array {
             $row = $this->session($context, $sessionId, lock: true);
             $bound = QueryRecord::nullableString($row, 'resource_id');
-        if ($bound !== null && ! $this->canRead([$bound], $this->accessible($context, [$bound]))) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (QueryRecord::str($row, 'state') === 'deleted') {
+            if ($bound !== null && ! $this->canRead([$bound], $this->accessible($context, [$bound]))) {
+                throw OfficeException::resourceUnavailable();
+            }
+            if (QueryRecord::str($row, 'state') === 'deleted') {
                 throw OfficeException::resourceUnavailable();
             }
             $now = $this->db->utcTimestamp($this->db->clockNow($this->clock));
@@ -390,21 +399,16 @@ final readonly class ChatWorkspace
                 $this->db->query('ai_chat_summaries')->where('session_id', $sessionId)->delete();
             }
 
-            $cleanupState = null;
-            if ($this->hasMemoryColumns()) {
-                $extId = QueryRecord::raw($row, 'provider_conversation_id');
-                $cleanupState = is_string($extId) && $extId !== '' ? 'pending' : null;
-                $this->sessionQuery($context, $sessionId)->update([
-                    'state' => 'deleted',
-                    'title' => null,
-                    'consented_recipient' => null,
-                    'deleted_at' => $now,
-                    'updated_at' => $now,
-                    'provider_cleanup_state' => $cleanupState,
-                ]);
-            } else {
-                $this->sessionQuery($context, $sessionId)->update(['state' => 'archived', 'updated_at' => $now]);
-            }
+            $extId = QueryRecord::raw($row, 'provider_conversation_id');
+            $cleanupState = is_string($extId) && $extId !== '' ? 'pending' : null;
+            $this->sessionQuery($context, $sessionId)->update([
+                'state' => 'deleted',
+                'title' => null,
+                'consented_recipient' => null,
+                'deleted_at' => $now,
+                'updated_at' => $now,
+                'provider_cleanup_state' => $cleanupState,
+            ]);
 
             return [
                 'session_id' => $sessionId,
@@ -472,7 +476,7 @@ final readonly class ChatWorkspace
                 $this->db->decodeBinary(QueryRecord::raw($existing, 'encrypted_body')),
                 $aad,
             );
-            $nextBody = $body !== null ? trim($body) : (string) ($current['body'] ?? '');
+            $nextBody = $body !== null ? trim($body) : (is_string($current['body'] ?? null) ? $current['body'] : '');
             if ($nextBody === '' || mb_strlen($nextBody) > 500) {
                 throw OfficeException::invalidInput();
             }
@@ -1175,7 +1179,7 @@ final readonly class ChatWorkspace
             if ($rules === []) {
                 return $history;
             }
-            $memory = (new ContextAssembler())->assemble([
+            $memory = (new ContextAssembler)->assemble([
                 'pinned_rules' => $rules, 'recent_turns' => $history, 'max_bytes' => self::HISTORY_BYTES,
             ]);
             $instructions = array_map(static fn (string $body): array => ['role' => 'user', 'content' => $body], $memory['sections']['pinned_rules']);
@@ -1475,7 +1479,7 @@ final readonly class ChatWorkspace
             );
             $out[] = [
                 'rule_id' => $ruleId,
-                'body' => (string) ($decoded['body'] ?? ''),
+                'body' => is_string($decoded['body'] ?? null) ? $decoded['body'] : '',
                 'pinned' => QueryRecord::bool($row, 'pinned'),
                 'updated_at' => QueryRecord::raw($row, 'updated_at'),
             ];
@@ -1501,7 +1505,7 @@ final readonly class ChatWorkspace
         );
 
         return [
-            'summary' => (string) ($decoded['summary'] ?? ''),
+            'summary' => is_string($decoded['summary'] ?? null) ? $decoded['summary'] : '',
             'covered_message_count' => QueryRecord::int($row, 'covered_message_count'),
             'updated_at' => QueryRecord::raw($row, 'updated_at'),
         ];

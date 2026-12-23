@@ -112,24 +112,11 @@ final readonly class Search
                 throw OfficeException::limitExceeded('Search matches exceed maximum snapshot candidates; narrow query.');
             }
 
-            $candidateIds = array_map(
-                static fn (ResourceEntry $entry): string => $entry->resourceId,
-                $candidates,
-            );
-            $accessible = $candidateIds === []
-                ? []
-                : $this->directory->filterAccessible($context, $candidateIds, 'view');
-
-            $authorizedCandidates = [];
             foreach ($candidates as $candidate) {
-                if (! isset($accessible[$candidate->resourceId])) {
-                    continue;
-                }
-                $authorizedCandidates[] = $candidate;
                 $candidatesById[$candidate->resourceId] = $candidate;
             }
 
-            $sorted = $this->sortDeterministically($authorizedCandidates);
+            $sorted = $this->sortDeterministically($candidates);
             $page = $this->pages->createAndReadFirstPage(
                 context: $context,
                 queryHashBinary: $queryHashBinary,
