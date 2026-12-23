@@ -22,6 +22,7 @@ use Vaulter\Ai\Core\Data\ProviderSecret;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -652,7 +653,9 @@ final readonly class AgenToolsLlmPort implements LlmPort
         if ($type === 'response.function_call_arguments.delta') {
             $itemId = is_string($data['item_id'] ?? null) ? $data['item_id'] : '';
             if ($itemId !== '' && isset($state['pendingToolCalls'][$itemId])) {
-                $state['pendingToolCalls'][$itemId]['arguments'] .= is_string($data['delta'] ?? null) ? $data['delta'] : '';
+                $delta = is_string($data['delta'] ?? null) ? $data['delta'] : '';
+                ModelToolArguments::assertWithinByteLimit(strlen($state['pendingToolCalls'][$itemId]['arguments']) + strlen($delta));
+                $state['pendingToolCalls'][$itemId]['arguments'] .= $delta;
             }
 
             return ['events' => [], 'done' => false];
@@ -738,6 +741,7 @@ final readonly class AgenToolsLlmPort implements LlmPort
                     $state['pendingToolCalls'][$idx]['name'] = $fn['name'];
                 }
                 if (is_string($fn['arguments'] ?? null) && $fn['arguments'] !== '') {
+                    ModelToolArguments::assertWithinByteLimit(strlen($state['pendingToolCalls'][$idx]['arguments']) + strlen($fn['arguments']));
                     $state['pendingToolCalls'][$idx]['arguments'] .= $fn['arguments'];
                 }
             }

@@ -17,6 +17,13 @@ final class ModelToolArguments
 {
     public const int MAX_BYTES = 65_536;
 
+    public static function assertWithinByteLimit(int $bytes): void
+    {
+        if ($bytes > self::MAX_BYTES) {
+            throw OfficeException::limitExceeded('Tool arguments exceed maximum byte size.');
+        }
+    }
+
     /**
      * @param  list<string>  $features
      */
@@ -27,15 +34,14 @@ final class ModelToolArguments
         ?WireValidator $validator = null,
         array $features = [],
     ): string {
-        if ($mode !== 'json-string' || ! in_array($operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
-            return $arguments;
-        }
+        self::assertWithinByteLimit(strlen($arguments));
 
         if (! mb_check_encoding($arguments, 'UTF-8')) {
             throw OfficeException::invalidInput('Tool arguments must be valid UTF-8.');
         }
-        if (strlen($arguments) > self::MAX_BYTES) {
-            throw OfficeException::limitExceeded('Tool arguments exceed maximum byte size.');
+
+        if ($mode !== 'json-string' || ! in_array($operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
+            return $arguments;
         }
 
         try {

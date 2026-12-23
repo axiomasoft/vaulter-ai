@@ -38,6 +38,7 @@ use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -99,6 +100,8 @@ final readonly class LaravelAiLlmPort implements LlmPort
             try {
                 [$provider, $gateway, $model, $builtOnDemand] = $this->resolveGateway($profile, $fakeAgent);
                 $toolEvent = null;
+                /** @var array<string, int> $toolInputBytes */
+                $toolInputBytes = [];
 
                 $stepStream = $gateway->generateStreamStep(
                     invocationId: (string) Str::uuid7(),
@@ -135,6 +138,9 @@ final readonly class LaravelAiLlmPort implements LlmPort
                         continue;
                     }
                     if ($event instanceof ToolInputDelta) {
+                        $nextBytes = ($toolInputBytes[$event->toolId] ?? 0) + strlen($event->delta);
+                        ModelToolArguments::assertWithinByteLimit($nextBytes);
+                        $toolInputBytes[$event->toolId] = $nextBytes;
                         $yielded = true;
                         yield ['type' => 'toolInputDelta', 'delta' => $event->delta, 'providerToolCallId' => $event->toolId];
 
@@ -164,6 +170,7 @@ final readonly class LaravelAiLlmPort implements LlmPort
                             $toolCall->arguments === [] ? new stdClass : $toolCall->arguments,
                             JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES,
                         );
+                        ModelToolArguments::assertWithinByteLimit(strlen($encodedInput));
                         $toolEvent = [
                             'type' => 'toolInputComplete',
                             'tool' => $toolCall->name,

@@ -272,6 +272,36 @@ final readonly class ContentProtectionPolicy implements JsonSerializable
     }
 
     /**
+     * Verify that redaction markers in a candidate output exactly match the counts in the
+     * original input. Rejects missing, duplicated, unknown, or split markers.
+     *
+     * @param  list<string>  $allowedMarkers
+     */
+    public static function verifyRedactionMarkers(string $original, string $candidate, array $allowedMarkers = []): bool
+    {
+        $pattern = '/\[\[REDACTED_[A-Za-z0-9_-]+\]\]|\[REDACTED\]/';
+
+        preg_match_all($pattern, $original, $origMatches);
+        preg_match_all($pattern, $candidate, $candMatches);
+
+        $origCounts = array_count_values($origMatches[0]);
+        $candCounts = array_count_values($candMatches[0]);
+
+        foreach ($allowedMarkers as $marker) {
+            if ($marker === '') {
+                continue;
+            }
+            $origCounts[$marker] = substr_count($original, $marker);
+            $candCounts[$marker] = substr_count($candidate, $marker);
+        }
+
+        ksort($origCounts, SORT_STRING);
+        ksort($candCounts, SORT_STRING);
+
+        return $origCounts === $candCounts;
+    }
+
+    /**
      * @return array{
      *     hidden_types: list<string>,
      *     read_only_types: list<string>,

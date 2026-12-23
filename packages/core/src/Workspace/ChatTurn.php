@@ -185,6 +185,8 @@ final readonly class ChatTurn
         $deltaBatchNs = $this->limitInt('vaulter-ai.chat.delta_batch_ms', self::DEFAULT_DELTA_BATCH_MS, 1, 10_000) * 1_000_000;
         $deltaBuffer = '';
         $deltaBufferStartedNs = null;
+        $progress = new ToolProgress;
+        $progress->rebuildFromMessages($messages);
 
         $remaining = $this->runs->remainingSeconds($context, $runId);
         $deadline = hrtime(true) + min(70, $remaining ?? 70) * 1_000_000_000;
@@ -223,6 +225,7 @@ final readonly class ChatTurn
                     }
                 }, $context->tenantId);
             };
+            $messages = ToolProgress::pruneSnapshots($messages);
             $stream = $this->providerEvents($llm, $messages, $this->tools->catalog($context, $scope), $profile, $cancelled, $unavailable);
             foreach ($stream as $event) {
                 if ($cancelled()) {
@@ -326,6 +329,16 @@ final readonly class ChatTurn
                     return $delay === 0 ? null : $delay;
                 }
                 $messages[] = $tool['message'];
+                $verdict = $progress->recordMessage($tool['message']);
+                if ($verdict['status'] === 'stop') {
+                    throw OfficeException::limitExceeded($verdict['diagnostic'] ?? ToolProgress::DIAGNOSTIC_REPEATED_READ);
+                }
+                if ($verdict['status'] === 'hint') {
+                    $messages[] = [
+                        'role' => 'user',
+                        'content' => 'System hint: identical read already returned the same result; reuse the previous tool result instead of reading again.',
+                    ];
+                }
                 unset($stream);
 
                 continue 2;
