@@ -1,0 +1,24 @@
+{
+  "id": "estimate",
+  "version": 1,
+  "title": {
+    "ru": "Объяснить разницу сметы",
+    "en": "Explain estimate variance"
+  },
+  "description": "Read-only explanation of numeric differences between estimate versions or ranges.",
+  "source_types": [
+    "document",
+    "spreadsheet"
+  ],
+  "allowed_selectors": [
+    "text_block",
+    "sheet_range"
+  ],
+  "required_commands": [],
+  "mode": "read_only",
+  "expected_results": [
+    "variance_summary",
+    "source_citations",
+    "zero_mutations"
+  ]
+}

@@ -200,3 +200,25 @@ test('ToolCatalog and CallTool expose search_citations and text.add_comment@1 sc
         ->and($prepRes->json('result.structuredContent.ok'))->toBeTrue()
         ->and($prepRes->json('result.structuredContent.result.proposal_id'))->toBeString();
 });
+
+test('ToolCatalog availableToolNames matches tools/list for read and draft roles', function (): void {
+    $fix = new McpTestFixture($this->app);
+    $catalog = $this->app->make(\Vaulter\Ai\Mcp\ToolCatalog::class);
+
+    $readerNames = $catalog->availableToolNames($fix->office->context, ['office.read']);
+    $authorNames = $catalog->availableToolNames($fix->office->context, ['office.read', 'office.draft']);
+
+    expect($readerNames)->toBe([
+        'office_describe',
+        'office_read',
+        'office_search',
+    ])->and($authorNames)->toBe([
+        'office_describe',
+        'office_prepare',
+        'office_read',
+        'office_search',
+        'office_status',
+        'office_verify',
+        'workspace_proposal_status',
+    ]);
+});

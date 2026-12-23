@@ -1,0 +1,29 @@
+{
+  "id": "formula",
+  "version": 1,
+  "title": {
+    "ru": "Проверить формулу",
+    "en": "Audit formula"
+  },
+  "description": "Trace direct precedents and dependents for a formula within authorized sheet scope.",
+  "source_types": [
+    "spreadsheet"
+  ],
+  "allowed_selectors": [
+    "sheet_range"
+  ],
+  "required_commands": [],
+  "mode": "read_only",
+  "limits": {
+    "max_depth": 1,
+    "max_references": 30,
+    "max_samples": 12
+  },
+  "expected_results": [
+    "precedents",
+    "dependents",
+    "partial_status",
+    "redacted_hidden_operands",
+    "zero_mutations"
+  ]
+}

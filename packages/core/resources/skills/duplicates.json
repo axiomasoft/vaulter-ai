@@ -1,0 +1,27 @@
+{
+  "id": "duplicates",
+  "version": 1,
+  "title": {
+    "ru": "Проверить дубли",
+    "en": "Check duplicates"
+  },
+  "description": "Identify duplicate rows using an explicitly confirmed comparison key without automatic merging.",
+  "source_types": [
+    "spreadsheet",
+    "table"
+  ],
+  "allowed_selectors": [
+    "sheet_range",
+    "table_rows"
+  ],
+  "required_commands": [],
+  "mode": "read_only",
+  "requires_confirmation": [
+    "comparison_key"
+  ],
+  "expected_results": [
+    "duplicate_review_links",
+    "row_ids",
+    "zero_mutations"
+  ]
+}

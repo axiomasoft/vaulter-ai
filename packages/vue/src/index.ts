@@ -49,3 +49,16 @@ export {
   StreamingReveal,
   VaulterStreamingReveal,
 } from './tiptap/StreamingReveal'
+export {
+  liveItems,
+  MAX_SELECTION_QUEUE_ITEMS,
+  RESELECT_PROMPT,
+  resolveQueueItem,
+  SelectionQueue,
+} from './tiptap/SelectionQueue'
+export type {
+  DocumentBlockSnapshot,
+  ResolvedQueueItem,
+  ResolvedQueueStatus,
+  SelectionAnchor,
+} from './tiptap/SelectionQueue'

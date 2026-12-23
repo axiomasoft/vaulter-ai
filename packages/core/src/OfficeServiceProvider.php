@@ -14,6 +14,7 @@ use Illuminate\Support\ServiceProvider;
 use Override;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
 use Vaulter\Ai\Core\Console\CheckPublications;
+use Vaulter\Ai\Core\Console\DescribeOfficeTools;
 use Vaulter\Ai\Core\Console\PruneOfficeData;
 use Vaulter\Ai\Core\Console\RecoverOfficeRuns;
 use Vaulter\Ai\Core\Console\RotateProviderSecrets;
@@ -58,6 +59,7 @@ use Vaulter\Ai\Core\Persistence\ToolCallLedger;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Registry\SkillCatalog;
 use Vaulter\Ai\Core\Schema\OfficeCoreSchema;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
 use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
@@ -92,6 +94,7 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scoped(WireValidator::class);
         $this->app->scoped(WireErrorMapper::class);
         $this->app->scoped(OfficeRegistry::class);
+        $this->app->scoped(SkillCatalog::class);
 
         $hadHostTransactionRunner = $this->app->bound(TransactionRunner::class);
         $this->app->scopedIf(DefaultTransactionRunner::class);
@@ -201,7 +204,7 @@ final class OfficeServiceProvider extends ServiceProvider
         }
 
         if ($this->app->runningInConsole()) {
-            $this->commands([CheckPublications::class, RotateProviderSecrets::class, RecoverOfficeRuns::class, PruneOfficeData::class]);
+            $this->commands([CheckPublications::class, DescribeOfficeTools::class, RotateProviderSecrets::class, RecoverOfficeRuns::class, PruneOfficeData::class]);
         }
 
         $this->app->booted(function (): void {

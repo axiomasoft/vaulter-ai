@@ -75,6 +75,18 @@ final readonly class ToolCatalog
     }
 
     /**
+     * @param  list<string>  $scopes
+     * @return list<string>
+     */
+    public function availableToolNames(CallContext $context, array $scopes): array
+    {
+        return array_values(array_map(
+            static fn (stdClass $tool): string => (string) ($tool->name ?? ''),
+            $this->forContext($context, $scopes),
+        ));
+    }
+
+    /**
      * Discovery for one authorized target. MCP never offers a direct commit.
      *
      * @return array{tools: list<stdClass>, capabilities: array<string, mixed>}

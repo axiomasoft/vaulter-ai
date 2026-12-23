@@ -1,0 +1,27 @@
+{
+  "id": "selection",
+  "version": 1,
+  "title": {
+    "ru": "Проверить выделенные фрагменты",
+    "en": "Review selected fragments"
+  },
+  "description": "Queue up to ten anchored text selections for review before preparing separate proposals.",
+  "source_types": [
+    "document"
+  ],
+  "allowed_selectors": [
+    "text_block"
+  ],
+  "required_commands": [
+    "text.replace_exact@1"
+  ],
+  "mode": "draft",
+  "limits": {
+    "max_items": 10
+  },
+  "expected_results": [
+    "resolved_ranges",
+    "lost_anchor_reselect_prompt",
+    "separate_proposals"
+  ]
+}
