@@ -134,6 +134,15 @@ class TransportFailureTest(unittest.TestCase):
             server.requests[0].body["input"]["command_id"],
         )
 
+    def test_status_does_not_trigger_repeat_commit(self) -> None:
+        committed = {"ok": True, "result": {"command_id": "cmd-ai03-1", "state": "committed", "receipt_id": "rcpt-ai03"}}
+        with LoopbackServer(lambda _r: Reply.json(committed)) as server:
+            client = OfficeClient(server.operations_url, dict, max_retries=2, retry_backoff=0.0)
+            result = client.status("doc-1", "cmd-ai03-1")
+            self.assertEqual(result["result"]["receipt_id"], "rcpt-ai03")
+            self.assertEqual([r.body["operation"] for r in server.requests], ["office.status"])
+            self.assertEqual(server.requests[0].body["input"], {"resource_id": "doc-1", "command_id": "cmd-ai03-1"})
+
 
 if __name__ == "__main__":
     unittest.main()
