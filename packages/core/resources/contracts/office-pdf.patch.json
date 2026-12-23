@@ -1,0 +1,100 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/resourceType/enum/-",
+    "value": "pdf"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/pdfPageSelector",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "page",
+        "revision_id",
+        "selection_id"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pdf_page"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "revision_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "selection_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/pdfPageData",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "page",
+        "revision_id",
+        "selection_id",
+        "text"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pdf_page"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "revision_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "selection_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "loss_report_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {
+      "$ref": "#/$defs/pdfPageSelector"
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {
+      "$ref": "#/$defs/pdfPageData"
+    }
+  }
+]

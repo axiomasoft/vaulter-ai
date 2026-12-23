@@ -16,6 +16,8 @@ parameters:
         - packages/documents/database
         - packages/collaboration/src
         - packages/sheets/src
+        - packages/pdf/src
+        - packages/html/src
         - packages/laravel-ai/src
         - packages/agentools/src
     excludePaths:

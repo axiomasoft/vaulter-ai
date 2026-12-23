@@ -683,6 +683,8 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         $type = match ($node->document->type) {
             'vaulter/rich-text' => ResourceType::Text,
             'vaulter/spreadsheet' => ResourceType::Sheet,
+            'vaulter/pdf' => ResourceType::Pdf,
+            'vaulter/html' => ResourceType::Html,
             default => null,
         };
         if ($type === null) {
@@ -693,7 +695,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
             resourceId: $node->id,
             resourceType: $type,
             title: $node->name,
-            writeMode: null,
+            writeMode: in_array($type, [ResourceType::Pdf, ResourceType::Html], true) ? 'read_only' : null,
             schemaRevision: (string) $node->document->schemaVersion,
             driveId: $node->driveId,
         );

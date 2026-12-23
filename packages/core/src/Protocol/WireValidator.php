@@ -32,6 +32,8 @@ final class WireValidator
         'text_comments' => 'office-comment.patch.json',
         'text.add_comment@1' => 'office-comment.patch.json',
         'search_citations' => 'office-search-citations.patch.json',
+        'pdf_page' => 'office-pdf.patch.json',
+        'html_section' => 'office-html.patch.json',
     ];
 
     private readonly ?string $schemaPath;
@@ -135,6 +137,14 @@ final class WireValidator
             $defs->{$name} = $choices === [] ? (object) ['not' => new stdClass] : (object) ['oneOf' => $choices];
         }
         $defs->command = $commands === [] ? (object) ['not' => new stdClass] : (object) ['enum' => $commands];
+        $resourceTypes = ['text', 'sheet'];
+        if (in_array('pdf_page', $selectors, true)) {
+            $resourceTypes[] = 'pdf';
+        }
+        if (in_array('html_section', $selectors, true)) {
+            $resourceTypes[] = 'html';
+        }
+        $defs->resourceType = (object) ['enum' => $resourceTypes];
 
         return $copy;
     }
@@ -481,6 +491,14 @@ final class WireValidator
                 return $this->withFeatures(['text_comments']);
             }
         }
+        if ($operation === OfficeOperation::Search->value && $input instanceof stdClass) {
+            $resourceType = $input->resource_type ?? null;
+            return match ($resourceType) {
+                'pdf' => $this->withFeatures(['pdf_page']),
+                'html' => $this->withFeatures(['html_section']),
+                default => $this,
+            };
+        }
         if ($operation !== OfficeOperation::Read->value) {
             return $this;
         }
@@ -488,6 +506,11 @@ final class WireValidator
         $selector = $input instanceof stdClass ? ($input->selector ?? null) : null;
         $kind = $selector instanceof stdClass ? ($selector->kind ?? null) : null;
 
-        return $kind === 'sheet_range' ? $this->withSheetRange() : $this;
+        return match ($kind) {
+            'sheet_range' => $this->withSheetRange(),
+            'pdf_page' => $this->withFeatures(['pdf_page']),
+            'html_section' => $this->withFeatures(['html_section']),
+            default => $this,
+        };
     }
 }

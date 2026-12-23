@@ -246,6 +246,8 @@ final readonly class OfficeCapabilities
         return match ($type) {
             ResourceType::Text => ['text_outline', 'text_block'],
             ResourceType::Sheet => ['sheet_catalog', 'sheet_table'],
+            ResourceType::Pdf => ['pdf_page'],
+            ResourceType::Html => ['html_section'],
         };
     }
 

@@ -19,6 +19,12 @@
         <testsuite name="sheets">
             <directory>packages/sheets/tests</directory>
         </testsuite>
+        <testsuite name="pdf">
+            <directory>packages/pdf/tests</directory>
+        </testsuite>
+        <testsuite name="html">
+            <directory>packages/html/tests</directory>
+        </testsuite>
         <testsuite name="laravel-ai">
             <directory>packages/laravel-ai/tests</directory>
         </testsuite>
@@ -42,6 +48,8 @@
             <directory>packages/documents/src</directory>
             <directory>packages/collaboration/src</directory>
             <directory>packages/sheets/src</directory>
+            <directory>packages/pdf/src</directory>
+            <directory>packages/html/src</directory>
             <directory>packages/laravel-ai/src</directory>
             <directory>packages/agentools/src</directory>
             <directory>packages/mcp/src</directory>
