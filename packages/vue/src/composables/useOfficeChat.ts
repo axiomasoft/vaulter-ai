@@ -170,6 +170,8 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   ))
   const pendingEventsBySeq = new Map<number, ChatSseEvent>()
   let workspaceEpoch = 0
+  let catalogLoaded = false
+  let selectionTicket = 0
   let gapRecoveryInFlight = false
 
   // Separate explicit UI status flags (interrupted vs waiting approval vs owner committed vs verified)
@@ -211,7 +213,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   function grantConsent(targetRecipient: string): void {
-    recipient.value = targetRecipient
+    if (!targetRecipient || targetRecipient !== recipient.value) return
     consentedRecipient.value = targetRecipient
   }
 
@@ -371,6 +373,15 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     }
     if (details.consented_recipient !== undefined) {
       consentedRecipient.value = details.consented_recipient
+    }
+    syncRecipient()
+    if (foundHidden) {
+      rules.value = []
+      summary.value = null
+      draftsByThread.value = {}
+      sessions.value = []
+      consentedRecipient.value = null
+      session.value = { ...details, title: null, rules: [], summary: null, consented_recipient: null }
     }
     proposalsById.value = kept
   }
@@ -1020,9 +1031,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (trimmed === '') {
       throw new OfficeWorkspaceApiError('Message cannot be empty.', 400, 'invalid_input', false, 'fail')
     }
-    if (requiresReconsent.value) {
-      throw new OfficeWorkspaceApiError('Recipient changed; re-consent is required before sending.', 412, 'precondition_failed', false, 'stop')
-    }
+    assertProviderReady()
 
     const generation = sessionGeneration
     sending.value = true
@@ -1030,6 +1039,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     try {
       const id = await ensureSession()
       if (disposed || generation !== sessionGeneration) throw new Error('Chat session is no longer active.')
+      assertProviderReady()
       const msgId = customMessageId ?? generateMessageId()
       const activeSelection = normalizeChatSelection(customSelection !== undefined ? customSelection : selection.value)
       const scope = new Set(resourceIds.value)
@@ -1400,12 +1410,42 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     broadcastSync('messages_updated', sid)
   }
 
+  function selectedOption() {
+    return providers.value.find(p => p.id === selectedProvider.value && p.model === selectedModel.value)
+  }
+
+  function syncRecipient() {
+    if (!catalogLoaded || !selectedProvider.value) return
+    const option = selectedOption()
+    recipient.value = option?.recipient ?? null
+    if (!option?.available || recipient.value !== consentedRecipient.value) consentedRecipient.value = null
+  }
+
+  function assertProviderReady() {
+    if (catalogLoaded && selectedProvider.value) {
+      const option = selectedOption()
+      if (!option?.available || (option.external && !option.recipient))
+        throw new OfficeWorkspaceApiError('Provider unavailable.', 412, 'precondition_failed', false, 'stop')
+    }
+    if (requiresReconsent.value)
+      throw new OfficeWorkspaceApiError('Recipient consent required.', 412, 'precondition_failed', false, 'stop')
+  }
+
+  // Only the writer announces host-confirmed changes. Passive refreshes never rebroadcast.
+  async function refreshAfterMutation(sid: string): Promise<void> {
+    if (disposed || sid !== sessionId.value) return
+    broadcastSync('messages_updated', sid)
+    await refreshSession(sid)
+  }
+
   async function loadProviders(): Promise<ChatProviderOption[]> {
     if (!client.listChatProviders) return providers.value
     const ticket = ++providerTicket
     const result = await client.listChatProviders()
     if (ticket !== providerTicket || disposed) return []
     providers.value = result.providers
+    catalogLoaded = true
+    syncRecipient()
     return result.providers
   }
 
@@ -1416,9 +1456,10 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     consented = false,
   ): Promise<void> {
     const generation = sessionGeneration
-    const option = providers.value.find(p => p.id === providerId)
-    if (option && (!option.available || option.model !== model || (option.recipient ?? null) !== targetRecipient))
+    const option = providers.value.find(p => p.id === providerId && p.model === model)
+    if (catalogLoaded && (!option?.available || (option.external && !option.recipient) || (option.recipient ?? null) !== targetRecipient))
       throw new Error('Provider unavailable.')
+    const ticket = ++selectionTicket
     if (sessionId.value && client.updateChatSession) {
       await client.updateChatSession(sessionId.value, {
         provider: providerId,
@@ -1427,7 +1468,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         consentedRecipient: consented && targetRecipient ? targetRecipient : null,
       })
     }
-    if (generation !== sessionGeneration || disposed) return
+    if (generation !== sessionGeneration || disposed || ticket !== selectionTicket) return
     selectedProvider.value = providerId
     selectedModel.value = model
     recipient.value = targetRecipient
@@ -1443,6 +1484,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     loadingSessions.value = false
     showArchived.value = false
     providers.value = []
+    catalogLoaded = false
     sessions.value = []
     sessionsNextCursor.value = null
     rules.value = []
@@ -1465,6 +1507,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     try {
       const sid = await ensureSession()
       if (generation !== sessionGeneration || input.signal?.aborted || disposed) return null
+      assertProviderReady()
       const result = await client.postDocumentTurn(sid, input)
       if (generation !== sessionGeneration || input.signal?.aborted || disposed) return null
       if (result.session_id !== sid || result.user_message_id !== input.messageId || result.assistant?.role !== 'assistant')
@@ -1646,6 +1689,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     setWorkspaceScope,
     ensureSession,
     refreshSession,
+    refreshAfterMutation,
     loadSessions,
     startNewDraftThread,
     switchSession,

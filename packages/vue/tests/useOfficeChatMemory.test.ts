@@ -43,7 +43,9 @@ describe('useOfficeChat document memory and thread lifecycle', () => {
       deleteChatRule: vi.fn(async () => undefined),
       confirmChatProposal: vi.fn(async (_sid, mid, input) => ({ message_id: mid, applied_revision_id: input.applied_revision_id, applied_block_id: input.applied_block_id ?? null, status: 'applied' })),
       rejectChatProposal: vi.fn(async (_sid, mid) => ({ message_id: mid, status: 'rejected' })),
-      listChatProviders: vi.fn(async () => ({ providers: [{ id: 'local', label: 'Local', model: 'vaulter-local-v1', external: false, available: true }] })),
+      listChatProviders: vi.fn(async () => ({ providers: [{ id: 'local', label: 'Local', model: 'vaulter-local-v1', external: false, available: true },
+        { id: 'ext', label: 'A', model: 'ext-model', external: true, recipient: 'vendor-a', available: true },
+        { id: 'ext', label: 'B', model: 'ext-model-2', external: true, recipient: 'vendor-b', available: true }] })),
     }
 
     const chat = useOfficeChat(client, { resourceIds: ['00000000-0000-7000-8000-000000000099'], workspaceId: 'ws-1' })
@@ -53,7 +55,9 @@ describe('useOfficeChat document memory and thread lifecycle', () => {
     expect(chat.sessionId.value).toBeNull()
 
     await chat.loadProviders()
-    expect(chat.providers.value).toHaveLength(1)
+    expect(chat.providers.value).toHaveLength(3)
+    await expect(chat.selectProvider('unknown', 'test', 'bad', true)).rejects.toThrow()
+    await expect(chat.selectProvider('ext', 'ext-model', 'bad', true)).rejects.toThrow()
 
     await chat.addRule('Сохраняй суммы', true)
     expect(client.createChatSession).toHaveBeenCalledOnce()
@@ -162,4 +166,37 @@ it('drops late document turns and closes the channel on disposal', async () => {
     vi.unstubAllGlobals()
   }
   expect(close).toHaveBeenCalledOnce()
+})
+
+it('refreshes a peer once after a confirmed edit without echo or cross-scope updates', async () => {
+  const channels: Array<{ name: string; onmessage?: (event: { data: unknown }) => void }> = []
+  const sent = vi.fn()
+  vi.stubGlobal('BroadcastChannel', class {
+    constructor(public name: string) { channels.push(this) }
+    close() { channels.splice(channels.indexOf(this), 1) }
+    postMessage(data: unknown) {
+      sent(data)
+      for (const other of channels) if (other !== this && other.name === this.name) other.onmessage?.({ data })
+    }
+  })
+  const scope = effectScope()
+  try {
+    const base = makeSession()
+    const getChatSession = vi.fn(async () => base)
+    const open = (workspaceId: string) => scope.run(() => useOfficeChat({
+      getChatSession,
+      createChatSession: async () => base,
+      postDocumentTurn: vi.fn(),
+    }, { workspaceId, initialSession: base, resourceIds: ['doc'] }))!
+    const writer = open('first')
+    open('first')
+    open('second')
+    await writer.refreshAfterMutation(base.session_id)
+    expect(getChatSession).toHaveBeenCalledTimes(2)
+    expect(sent).toHaveBeenCalledOnce()
+  } finally {
+    scope.stop()
+    vi.unstubAllGlobals()
+  }
+  expect(channels).toHaveLength(0)
 })
