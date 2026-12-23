@@ -156,3 +156,16 @@ test('prune rechecks owner recovery after waiting for the run lock', function ()
     expect($published)->toBeTrue()
         ->and($runs->findStep($ctx, $run->runId, $step->stepId)->resumeInput['digest'])->toBe('retained');
 });
+
+test('missing tariff reports unknownCost separately from zero cost', function (): void {
+    $fixture = new TextCommandFixture($this->app);
+    $ctx = $fixture->context;
+    $runs = app(Runs::class);
+    $run = $runs->createOrFind($ctx, 'chat', 'unknown-cost', '1', []);
+
+    $summary = app(RunReport::class)->show($ctx, $run->runId);
+    expect($summary['unknown_cost'])->toBeTrue()
+        ->and($summary['unknownCost'])->toBeTrue()
+        ->and($summary['cost'])->toBeNull()
+        ->and($summary['unconfirmed_steps'])->toBe(0);
+});

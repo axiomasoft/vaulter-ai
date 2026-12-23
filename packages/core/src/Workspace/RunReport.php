@@ -123,6 +123,15 @@ final readonly class RunReport
             $outcome = $reason === null ? $state : ($accepted ? 'partially_applied' : 'rejected');
             $until = $this->db->parseUtcTimestamp(QueryRecord::raw($run, 'context_until'));
 
+            $usage = $controls['usage'] ?? null;
+            $hasCost = is_array($usage) && array_key_exists('cost', $usage) && $usage['cost'] !== null;
+            $cost = $hasCost ? (float) $usage['cost'] : null;
+            $unknownCost = ! $hasCost;
+            $unconfirmedSteps = 0;
+            foreach (['waiting', 'dispatched', 'pending', 'running'] as $unconfirmedState) {
+                $unconfirmedSteps += $statuses[$unconfirmedState] ?? 0;
+            }
+
             return [
                 'run_id' => $runId,
                 'initiator' => $initiator,
@@ -132,11 +141,16 @@ final readonly class RunReport
                 'outcome' => $outcome,
                 'step_count' => $steps->count(),
                 'statuses' => $statuses,
+                'unconfirmed_steps' => $unconfirmedSteps,
                 'wait_seconds' => $waiting ? max(0, $now->getTimestamp() - ($waitingSince ?? $updated)->getTimestamp()) : 0,
                 'limit_reason' => $reason,
                 'limits' => $controls['limits'] ?? null,
                 'used_steps' => $controls['steps'] ?? null,
                 'used_reads' => $controls['reads'] ?? null,
+                'usage' => is_array($usage) ? $usage : null,
+                'cost' => $cost,
+                'unknown_cost' => $unknownCost,
+                'unknownCost' => $unknownCost,
                 'next_action' => match (true) {
                     $reason !== null => 'new_run',
                     $state === 'awaiting_approval' => 'review',

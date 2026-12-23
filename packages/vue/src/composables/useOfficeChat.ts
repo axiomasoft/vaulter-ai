@@ -43,6 +43,9 @@ export interface UseOfficeChatOptions {
   autoLoadProposals?: boolean
   baseReconnectDelayMs?: number
   maxReconnectAttempts?: number
+  workspaceId?: string | null
+  recipient?: string | null
+  fetchMissingEvents?: (sessionId: string, afterSeq: number) => Promise<ChatSseEvent[]>
 }
 
 export type OfficeChatCompatibleClient = OfficeChatClient & Partial<Pick<OfficeWorkspaceClient, 'getProposal' | 'decideProposal' | 'getCapabilities'>>
@@ -87,6 +90,15 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   const lastDecisionWon = ref<boolean | null>(null)
   const resetCount = ref(0)
   const hasHiddenContent = ref(false)
+  const workspaceId = ref<string | null>(options.workspaceId ?? null)
+  const recipient = ref<string | null>(options.recipient ?? null)
+  const consentedRecipient = ref<string | null>(null)
+  const requiresReconsent = computed<boolean>(() => (
+    recipient.value !== null && consentedRecipient.value !== null && recipient.value !== consentedRecipient.value
+  ))
+  const pendingEventsBySeq = new Map<number, ChatSseEvent>()
+  let workspaceEpoch = 0
+  let gapRecoveryInFlight = false
 
   // Separate explicit UI status flags (interrupted vs waiting approval vs owner committed vs verified)
   const approvalWaitingByRun = ref<Record<string, boolean>>({})
@@ -115,6 +127,24 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
   function setResourceIds(ids: string[]): void {
     resourceIds.value = Array.from(new Set(ids.filter((id) => id.trim() !== '')))
+  }
+
+  function grantConsent(targetRecipient: string): void {
+    recipient.value = targetRecipient
+    consentedRecipient.value = targetRecipient
+  }
+
+  function setRecipient(nextRecipient: string | null): void {
+    recipient.value = nextRecipient
+  }
+
+  function setWorkspaceScope(nextWorkspaceId: string | null): void {
+    if (nextWorkspaceId === workspaceId.value) return
+    workspaceEpoch += 1
+    workspaceId.value = nextWorkspaceId
+    pendingEventsBySeq.clear()
+    gapRecoveryInFlight = false
+    beginSessionChange(null)
   }
 
   function verifiedReceipt(call: ChatToolCallSummary): boolean {
@@ -400,7 +430,61 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     }
   }
 
-  function handleSseEvent(event: ChatSseEvent): void {
+  function drainBufferedEvents(): void {
+    while (pendingEventsBySeq.has(lastSeq.value + 1)) {
+      const next = pendingEventsBySeq.get(lastSeq.value + 1)!
+      pendingEventsBySeq.delete(lastSeq.value + 1)
+      applySseEvent(next)
+    }
+  }
+
+  async function requestGapRecovery(): Promise<void> {
+    const id = sessionId.value
+    if (!id || gapRecoveryInFlight || typeof options.fetchMissingEvents !== 'function') return
+    gapRecoveryInFlight = true
+    const capturedEpoch = workspaceEpoch
+    const capturedGen = sessionGeneration
+    try {
+      const missing = await options.fetchMissingEvents(id, lastSeq.value)
+      if (disposed || capturedEpoch !== workspaceEpoch || capturedGen !== sessionGeneration || sessionId.value !== id) {
+        return
+      }
+      for (const item of missing) {
+        if (item.seq !== null && item.seq > lastSeq.value && !pendingEventsBySeq.has(item.seq)) {
+          pendingEventsBySeq.set(item.seq, item)
+        }
+      }
+      drainBufferedEvents()
+    } catch {
+      // Gap recovery will be retried on the next event or refresh.
+    } finally {
+      if (capturedEpoch === workspaceEpoch && capturedGen === sessionGeneration) {
+        gapRecoveryInFlight = false
+      }
+    }
+  }
+
+  function handleSseEvent(event: ChatSseEvent, eventEpoch = workspaceEpoch): void {
+    if (disposed || eventEpoch !== workspaceEpoch) {
+      return
+    }
+    if (event.type !== 'hidden' && event.type !== 'reset' && event.seq !== null) {
+      if (event.seq <= lastSeq.value) {
+        return
+      }
+      if (event.seq > lastSeq.value + 1) {
+        if (!pendingEventsBySeq.has(event.seq)) {
+          pendingEventsBySeq.set(event.seq, event)
+        }
+        void requestGapRecovery()
+        return
+      }
+    }
+    applySseEvent(event)
+    drainBufferedEvents()
+  }
+
+  function applySseEvent(event: ChatSseEvent): void {
     if (event.type !== 'hidden' && event.type !== 'reset' && event.seq !== null && event.seq <= lastSeq.value) {
       return
     }
@@ -778,6 +862,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (trimmed === '') {
       throw new OfficeWorkspaceApiError('Message cannot be empty.', 400, 'invalid_input', false, 'fail')
     }
+    if (requiresReconsent.value) {
+      throw new OfficeWorkspaceApiError('Recipient changed; re-consent is required before sending.', 412, 'precondition_failed', false, 'stop')
+    }
 
     const generation = sessionGeneration
     sending.value = true
@@ -1137,8 +1224,15 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     submittingProposalIds,
     error,
     lastDecisionWon,
+    workspaceId,
+    recipient,
+    consentedRecipient,
+    requiresReconsent,
     setSelection,
     setResourceIds,
+    grantConsent,
+    setRecipient,
+    setWorkspaceScope,
     ensureSession,
     refreshSession,
     loadSessions,

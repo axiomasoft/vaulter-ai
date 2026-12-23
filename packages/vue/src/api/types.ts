@@ -380,6 +380,18 @@ export interface ChatSnapshotFragment {
   hidden: boolean
 }
 
+export interface RunReportSummary {
+  run_id: string
+  state: string
+  outcome: string
+  limit_reason: string | null
+  unconfirmed_steps?: number
+  wait_seconds: number
+  cost?: number | null
+  unknown_cost?: boolean
+  unknownCost?: boolean
+}
+
 export interface ChatSessionDetails {
   session_id: string
   state: string
