@@ -297,7 +297,7 @@ final readonly class OfficeCoreSchema
                     project_scope {$opaque} NOT NULL CHECK ({$opaqueLength('project_scope')}),
                     owner_subject {$opaque} NOT NULL CHECK ({$opaqueLength('owner_subject')}),
                     profile_revision varchar(128) NOT NULL CHECK (length(profile_revision) BETWEEN 1 AND 128),
-                    state varchar(16) NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'archived')),
+                    state varchar(16) NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'archived', 'deleted')),
                     last_seq bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
                     retention_until {$stamp} NOT NULL,
                     created_at {$stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -431,7 +431,7 @@ final readonly class OfficeCoreSchema
                 $this->db->connection()->statement("SET LOCAL lock_timeout = '2s'");
                 $this->db->connection()->statement("SET LOCAL statement_timeout = '15s'");
             }
-            foreach (['ai_tool_calls', 'ai_chat_events', 'ai_chat_messages', 'ai_chat_sessions'] as $entity) {
+            foreach (['ai_tool_calls', 'ai_chat_rules', 'ai_chat_summaries', 'ai_chat_events', 'ai_chat_messages', 'ai_chat_sessions'] as $entity) {
                 $this->db->connection()->statement("DROP TABLE IF EXISTS {$this->q($entity)}");
             }
         });
@@ -1020,5 +1020,130 @@ final readonly class OfficeCoreSchema
         $connection->statement("DROP INDEX IF EXISTS {$this->idx('ai_run_steps_proposal')}");
         $connection->statement("DROP INDEX IF EXISTS {$this->idx('ai_chat_sessions_retention')}");
         $connection->statement("DROP INDEX IF EXISTS {$this->idx('ai_chat_events_dedupe')}");
+    }
+
+    /**
+     * Expand chat tables for personal doc-scoped threads, pinned rules, deterministic summaries,
+     * provider/model preferences, consent binding, proposal apply links, and usage metadata.
+     * Safe to run on both fresh and existing PostgreSQL/SQLite schemas (S21: host-invoked only).
+     */
+    public function upgradeChatMemoryAndThreads(): void
+    {
+        $connection = $this->db->connection();
+        $schema = $connection->getSchemaBuilder();
+        $pgsql = $this->db->driver() === 'pgsql';
+        $sessionsTable = $this->db->table('ai_chat_sessions');
+        if (! $schema->hasTable($sessionsTable)) {
+            return;
+        }
+        $sessions = $this->q('ai_chat_sessions');
+        $messagesTable = $this->db->table('ai_chat_messages');
+        $messages = $this->q('ai_chat_messages');
+        $rulesTable = $this->db->table('ai_chat_rules');
+        $rules = $this->q('ai_chat_rules');
+        $summariesTable = $this->db->table('ai_chat_summaries');
+        $summaries = $this->q('ai_chat_summaries');
+
+        $uuid = $pgsql ? 'uuid' : 'text';
+        $stamp = $pgsql ? 'timestamptz' : 'text';
+        $binary = $pgsql ? 'bytea' : 'blob';
+        $opaque = $pgsql ? 'varchar(255) COLLATE "C"' : 'text COLLATE BINARY';
+        $jsonType = $pgsql ? 'jsonb' : 'text';
+        $boolType = $pgsql ? 'boolean' : 'integer';
+        $boolTrue = $pgsql ? 'true' : '1';
+        $bytes = $pgsql ? 'octet_length' : 'length';
+        $opaqueLength = static fn (string $column): string => $pgsql
+            ? "octet_length({$column}) BETWEEN 1 AND 255"
+            : "length(CAST({$column} AS blob)) BETWEEN 1 AND 255";
+
+        $sessionColumns = [
+            'resource_id' => $uuid.' NULL',
+            'title' => ($pgsql ? 'varchar(160)' : 'text').' NULL',
+            'client_request_id' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
+            'selected_provider' => ($pgsql ? 'varchar(64)' : 'text').' NULL',
+            'selected_model' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
+            'consented_recipient' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
+            'last_activity_at' => $stamp.' NOT NULL DEFAULT CURRENT_TIMESTAMP',
+            'deleted_at' => $stamp.' NULL',
+            'provider_conversation_id' => ($pgsql ? 'varchar(255)' : 'text').' NULL',
+            'provider_cleanup_state' => ($pgsql ? 'varchar(32)' : 'text').' NULL',
+        ];
+        foreach ($sessionColumns as $col => $def) {
+            if (! $schema->hasColumn($sessionsTable, $col)) {
+                $connection->statement("ALTER TABLE {$sessions} ADD COLUMN {$col} {$def}");
+            }
+        }
+        if ($pgsql) {
+            $connection->statement(<<<SQL
+                DO $$
+                DECLARE c_name text;
+                BEGIN
+                    SELECT conname INTO c_name
+                    FROM pg_constraint
+                    WHERE conrelid = '{$sessionsTable}'::regclass
+                      AND contype = 'c'
+                      AND pg_get_constraintdef(oid) LIKE '%archived%'
+                      AND pg_get_constraintdef(oid) NOT LIKE '%deleted%'
+                    LIMIT 1;
+                    IF c_name IS NOT NULL THEN
+                        EXECUTE format('ALTER TABLE {$sessions} DROP CONSTRAINT %I', c_name);
+                        ALTER TABLE {$sessions} ADD CONSTRAINT {$this->idx('ai_chat_sessions_state_chk')}
+                            CHECK (state IN ('active', 'archived', 'deleted'));
+                    END IF;
+                END $$;
+                SQL);
+        }
+        $connection->statement("CREATE INDEX IF NOT EXISTS {$this->idx('ai_chat_sessions_resource_scope')} ON {$sessions} (tenant_id, project_scope, owner_subject, resource_id, state, last_activity_at DESC, session_id DESC)");
+        $connection->statement("CREATE UNIQUE INDEX IF NOT EXISTS {$this->idx('ai_chat_sessions_client_req')} ON {$sessions} (tenant_id, project_scope, owner_subject, client_request_id) WHERE client_request_id IS NOT NULL");
+
+        $messageColumns = [
+            'proposal_json' => $jsonType.' NULL',
+            'applied_revision_id' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
+            'applied_block_id' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
+            'applied_command_id' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
+            'usage_json' => $jsonType.' NULL',
+            'provider' => ($pgsql ? 'varchar(64)' : 'text').' NULL',
+            'model' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
+        ];
+        if ($schema->hasTable($messagesTable)) {
+            foreach ($messageColumns as $col => $def) {
+                if (! $schema->hasColumn($messagesTable, $col)) {
+                    $connection->statement("ALTER TABLE {$messages} ADD COLUMN {$col} {$def}");
+                }
+            }
+        }
+
+        if (! $schema->hasTable($rulesTable)) {
+            $connection->statement(<<<SQL
+                CREATE TABLE {$rules} (
+                    rule_id {$uuid} PRIMARY KEY NOT NULL,
+                    session_id {$uuid} NOT NULL REFERENCES {$sessions}(session_id) ON DELETE CASCADE,
+                    tenant_id {$opaque} NOT NULL CHECK ({$opaqueLength('tenant_id')}),
+                    project_scope {$opaque} NOT NULL CHECK ({$opaqueLength('project_scope')}),
+                    owner_subject {$opaque} NOT NULL CHECK ({$opaqueLength('owner_subject')}),
+                    pinned {$boolType} NOT NULL DEFAULT {$boolTrue},
+                    key_id varchar(128) NOT NULL CHECK (length(key_id) BETWEEN 1 AND 128),
+                    encrypted_body {$binary} NOT NULL CHECK ({$bytes}(encrypted_body) > 0),
+                    created_at {$stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at {$stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                SQL);
+            $connection->statement("CREATE INDEX IF NOT EXISTS {$this->idx('ai_chat_rules_session')} ON {$rules} (session_id, created_at, rule_id)");
+        }
+
+        if (! $schema->hasTable($summariesTable)) {
+            $connection->statement(<<<SQL
+                CREATE TABLE {$summaries} (
+                    session_id {$uuid} PRIMARY KEY NOT NULL REFERENCES {$sessions}(session_id) ON DELETE CASCADE,
+                    tenant_id {$opaque} NOT NULL CHECK ({$opaqueLength('tenant_id')}),
+                    project_scope {$opaque} NOT NULL CHECK ({$opaqueLength('project_scope')}),
+                    owner_subject {$opaque} NOT NULL CHECK ({$opaqueLength('owner_subject')}),
+                    covered_message_count integer NOT NULL DEFAULT 0 CHECK (covered_message_count >= 0),
+                    key_id varchar(128) NOT NULL CHECK (length(key_id) BETWEEN 1 AND 128),
+                    encrypted_summary {$binary} NOT NULL CHECK ({$bytes}(encrypted_summary) > 0),
+                    updated_at {$stamp} NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                SQL);
+        }
     }
 }

@@ -362,6 +362,47 @@ export interface VisibleChatMessage {
   content: string
   selection?: ChatEditorSelection
   hidden?: false
+  proposal?: Record<string, unknown> | null
+  applied_revision_id?: string | null
+  applied_block_id?: string | null
+  usage?: ChatMessageUsage | null
+  provider?: string | null
+  model?: string | null
+}
+
+export interface ChatMessageUsage {
+  input_tokens?: number | null
+  cached_tokens?: number | null
+  output_tokens?: number | null
+  unknown_cost?: boolean
+}
+
+export interface ChatRule {
+  rule_id: string
+  body: string
+  pinned: boolean
+  updated_at?: string | null
+}
+
+export interface ChatSummary {
+  summary: string
+  covered_message_count: number
+  updated_at?: string | null
+}
+
+export interface ChatProviderOption {
+  id: string
+  label: string
+  model: string
+  external: boolean
+  recipient?: string | null
+  disclosure?: string | null
+  available: boolean
+}
+
+export interface ChatHistoryLinkPayload {
+  revisionId?: string | null
+  blockId?: string | null
 }
 
 export interface HiddenChatMessage {
@@ -401,11 +442,34 @@ export interface ChatSessionDetails {
   runs: ChatRunSummary[]
   tool_calls: ChatToolCallSummary[]
   messages: ChatMessage[]
+  next_before?: string | null
   live_fragments?: ChatSnapshotFragment[]
+  resource_id?: string | null
+  title?: string | null
+  selected_provider?: string | null
+  selected_model?: string | null
+  consented_recipient?: string | null
+  last_activity_at?: string | null
+  rules?: ChatRule[]
+  summary?: ChatSummary | null
 }
 
 export interface CreateChatSessionInput {
   retentionSeconds?: number
+  resourceId?: string | null
+  title?: string | null
+  clientRequestId?: string | null
+  provider?: string | null
+  model?: string | null
+  consentedRecipient?: string | null
+}
+
+export interface UpdateChatSessionInput {
+  title?: string
+  provider?: string | null
+  model?: string | null
+  recipient?: string | null
+  consentedRecipient?: string | null
 }
 
 export interface PostChatMessageInput {
@@ -442,6 +506,13 @@ export interface ChatSessionSummary {
   session_id: string
   state: string
   last_seq: number
+  resource_id?: string | null
+  title?: string | null
+  selected_provider?: string | null
+  selected_model?: string | null
+  consented_recipient?: string | null
+  last_activity_at?: string | null
+  updated_at?: string | null
 }
 
 export interface ChatSessionListResult {

@@ -31,7 +31,13 @@ final readonly class ChatWorkspaceController
     {
         try {
             $context = $this->context($request, $resolver);
-            $retention = 86400;
+            $retention = 259200;
+            $resourceId = null;
+            $title = null;
+            $clientRequestId = null;
+            $provider = null;
+            $model = null;
+            $consentedRecipient = null;
             $rawContent = $request->getContent();
             if ($request->isJson() && trim($rawContent) !== '') {
                 $body = json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR);
@@ -44,9 +50,36 @@ final readonly class ChatWorkspaceController
                     }
                     $retention = $body->retention_seconds;
                 }
+                if (property_exists($body, 'resource_id') && $body->resource_id !== null) {
+                    if (! is_string($body->resource_id)) {
+                        throw OfficeException::invalidInput();
+                    }
+                    $resourceId = $body->resource_id;
+                }
+                if (property_exists($body, 'title') && $body->title !== null) {
+                    if (! is_string($body->title)) {
+                        throw OfficeException::invalidInput();
+                    }
+                    $title = $body->title;
+                }
+                if (property_exists($body, 'client_request_id') && $body->client_request_id !== null) {
+                    if (! is_string($body->client_request_id)) {
+                        throw OfficeException::invalidInput();
+                    }
+                    $clientRequestId = $body->client_request_id;
+                }
+                if (property_exists($body, 'provider') && is_string($body->provider)) {
+                    $provider = $body->provider;
+                }
+                if (property_exists($body, 'model') && is_string($body->model)) {
+                    $model = $body->model;
+                }
+                if (property_exists($body, 'consented_recipient') && is_string($body->consented_recipient)) {
+                    $consentedRecipient = $body->consented_recipient;
+                }
             }
             $chat = $container->make(ChatWorkspace::class);
-            $sessionId = $chat->open($context, $retention);
+            $sessionId = $chat->open($context, $retention, $resourceId, $title, $clientRequestId, $provider, $model, $consentedRecipient);
 
             return new JsonResponse(['data' => $chat->show($context, $sessionId)], 201);
         } catch (JsonException) {
@@ -76,11 +109,161 @@ final readonly class ChatWorkspaceController
         try {
             $context = $this->context($request, $resolver);
             $cursor = $request->query('cursor');
-            if ($cursor !== null && ! is_string($cursor)) {
+            $resourceId = $request->query('resource_id');
+            $state = $request->query('state');
+            if (($cursor !== null && ! is_string($cursor))
+                || ($resourceId !== null && ! is_string($resourceId))
+                || ($state !== null && ! is_string($state))) {
                 throw OfficeException::invalidInput();
             }
 
-            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->sessions($context, $cursor)]);
+            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->sessions($context, $cursor, $resourceId, $state)]);
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function update(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            if (! $body instanceof stdClass) {
+                throw OfficeException::invalidInput();
+            }
+            $chat = $container->make(ChatWorkspace::class);
+            if (property_exists($body, 'title')) {
+                if (! is_string($body->title)) {
+                    throw OfficeException::invalidInput();
+                }
+                $chat->rename($context, $id, $body->title);
+            }
+            if (property_exists($body, 'provider') || property_exists($body, 'model') || property_exists($body, 'recipient') || property_exists($body, 'consented_recipient')) {
+                $chat->updatePreferences(
+                    $context,
+                    $id,
+                    isset($body->provider) && is_string($body->provider) ? $body->provider : null,
+                    isset($body->model) && is_string($body->model) ? $body->model : null,
+                    isset($body->recipient) && is_string($body->recipient) ? $body->recipient : null,
+                    isset($body->consented_recipient) && is_string($body->consented_recipient) ? $body->consented_recipient : null,
+                );
+            }
+
+            return new JsonResponse(['data' => $chat->show($context, $id)]);
+        } catch (JsonException) {
+            return $this->error(OfficeException::invalidInput());
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function unarchive(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+
+            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->unarchive($context, $id)]);
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function destroy(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+
+            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->deleteSession($context, $id)]);
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function rulesIndex(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+
+            return new JsonResponse(['data' => ['rules' => $container->make(ChatWorkspace::class)->listRules($context, $id)]]);
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function rulesStore(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            if (! $body instanceof stdClass || ! isset($body->body) || ! is_string($body->body)) {
+                throw OfficeException::invalidInput();
+            }
+            $pinned = ! property_exists($body, 'pinned') || (bool) $body->pinned;
+
+            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->addRule($context, $id, $body->body, $pinned)], 201);
+        } catch (JsonException) {
+            return $this->error(OfficeException::invalidInput());
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function rulesUpdate(Request $request, CallContextResolver $resolver, Container $container, string $id, string $ruleId): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            if (! $body instanceof stdClass) {
+                throw OfficeException::invalidInput();
+            }
+            $text = property_exists($body, 'body') && is_string($body->body) ? $body->body : null;
+            $pinned = property_exists($body, 'pinned') ? (bool) $body->pinned : null;
+
+            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->updateRule($context, $id, $ruleId, $text, $pinned)]);
+        } catch (JsonException) {
+            return $this->error(OfficeException::invalidInput());
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function rulesDestroy(Request $request, CallContextResolver $resolver, Container $container, string $id, string $ruleId): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+            $container->make(ChatWorkspace::class)->deleteRule($context, $id, $ruleId);
+
+            return new JsonResponse(null, 204);
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function confirmProposal(Request $request, CallContextResolver $resolver, Container $container, string $id, string $proposalId): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            if (! $body instanceof stdClass || ! isset($body->applied_revision_id) || ! is_string($body->applied_revision_id)) {
+                throw OfficeException::invalidInput();
+            }
+            $blockId = isset($body->applied_block_id) && is_string($body->applied_block_id) ? $body->applied_block_id : null;
+            $commandId = isset($body->command_id) && is_string($body->command_id) ? $body->command_id : null;
+
+            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->confirmProposal($context, $id, $proposalId, $body->applied_revision_id, $blockId, $commandId)]);
+        } catch (JsonException) {
+            return $this->error(OfficeException::invalidInput());
+        } catch (OfficeException $exception) {
+            return $this->error($exception);
+        }
+    }
+
+    public function rejectProposal(Request $request, CallContextResolver $resolver, Container $container, string $id, string $proposalId): JsonResponse
+    {
+        try {
+            $context = $this->context($request, $resolver);
+
+            return new JsonResponse(['data' => $container->make(ChatWorkspace::class)->rejectProposal($context, $id, $proposalId)]);
         } catch (OfficeException $exception) {
             return $this->error($exception);
         }

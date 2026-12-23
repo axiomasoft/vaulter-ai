@@ -10,12 +10,15 @@ import type {
   CancelChatRunResult,
   ChatEditorSelection,
   ChatMessage,
+  ChatProviderOption,
   ChatProviderStatus,
+  ChatRule,
   ChatRunSummary,
   ChatSessionDetails,
   ChatSessionListResult,
   ChatSessionSummary,
   ChatSseEvent,
+  ChatSummary,
   ChatToolCallSummary,
   ProposalDecisionResult,
   ProposalDetails,
@@ -75,7 +78,50 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   const runs = ref<ChatRunSummary[]>(options.initialSession?.runs ? [...options.initialSession.runs] : [])
   const toolCalls = ref<ChatToolCallSummary[]>(options.initialSession?.tool_calls ? [...options.initialSession.tool_calls] : [])
   const provider = ref<ChatProviderStatus | null>(options.initialSession?.provider ?? null)
+  const rules = ref<ChatRule[]>(options.initialSession?.rules ? [...options.initialSession.rules] : [])
+  const summary = ref<ChatSummary | null>(options.initialSession?.summary ?? null)
+  const providers = ref<ChatProviderOption[]>([])
+  const selectedProvider = ref<string | null>(options.initialSession?.selected_provider ?? null)
+  const selectedModel = ref<string | null>(options.initialSession?.selected_model ?? null)
+  const draftsByThread = ref<Record<string, string>>({})
+  const showArchived = ref(false)
+  const loadingOlder = ref(false)
+  const nextBefore = ref<string | null>(options.initialSession?.next_before ?? null)
+  const hasOlder = computed(() => !!nextBefore.value)
   const lastSeq = ref<number>(options.initialSession?.last_seq ?? 0)
+  const tabId = generateMessageId()
+  let pendingClientRequestId: string | null = null
+  let syncChannel: BroadcastChannel | null = null
+
+  function broadcastSync(type: 'threads_updated' | 'messages_updated', targetSessionId: string | null): void {
+    try {
+      syncChannel?.postMessage({ type, sessionId: targetSessionId, tabId })
+    } catch {
+      // Ignore unavailable BroadcastChannel environments.
+    }
+  }
+
+  function setupSyncChannel(): void {
+    if (typeof BroadcastChannel === 'undefined') return
+    syncChannel?.close()
+    syncChannel = null
+    const resourceKey = resourceIds.value[0]
+    if (!workspaceId.value || !resourceKey) return
+    try {
+      syncChannel = new BroadcastChannel(`vaulter-ai-chat:${workspaceId.value}:${resourceKey}`)
+      syncChannel.onmessage = (event) => {
+        const data = event.data as { type?: string; sessionId?: string | null; tabId?: string } | null
+        if (!data || data.tabId === tabId || disposed) return
+        if (data.type === 'threads_updated') {
+          void loadSessions().catch(() => {})
+        } else if (data.type === 'messages_updated' && data.sessionId && data.sessionId === sessionId.value) {
+          void refreshSession(data.sessionId).catch(() => {})
+        }
+      }
+    } catch {
+      syncChannel = null
+    }
+  }
 
   const liveFragments = ref<ChatLiveFragment[]>([])
   const proposalsById = ref<Record<string, ProposalDetails>>({})
@@ -91,6 +137,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   const resetCount = ref(0)
   const hasHiddenContent = ref(false)
   const workspaceId = ref<string | null>(options.workspaceId ?? null)
+  setupSyncChannel()
   const recipient = ref<string | null>(options.recipient ?? null)
   const consentedRecipient = ref<string | null>(null)
   const requiresReconsent = computed<boolean>(() => (
@@ -274,6 +321,24 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         void fetchProposalSafe(id)
       }
     }
+    if (details.rules !== undefined) {
+      rules.value = [...details.rules]
+    }
+    if (details.summary !== undefined) {
+      summary.value = details.summary
+    }
+    if (details.next_before !== undefined) {
+      nextBefore.value = details.next_before
+    }
+    if (details.selected_provider !== undefined) {
+      selectedProvider.value = details.selected_provider
+    }
+    if (details.selected_model !== undefined) {
+      selectedModel.value = details.selected_model
+    }
+    if (details.consented_recipient !== undefined) {
+      consentedRecipient.value = details.consented_recipient
+    }
     proposalsById.value = kept
   }
 
@@ -378,11 +443,39 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     const generation = sessionGeneration
     loading.value = true
     error.value = null
+    if (!pendingClientRequestId) {
+      pendingClientRequestId = generateMessageId()
+    }
     try {
-      const created = await client.createChatSession(
-        retentionSeconds !== undefined ? { retentionSeconds } : {},
-      )
-      if (generation === sessionGeneration) applySessionSnapshot(created)
+      const created = await client.createChatSession({
+        ...(retentionSeconds !== undefined ? { retentionSeconds } : {}),
+        ...(resourceIds.value[0] ? { resourceId: resourceIds.value[0] } : {}),
+        clientRequestId: pendingClientRequestId,
+        ...(selectedProvider.value ? { provider: selectedProvider.value } : {}),
+        ...(selectedModel.value ? { model: selectedModel.value } : {}),
+        ...(consentedRecipient.value ? { consentedRecipient: consentedRecipient.value } : {}),
+      })
+      pendingClientRequestId = null
+      if (generation === sessionGeneration) {
+        applySessionSnapshot(created)
+        if (!sessions.value.some((s) => s.session_id === created.session_id)) {
+          sessions.value = [
+            {
+              session_id: created.session_id,
+              state: created.state,
+              last_seq: created.last_seq,
+              resource_id: created.resource_id ?? resourceIds.value[0] ?? null,
+              title: created.title ?? 'Новый диалог',
+              selected_provider: created.selected_provider ?? selectedProvider.value,
+              selected_model: created.selected_model ?? selectedModel.value,
+              consented_recipient: created.consented_recipient ?? consentedRecipient.value,
+              last_activity_at: created.last_activity_at ?? new Date().toISOString(),
+            },
+            ...sessions.value,
+          ]
+        }
+        broadcastSync('threads_updated', created.session_id)
+      }
       return created.session_id
     } catch (err) {
       if (generation === sessionGeneration) error.value = normalizeError(err)
@@ -1067,7 +1160,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     return ['rejected', 'failed', 'cancelled'].includes(run.state)
   })
 
-  async function loadSessions(loadOptions?: { cursor?: string | null; limit?: number; append?: boolean }): Promise<ChatSessionListResult> {
+  async function loadSessions(loadOptions?: { cursor?: string | null; limit?: number; append?: boolean; state?: 'active' | 'archived' | null }): Promise<ChatSessionListResult> {
     if (!client.listChatSessions) {
       return { sessions: sessions.value, next_cursor: sessionsNextCursor.value }
     }
@@ -1077,18 +1170,189 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       const result = await client.listChatSessions({
         cursor: loadOptions?.cursor ?? null,
         limit: loadOptions?.limit,
+        ...(resourceIds.value[0] ? { resourceId: resourceIds.value[0] } : {}),
+        ...(loadOptions?.state !== undefined
+          ? { state: loadOptions.state }
+          : showArchived.value
+            ? { state: 'archived' as const }
+            : {}),
       })
       sessions.value = loadOptions?.append ? [...sessions.value, ...result.sessions] : result.sessions
       sessionsNextCursor.value = result.next_cursor
       return result
     } catch (caught) {
-      error.value = caught instanceof OfficeWorkspaceApiError
-        ? caught
-        : new OfficeWorkspaceApiError(caught instanceof Error ? caught.message : String(caught), 500, 'unknown', false, 'stop')
-      throw caught
+      error.value = normalizeError(caught)
+      throw error.value
     } finally {
       loadingSessions.value = false
     }
+  }
+
+  function startNewDraftThread(): void {
+    pendingClientRequestId = null
+    beginSessionChange(null)
+    rules.value = []
+    summary.value = null
+    nextBefore.value = null
+  }
+
+  async function renameSession(targetSessionId: string, title: string): Promise<void> {
+    if (!client.updateChatSession) return
+    const updated = await client.updateChatSession(targetSessionId, { title })
+    sessions.value = sessions.value.map((s) => (s.session_id === targetSessionId ? { ...s, title: updated.title ?? title } : s))
+    if (session.value?.session_id === targetSessionId) {
+      session.value = { ...session.value, title: updated.title ?? title }
+    }
+    broadcastSync('threads_updated', targetSessionId)
+  }
+
+  async function unarchiveSession(targetSessionId?: string): Promise<void> {
+    const sid = targetSessionId ?? sessionId.value
+    if (!sid || !client.unarchiveChatSession) return
+    await client.unarchiveChatSession(sid)
+    sessions.value = sessions.value.map((s) => (s.session_id === sid ? { ...s, state: 'active' } : s))
+    if (session.value?.session_id === sid) {
+      session.value = { ...session.value, state: 'active' }
+    }
+    broadcastSync('threads_updated', sid)
+  }
+
+  async function deleteSession(targetSessionId?: string): Promise<void> {
+    const sid = targetSessionId ?? sessionId.value
+    if (!sid || !client.deleteChatSession) return
+    await client.deleteChatSession(sid)
+    sessions.value = sessions.value.filter((s) => s.session_id !== sid)
+    if (draftsByThread.value[sid] !== undefined) {
+      const copy = { ...draftsByThread.value }
+      delete copy[sid]
+      draftsByThread.value = copy
+    }
+    if (sessionId.value === sid) {
+      startNewDraftThread()
+    }
+    broadcastSync('threads_updated', sid)
+  }
+
+  async function loadOlderMessages(): Promise<void> {
+    const sid = sessionId.value
+    const before = nextBefore.value
+    if (!sid || !before || loadingOlder.value) return
+    loadingOlder.value = true
+    try {
+      const older = await client.getChatSession(sid, { before })
+      if (sessionId.value !== sid) return
+      const existingIds = new Set(messages.value.map((m) => m.message_id))
+      const prepended = older.messages.filter((m) => !existingIds.has(m.message_id))
+      messages.value = [...prepended, ...messages.value]
+      nextBefore.value = older.next_before ?? null
+    } finally {
+      loadingOlder.value = false
+    }
+  }
+
+  async function addRule(body: string, pinned = true): Promise<ChatRule | null> {
+    const sid = await ensureSession()
+    if (!client.addChatRule) return null
+    const rule = await client.addChatRule(sid, body, pinned)
+    rules.value = [...rules.value, rule]
+    broadcastSync('messages_updated', sid)
+    return rule
+  }
+
+  async function updateRule(ruleId: string, patch: { body?: string; pinned?: boolean }): Promise<void> {
+    const sid = sessionId.value
+    if (!sid || !client.updateChatRule) return
+    const updated = await client.updateChatRule(sid, ruleId, patch)
+    rules.value = rules.value.map((r) => (r.rule_id === ruleId ? updated : r))
+    broadcastSync('messages_updated', sid)
+  }
+
+  async function deleteRule(ruleId: string): Promise<void> {
+    const sid = sessionId.value
+    if (!sid || !client.deleteChatRule) return
+    await client.deleteChatRule(sid, ruleId)
+    rules.value = rules.value.filter((r) => r.rule_id !== ruleId)
+    broadcastSync('messages_updated', sid)
+  }
+
+  async function confirmProposalLink(
+    messageId: string,
+    input: { applied_revision_id: string; applied_block_id?: string | null; command_id?: string | null },
+  ): Promise<void> {
+    const sid = sessionId.value
+    if (!sid || !client.confirmChatProposal) return
+    await client.confirmChatProposal(sid, messageId, input)
+    messages.value = messages.value.map((m) => {
+      if (m.message_id !== messageId || m.hidden) return m
+      return {
+        ...m,
+        applied_revision_id: input.applied_revision_id,
+        applied_block_id: input.applied_block_id ?? null,
+        proposal: m.proposal
+          ? { ...m.proposal, status: 'applied', applied_revision_id: input.applied_revision_id, applied_block_id: input.applied_block_id ?? null }
+          : m.proposal,
+      }
+    })
+    broadcastSync('messages_updated', sid)
+  }
+
+  async function rejectProposalLink(messageId: string): Promise<void> {
+    const sid = sessionId.value
+    if (!sid || !client.rejectChatProposal) return
+    await client.rejectChatProposal(sid, messageId)
+    messages.value = messages.value.map((m) => {
+      if (m.message_id !== messageId || m.hidden) return m
+      return {
+        ...m,
+        proposal: m.proposal ? { ...m.proposal, status: 'rejected' } : m.proposal,
+      }
+    })
+    broadcastSync('messages_updated', sid)
+  }
+
+  async function loadProviders(): Promise<ChatProviderOption[]> {
+    if (!client.listChatProviders) return providers.value
+    const result = await client.listChatProviders()
+    providers.value = result.providers
+    return result.providers
+  }
+
+  async function selectProvider(
+    providerId: string,
+    model: string,
+    targetRecipient: string | null,
+    consented = false,
+  ): Promise<void> {
+    selectedProvider.value = providerId
+    selectedModel.value = model
+    recipient.value = targetRecipient
+    if (consented && targetRecipient) {
+      consentedRecipient.value = targetRecipient
+    } else if (targetRecipient && consentedRecipient.value !== targetRecipient) {
+      consentedRecipient.value = null
+    }
+    if (sessionId.value && client.updateChatSession) {
+      await client.updateChatSession(sessionId.value, {
+        provider: providerId,
+        model,
+        recipient: targetRecipient,
+        consentedRecipient: consented && targetRecipient ? targetRecipient : null,
+      })
+    }
+  }
+
+  function resetAll(): void {
+    pendingClientRequestId = null
+    disconnectStream()
+    beginSessionChange(null)
+    sessions.value = []
+    sessionsNextCursor.value = null
+    rules.value = []
+    summary.value = null
+    nextBefore.value = null
+    draftsByThread.value = {}
+    consentedRecipient.value = null
+    error.value = null
   }
 
   async function switchSession(targetSessionId: string, connect = true): Promise<ChatSessionDetails> {
@@ -1204,6 +1468,16 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     proposalsById,
     activeProposals,
     provider,
+    rules,
+    summary,
+    providers,
+    selectedProvider,
+    selectedModel,
+    draftsByThread,
+    showArchived,
+    loadingOlder,
+    nextBefore,
+    hasOlder,
     selection,
     resourceIds,
     lastSeq,
@@ -1236,9 +1510,22 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     ensureSession,
     refreshSession,
     loadSessions,
+    startNewDraftThread,
     switchSession,
     openNewSession,
+    renameSession,
     archiveSession,
+    unarchiveSession,
+    deleteSession,
+    loadOlderMessages,
+    addRule,
+    updateRule,
+    deleteRule,
+    confirmProposalLink,
+    rejectProposalLink,
+    loadProviders,
+    selectProvider,
+    resetAll,
     cancelRun,
     retryRun,
     connectStream,

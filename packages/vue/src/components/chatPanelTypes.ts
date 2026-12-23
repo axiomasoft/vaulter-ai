@@ -1,4 +1,4 @@
-import type { ChatEditorSelection, ChatPanelMessages, ChatSessionDetails, NavigateRefPayload, ResourceCapabilities } from '../api/types'
+import type { ChatEditorSelection, ChatHistoryLinkPayload, ChatPanelMessages, ChatSessionDetails, NavigateRefPayload, ResourceCapabilities } from '../api/types'
 import type { OfficeChatCompatibleClient } from '../composables/useOfficeChat'
 
 export interface ChatPanelProps {
@@ -20,4 +20,5 @@ export type ChatPanelEvents = {
   decided: [payload: { proposalId: string; approved: boolean; won: boolean }]
   error: [message: string]
   'navigate-ref': [payload: NavigateRefPayload]
+  'navigate-history': [payload: ChatHistoryLinkPayload]
 }

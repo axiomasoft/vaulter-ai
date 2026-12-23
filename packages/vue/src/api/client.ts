@@ -2,6 +2,8 @@ import type {
   ArchiveChatSessionResult,
   CancelChatRunResult,
   ChatEditorSelection,
+  ChatProviderOption,
+  ChatRule,
   ChatSessionDetails,
   ChatSessionListResult,
   ChatSseEvent,
@@ -15,6 +17,7 @@ import type {
   ResumeRunOptions,
   RetryChatRunResult,
   RunDetails,
+  UpdateChatSessionInput,
 } from './types'
 
 export interface WorkspaceWireErrorPayload {
@@ -86,11 +89,21 @@ export interface OfficeWorkspaceClient {
 
 export interface OfficeChatClient {
   createChatSession(input?: CreateChatSessionInput): Promise<ChatSessionDetails>
-  getChatSession(sessionId: string): Promise<ChatSessionDetails>
+  getChatSession(sessionId: string, options?: { before?: string | null }): Promise<ChatSessionDetails>
   postChatMessage(sessionId: string, input: PostChatMessageInput): Promise<PostChatMessageResult>
   connectChatEvents(sessionId: string, options: ConnectChatEventsOptions): ChatEventSubscription
-  listChatSessions?(options?: { cursor?: string | null; limit?: number }): Promise<ChatSessionListResult>
+  listChatSessions?(options?: { cursor?: string | null; limit?: number; resourceId?: string | null; state?: 'active' | 'archived' | null }): Promise<ChatSessionListResult>
+  updateChatSession?(sessionId: string, input: UpdateChatSessionInput): Promise<ChatSessionDetails>
   archiveChatSession?(sessionId: string): Promise<ArchiveChatSessionResult>
+  unarchiveChatSession?(sessionId: string): Promise<{ session_id: string; state: string }>
+  deleteChatSession?(sessionId: string): Promise<{ session_id: string; state: string; provider_cleanup_state?: string | null }>
+  listChatRules?(sessionId: string): Promise<{ rules: ChatRule[] }>
+  addChatRule?(sessionId: string, body: string, pinned?: boolean): Promise<ChatRule>
+  updateChatRule?(sessionId: string, ruleId: string, input: { body?: string; pinned?: boolean }): Promise<ChatRule>
+  deleteChatRule?(sessionId: string, ruleId: string): Promise<void>
+  confirmChatProposal?(sessionId: string, proposalId: string, input: { applied_revision_id: string; applied_block_id?: string | null; command_id?: string | null }): Promise<{ message_id: string; applied_revision_id: string; applied_block_id?: string | null; status: string }>
+  rejectChatProposal?(sessionId: string, proposalId: string): Promise<{ message_id: string; status: string }>
+  listChatProviders?(): Promise<{ providers: ChatProviderOption[] }>
   cancelChatRun?(sessionId: string, runId: string): Promise<CancelChatRunResult>
   retryChatRun?(sessionId: string, runId: string): Promise<RetryChatRunResult>
 }
@@ -355,15 +368,22 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
         method: 'POST',
         body: JSON.stringify({
           ...(input.retentionSeconds !== undefined ? { retention_seconds: input.retentionSeconds } : {}),
+          ...(input.resourceId ? { resource_id: input.resourceId } : {}),
+          ...(input.title ? { title: input.title } : {}),
+          ...(input.clientRequestId ? { client_request_id: input.clientRequestId } : {}),
+          ...(input.provider ? { provider: input.provider } : {}),
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.consentedRecipient ? { consented_recipient: input.consentedRecipient } : {}),
         }),
       })
     },
 
-    async getChatSession(sessionId: string): Promise<ChatSessionDetails> {
-      return requestJson<ChatSessionDetails>(`/chat/sessions/${encodeURIComponent(sessionId)}`, { method: 'GET' })
+    async getChatSession(sessionId: string, options?: { before?: string | null }): Promise<ChatSessionDetails> {
+      const q = options?.before ? `?before=${encodeURIComponent(options.before)}` : ''
+      return requestJson<ChatSessionDetails>(`/chat/sessions/${encodeURIComponent(sessionId)}${q}`, { method: 'GET' })
     },
 
-    async listChatSessions(options?: { cursor?: string | null; limit?: number }): Promise<ChatSessionListResult> {
+    async listChatSessions(options?: { cursor?: string | null; limit?: number; resourceId?: string | null; state?: 'active' | 'archived' | null }): Promise<ChatSessionListResult> {
       const params = new URLSearchParams()
       if (options?.cursor) {
         params.set('cursor', options.cursor)
@@ -371,14 +391,87 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
       if (typeof options?.limit === 'number' && options.limit > 0) {
         params.set('limit', String(options.limit))
       }
+      if (options?.resourceId) {
+        params.set('resource_id', options.resourceId)
+      }
+      if (options?.state) {
+        params.set('state', options.state)
+      }
       const query = params.toString()
       return requestJson<ChatSessionListResult>(`/chat/sessions${query ? `?${query}` : ''}`, { method: 'GET' })
+    },
+
+    async updateChatSession(sessionId: string, input: UpdateChatSessionInput): Promise<ChatSessionDetails> {
+      return requestJson<ChatSessionDetails>(`/chat/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.provider !== undefined ? { provider: input.provider } : {}),
+          ...(input.model !== undefined ? { model: input.model } : {}),
+          ...(input.recipient !== undefined ? { recipient: input.recipient } : {}),
+          ...(input.consentedRecipient !== undefined ? { consented_recipient: input.consentedRecipient } : {}),
+        }),
+      })
     },
 
     async archiveChatSession(sessionId: string): Promise<ArchiveChatSessionResult> {
       return requestJson<ArchiveChatSessionResult>(`/chat/sessions/${encodeURIComponent(sessionId)}/archive`, {
         method: 'POST',
       })
+    },
+
+    async unarchiveChatSession(sessionId: string): Promise<{ session_id: string; state: string }> {
+      return requestJson<{ session_id: string; state: string }>(`/chat/sessions/${encodeURIComponent(sessionId)}/unarchive`, {
+        method: 'POST',
+      })
+    },
+
+    async deleteChatSession(sessionId: string): Promise<{ session_id: string; state: string; provider_cleanup_state?: string | null }> {
+      return requestJson<{ session_id: string; state: string; provider_cleanup_state?: string | null }>(`/chat/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+      })
+    },
+
+    async listChatRules(sessionId: string): Promise<{ rules: ChatRule[] }> {
+      return requestJson<{ rules: ChatRule[] }>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules`, { method: 'GET' })
+    },
+
+    async addChatRule(sessionId: string, body: string, pinned = true): Promise<ChatRule> {
+      return requestJson<ChatRule>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules`, {
+        method: 'POST',
+        body: JSON.stringify({ body, pinned }),
+      })
+    },
+
+    async updateChatRule(sessionId: string, ruleId: string, input: { body?: string; pinned?: boolean }): Promise<ChatRule> {
+      return requestJson<ChatRule>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules/${encodeURIComponent(ruleId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      })
+    },
+
+    async deleteChatRule(sessionId: string, ruleId: string): Promise<void> {
+      await requestJson<unknown>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules/${encodeURIComponent(ruleId)}`, {
+        method: 'DELETE',
+      }).catch(() => undefined)
+    },
+
+    async confirmChatProposal(sessionId: string, proposalId: string, input: { applied_revision_id: string; applied_block_id?: string | null; command_id?: string | null }) {
+      return requestJson<{ message_id: string; applied_revision_id: string; applied_block_id?: string | null; status: string }>(
+        `/chat/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/confirm`,
+        { method: 'POST', body: JSON.stringify(input) },
+      )
+    },
+
+    async rejectChatProposal(sessionId: string, proposalId: string) {
+      return requestJson<{ message_id: string; status: string }>(
+        `/chat/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/reject`,
+        { method: 'POST' },
+      )
+    },
+
+    async listChatProviders(): Promise<{ providers: ChatProviderOption[] }> {
+      return requestJson<{ providers: ChatProviderOption[] }>('/chat/providers', { method: 'GET' })
     },
 
     async cancelChatRun(sessionId: string, runId: string): Promise<CancelChatRunResult> {

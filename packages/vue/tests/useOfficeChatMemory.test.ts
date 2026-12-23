@@ -1,0 +1,97 @@
+import { describe, expect, it, vi } from 'vitest'
+import { useOfficeChat } from '../src/composables/useOfficeChat'
+import type { OfficeChatClient } from '../src/api/client'
+import type { ChatSessionDetails } from '../src/api/types'
+
+function makeSession(overrides: Partial<ChatSessionDetails> = {}): ChatSessionDetails {
+  return {
+    session_id: '00000000-0000-7000-8000-000000000001',
+    state: 'active',
+    profile_revision: 'r1',
+    last_seq: 0,
+    provider: { configured: true, connection: 'local', driver: 'local', model: 'vaulter-local-v1', hint: null },
+    runs: [],
+    tool_calls: [],
+    messages: [],
+    resource_id: '00000000-0000-7000-8000-000000000099',
+    title: 'Новый диалог',
+    rules: [],
+    summary: null,
+    next_before: null,
+    ...overrides,
+  }
+}
+
+describe('useOfficeChat document memory and thread lifecycle', () => {
+  it('supports lazy creation, rename, archive/unarchive, delete, rules CRUD, proposal link, and older pagination', async () => {
+    const base = makeSession()
+    const client: OfficeChatClient = {
+      createChatSession: vi.fn(async () => base),
+      getChatSession: vi.fn(async (_id, opts) => opts?.before
+        ? makeSession({ messages: [{ message_id: 'm0', role: 'user', run_id: null, content: 'Old message' }], next_before: null })
+        : makeSession({ messages: [{ message_id: 'm1', role: 'assistant', run_id: null, content: 'Fresh', proposal: { status: 'pending' } }], next_before: 'm1' })),
+      postChatMessage: vi.fn(async () => ({ message_id: 'm2', run_id: 'r1' })),
+      connectChatEvents: vi.fn(() => ({ close: vi.fn(), closed: false, lastSeq: 0 })),
+      listChatSessions: vi.fn(async () => ({ sessions: [{ session_id: base.session_id, state: 'active', last_seq: 0, title: 'Новый диалог' }], next_cursor: null })),
+      updateChatSession: vi.fn(async (_id, input) => makeSession({ title: input.title ?? base.title, selected_provider: input.provider ?? null, selected_model: input.model ?? null, consented_recipient: input.consentedRecipient ?? null })),
+      archiveChatSession: vi.fn(async () => ({ session_id: base.session_id, state: 'archived' })),
+      unarchiveChatSession: vi.fn(async () => ({ session_id: base.session_id, state: 'active' })),
+      deleteChatSession: vi.fn(async () => ({ session_id: base.session_id, state: 'deleted' })),
+      addChatRule: vi.fn(async (_id, body, pinned) => ({ rule_id: 'rule-1', body, pinned: pinned ?? true })),
+      updateChatRule: vi.fn(async (_id, ruleId, patch) => ({ rule_id: ruleId, body: patch.body ?? 'Updated', pinned: patch.pinned ?? true })),
+      deleteChatRule: vi.fn(async () => undefined),
+      confirmChatProposal: vi.fn(async (_sid, mid, input) => ({ message_id: mid, applied_revision_id: input.applied_revision_id, applied_block_id: input.applied_block_id ?? null, status: 'applied' })),
+      rejectChatProposal: vi.fn(async (_sid, mid) => ({ message_id: mid, status: 'rejected' })),
+      listChatProviders: vi.fn(async () => ({ providers: [{ id: 'local', label: 'Local', model: 'vaulter-local-v1', external: false, available: true }] })),
+    }
+
+    const chat = useOfficeChat(client, { resourceIds: ['00000000-0000-7000-8000-000000000099'], workspaceId: 'ws-1' })
+
+    // Lazy: no session created until ensureSession/addRule/sendMessage
+    expect(client.createChatSession).not.toHaveBeenCalled()
+    expect(chat.sessionId.value).toBeNull()
+
+    await chat.loadProviders()
+    expect(chat.providers.value).toHaveLength(1)
+
+    await chat.addRule('Сохраняй суммы', true)
+    expect(client.createChatSession).toHaveBeenCalledOnce()
+    expect(chat.rules.value).toHaveLength(1)
+
+    await chat.updateRule('rule-1', { body: 'Сохраняй суммы без округления', pinned: true })
+    expect(chat.rules.value[0]?.body).toBe('Сохраняй суммы без округления')
+
+    await chat.refreshSession(base.session_id)
+    expect(chat.hasOlder.value).toBe(true)
+    await chat.loadOlderMessages()
+    expect(chat.messages.value.map((m) => m.message_id)).toEqual(['m0', 'm1'])
+    expect(chat.hasOlder.value).toBe(false)
+
+    await chat.confirmProposalLink('m1', { applied_revision_id: 'rev-2', applied_block_id: 'blk_1' })
+    const m1 = chat.messages.value.find((m) => m.message_id === 'm1')
+    expect(m1 && !m1.hidden ? m1.applied_revision_id : null).toBe('rev-2')
+
+    await chat.renameSession(base.session_id, 'Договор поставки')
+    expect(chat.session.value?.title).toBe('Договор поставки')
+
+    await chat.archiveSession(base.session_id)
+    expect(chat.session.value?.state).toBe('archived')
+    await chat.unarchiveSession(base.session_id)
+    expect(chat.session.value?.state).toBe('active')
+
+    // Changing external recipient resets consent when not explicitly confirmed
+    await chat.selectProvider('ext', 'ext-model', 'vendor-a', true)
+    expect(chat.consentedRecipient.value).toBe('vendor-a')
+    await chat.selectProvider('ext', 'ext-model-2', 'vendor-b', false)
+    expect(chat.consentedRecipient.value).toBeNull()
+
+    await chat.deleteRule('rule-1')
+    expect(chat.rules.value).toHaveLength(0)
+
+    await chat.deleteSession(base.session_id)
+    expect(chat.sessionId.value).toBeNull()
+
+    chat.resetAll()
+    expect(chat.sessions.value).toHaveLength(0)
+  })
+})
