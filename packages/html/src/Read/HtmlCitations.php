@@ -23,7 +23,7 @@ final readonly class HtmlCitations implements SearchCitationProvider
     public const int MAX_SNIPPET_LENGTH = 1024;
 
     /**
-     * @param  (Closure(CallContext, ResourceEntry, string): list<array<string, mixed>>)|null  $resolver
+     * @param  (Closure(CallContext, ResourceEntry, string): list<mixed>)|null  $resolver
      */
     public function __construct(
         private ?Closure $resolver = null,

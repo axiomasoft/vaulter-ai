@@ -202,7 +202,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
         return hash('sha256', json_encode([
             'subject' => $context->effectiveSubject,
             'policy_revision' => $profile->revision,
-            'resource_ids' => array_values($resourceIds),
+            'resource_ids' => $resourceIds,
             'tools' => $toolNames,
         ], JSON_THROW_ON_ERROR));
     }

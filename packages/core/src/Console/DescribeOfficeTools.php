@@ -38,7 +38,7 @@ final class DescribeOfficeTools extends Command
             $list = $skills->all();
         }
 
-        if ((bool) $this->option('json')) {
+        if ($this->option('json')) {
             $this->line((string) json_encode([
                 'skills' => $list,
                 'disabled' => $skills->disabled(),
@@ -50,10 +50,10 @@ final class DescribeOfficeTools extends Command
         foreach ($list as $skill) {
             $this->line(sprintf(
                 '%s@%d [%s] %s',
-                (string) $skill['id'],
-                (int) $skill['version'],
-                (string) $skill['mode'],
-                (string) ($skill['title']['ru'] ?? $skill['title']['en'] ?? $skill['id']),
+                $skill['id'],
+                $skill['version'],
+                $skill['mode'],
+                $skill['title']['ru'] ?? $skill['title']['en'] ?? $skill['id'],
             ));
         }
 

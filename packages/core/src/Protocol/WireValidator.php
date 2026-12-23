@@ -493,6 +493,7 @@ final class WireValidator
         }
         if ($operation === OfficeOperation::Search->value && $input instanceof stdClass) {
             $resourceType = $input->resource_type ?? null;
+
             return match ($resourceType) {
                 'pdf' => $this->withFeatures(['pdf_page']),
                 'html' => $this->withFeatures(['html_section']),

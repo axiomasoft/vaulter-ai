@@ -82,7 +82,7 @@ final readonly class RunControls
         return min($requested, $ttl ?? $requested);
     }
 
-    /** @return array{profile:string,executor:string,steps:int,reads:int,stopped:?string,limits:array<string,int>}|null */
+    /** @return array{profile:string,executor:string,steps:int,reads:int,stopped:?string,limits:array<string,int>,usage?:mixed}|null */
     public function decode(object $row): ?array
     {
         $raw = QueryRecord::raw($row, 'run_controls');

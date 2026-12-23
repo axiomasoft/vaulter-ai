@@ -124,9 +124,9 @@ final readonly class RunReport
             $until = $this->db->parseUtcTimestamp(QueryRecord::raw($run, 'context_until'));
 
             $usage = $controls['usage'] ?? null;
-            $hasCost = is_array($usage) && array_key_exists('cost', $usage) && $usage['cost'] !== null;
-            $cost = $hasCost ? (float) $usage['cost'] : null;
-            $unknownCost = ! $hasCost;
+            $rawCost = is_array($usage) ? ($usage['cost'] ?? null) : null;
+            $cost = is_numeric($rawCost) ? (float) $rawCost : null;
+            $unknownCost = $cost === null;
             $unconfirmedSteps = 0;
             foreach (['waiting', 'dispatched', 'pending', 'running'] as $unconfirmedState) {
                 $unconfirmedSteps += $statuses[$unconfirmedState] ?? 0;

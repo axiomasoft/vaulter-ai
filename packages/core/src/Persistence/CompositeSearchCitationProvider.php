@@ -71,9 +71,6 @@ final readonly class CompositeSearchCitationProvider implements SearchCitationPr
                     if (count($merged[$resourceId]) >= self::MAX_MATCHES_PER_RESOURCE) {
                         break;
                     }
-                    if (! is_array($match)) {
-                        continue;
-                    }
                     if (is_string($match['snippet'] ?? null) && mb_strlen($match['snippet']) > self::MAX_SNIPPET_LENGTH) {
                         $match['snippet'] = mb_substr($match['snippet'], 0, self::MAX_SNIPPET_LENGTH);
                     }

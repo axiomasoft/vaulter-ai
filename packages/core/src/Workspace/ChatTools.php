@@ -137,10 +137,10 @@ final readonly class ChatTools
         return hash('sha256', json_encode([
             'subject' => $context->effectiveSubject,
             'policy_revision' => $profile->revision,
-            'scope' => array_values($scope),
+            'scope' => $scope,
             'tools' => array_keys($catalog),
             'commands' => array_map(
-                static fn (array $tool): array => array_map('array_keys', is_array($tool['commands'] ?? null) ? $tool['commands'] : []),
+                static fn (array $tool): array => array_map(static fn (mixed $items): array => is_array($items) ? array_keys($items) : [], is_array($tool['commands'] ?? null) ? $tool['commands'] : []),
                 $catalog,
             ),
         ], JSON_THROW_ON_ERROR));

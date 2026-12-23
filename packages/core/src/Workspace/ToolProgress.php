@@ -47,7 +47,8 @@ final class ToolProgress
         }
 
         // Check for consecutive identical validation errors (without leaking raw content).
-        $errorCode = $response['error_code'] ?? $response['error']['code'] ?? null;
+        $error = $response['error'] ?? null;
+        $errorCode = $response['error_code'] ?? (is_array($error) ? ($error['code'] ?? null) : null);
         if (($response['ok'] ?? true) === false && $errorCode === 'invalid_input') {
             $errKey = $this->validationErrorKey($name, $arguments, $response);
             if ($errKey === $this->lastValidationErrorKey) {
@@ -92,7 +93,7 @@ final class ToolProgress
             'selector' => $selector,
             'cursor' => $cursor,
             'result' => $resultFingerprint,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '');
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
 
         $existing = $this->readCounts[$key] ?? null;
         if ($existing === null || $existing['marker'] !== $marker) {
@@ -175,7 +176,7 @@ final class ToolProgress
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array<array-key, mixed>
      */
     private function normalizeArgs(mixed $arguments): array
     {
@@ -187,8 +188,8 @@ final class ToolProgress
     }
 
     /**
-     * @param  array<string, mixed>  $args
-     * @return array<string, mixed>
+     * @param  array<array-key, mixed>  $args
+     * @return array<array-key, mixed>
      */
     private function extractSelector(array $args): array
     {
@@ -215,8 +216,8 @@ final class ToolProgress
     }
 
     /**
-     * @param  array<string, mixed>  $args
-     * @param  array<string, mixed>  $response
+     * @param  array<array-key, mixed>  $args
+     * @param  array<array-key, mixed>  $response
      */
     private function extractMarker(array $args, array $response): ?string
     {
@@ -237,7 +238,7 @@ final class ToolProgress
     }
 
     /**
-     * @param  array<string, mixed>  $args
+     * @param  array<array-key, mixed>  $args
      */
     private function extractCursor(array $args): ?string
     {
@@ -258,21 +259,22 @@ final class ToolProgress
     }
 
     /**
-     * @param  array<string, mixed>  $response
+     * @param  array<array-key, mixed>  $response
      */
     private function fingerprint(array $response): string
     {
-        return hash('sha256', json_encode($response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '');
+        return hash('sha256', json_encode($response, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
     }
 
     /**
-     * @param  array<string, mixed>  $response
+     * @param  array<array-key, mixed>  $response
      */
     private function validationErrorKey(string $toolName, mixed $arguments, array $response): string
     {
-        $argsHash = hash('sha256', json_encode($arguments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '');
-        $message = is_string($response['error']['message'] ?? null)
-            ? $response['error']['message']
+        $argsHash = hash('sha256', json_encode($arguments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
+        $error = $response['error'] ?? null;
+        $message = is_array($error) && is_string($error['message'] ?? null)
+            ? $error['message']
             : (is_string($response['safe_error'] ?? null) ? $response['safe_error'] : '');
 
         return hash('sha256', $toolName.'|'.$argsHash.'|'.hash('sha256', $message));

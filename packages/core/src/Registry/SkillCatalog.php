@@ -7,6 +7,8 @@ namespace Vaulter\Ai\Core\Registry;
 use JsonException;
 
 /**
+ * @phpstan-type Skill array{id: string, version: int, title: array<array-key, string>, mode: string, source_types: list<mixed>, ...<string, mixed>}
+ *
  * Loads and validates declarative assistant skill manifests (AI07).
  *
  * Invalid, duplicate-ID, unknown-source-type, or unsupported-version manifests
@@ -29,7 +31,7 @@ final class SkillCatalog
         'draft',
     ];
 
-    /** @var array<string, array<string, mixed>> */
+    /** @var array<string, Skill> */
     private array $skills = [];
 
     /** @var list<array{id: string, reason: string, file: string}> */
@@ -64,12 +66,12 @@ final class SkillCatalog
     }
 
     /**
-     * @return list<array<string, mixed>>
+     * @return list<Skill>
      */
     public function all(): array
     {
         $skills = array_values($this->skills);
-        usort($skills, static fn (array $a, array $b): int => strcmp((string) $a['id'], (string) $b['id']));
+        usort($skills, static fn (array $a, array $b): int => strcmp($a['id'], $b['id']));
 
         return $skills;
     }
@@ -95,7 +97,7 @@ final class SkillCatalog
      * If a draft skill requires commands not granted, it is omitted unless read_only.
      *
      * @param  list<string>  $availableCommands
-     * @return list<array<string, mixed>>
+     * @return list<Skill>
      */
     public function availableForCommands(array $availableCommands): array
     {
@@ -115,7 +117,7 @@ final class SkillCatalog
     /**
      * Return skills compatible with a given source type.
      *
-     * @return list<array<string, mixed>>
+     * @return list<Skill>
      */
     public function forSourceType(string $sourceType): array
     {
@@ -125,7 +127,7 @@ final class SkillCatalog
 
         return array_values(array_filter(
             $this->all(),
-            static fn (array $skill): bool => in_array($sourceType, $skill['source_types'] ?? [], true),
+            static fn (array $skill): bool => in_array($sourceType, $skill['source_types'], true),
         ));
     }
 
@@ -181,7 +183,7 @@ final class SkillCatalog
     }
 
     /**
-     * @param  array<string, mixed>  $manifest
+     * @param  array<array-key, mixed>  $manifest
      */
     private function registerManifest(array $manifest, string $source): void
     {
@@ -218,7 +220,7 @@ final class SkillCatalog
         }
 
         $title = $manifest['title'] ?? null;
-        if (! is_array($title) || $title === []) {
+        if (! is_array($title) || $title === [] || array_filter($title, is_string(...)) !== $title) {
             $this->disabled[] = [
                 'id' => $id,
                 'reason' => 'missing_title',

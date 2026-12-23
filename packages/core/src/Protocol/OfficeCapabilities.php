@@ -220,9 +220,9 @@ final readonly class OfficeCapabilities
      */
     public function catalogVersion(array $capabilities, string $policyRevision = ''): string
     {
-        $selectors = is_array($capabilities['selectors'] ?? null) ? array_values(array_unique($capabilities['selectors'])) : [];
-        $commands = is_array($capabilities['commands'] ?? null) ? array_values(array_unique($capabilities['commands'])) : [];
-        $operations = is_array($capabilities['operations'] ?? null) ? array_values(array_unique($capabilities['operations'])) : [];
+        $selectors = is_array($capabilities['selectors'] ?? null) ? array_values(array_unique(array_filter($capabilities['selectors'], is_string(...)))) : [];
+        $commands = is_array($capabilities['commands'] ?? null) ? array_values(array_unique(array_filter($capabilities['commands'], is_string(...)))) : [];
+        $operations = is_array($capabilities['operations'] ?? null) ? array_values(array_unique(array_filter($capabilities['operations'], is_string(...)))) : [];
         sort($selectors, SORT_STRING);
         sort($commands, SORT_STRING);
         sort($operations, SORT_STRING);

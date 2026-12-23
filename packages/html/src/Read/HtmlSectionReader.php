@@ -24,11 +24,11 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
 {
     /**
      * @param  (Closure(CallContext, ResourceEntry, string, string, string): ?array{
-     *     text: string,
-     *     revision_id: string,
-     *     section_id: string,
-     *     subject: string,
-     *     resource_id: string,
+     *     text?: string,
+     *     revision_id?: string,
+     *     section_id?: string,
+     *     subject?: string,
+     *     resource_id?: string,
      *     truncated?: bool,
      *     loss_report_ref?: ?string,
      *     generation?: int,
@@ -104,17 +104,17 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
         }
 
         $resolved = ($this->selectionResolver)($context, $resource, $sectionId, $revisionId, $selectionId);
-        if ($resolved === null) {
-            throw OfficeException::resourceUnavailable('Authorized HTML selection not found or expired.');
+        if ($resolved === null || ! isset($resolved['resource_id'], $resolved['subject'], $resolved['revision_id'], $resolved['text'], $resolved['section_id'])) {
+            throw OfficeException::resourceUnavailable();
         }
 
         if (
-            ($resolved['resource_id'] ?? null) !== $resource->resourceId
-            || ($resolved['subject'] ?? null) !== $context->effectiveSubject
-            || ($resolved['section_id'] ?? null) !== $sectionId
-            || ($resolved['revision_id'] ?? null) !== $revisionId
+            $resolved['resource_id'] !== $resource->resourceId
+            || $resolved['subject'] !== $context->effectiveSubject
+            || $resolved['section_id'] !== $sectionId
+            || $resolved['revision_id'] !== $revisionId
         ) {
-            throw OfficeException::resourceUnavailable('HTML selection binding mismatch.');
+            throw OfficeException::resourceUnavailable();
         }
 
         if (($resolved['boundaries_reliable'] ?? true) === false) {
@@ -122,7 +122,7 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
         }
 
         $fullText = $resolved['text'];
-        $truncated = (bool) ($resolved['truncated'] ?? false);
+        $truncated = $resolved['truncated'] ?? false;
         $totalBytes = strlen($fullText);
 
         if ($byteStart !== null || $byteEnd !== null) {
@@ -137,8 +137,8 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
         }
 
         $lossReportRef = $resolved['loss_report_ref'] ?? null;
-        $generation = (int) ($resolved['generation'] ?? 1);
-        $position = (int) ($resolved['position'] ?? 1);
+        $generation = $resolved['generation'] ?? 1;
+        $position = $resolved['position'] ?? 1;
 
         $marker = new Marker($generation, $position);
 

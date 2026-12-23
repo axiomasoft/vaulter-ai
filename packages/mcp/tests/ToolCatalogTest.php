@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Mcp\Tests;
 use Illuminate\Support\Facades\Config;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Mcp\Tests\Support\McpTestFixture;
+use Vaulter\Ai\Mcp\ToolCatalog;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
@@ -203,7 +204,7 @@ test('ToolCatalog and CallTool expose search_citations and text.add_comment@1 sc
 
 test('ToolCatalog availableToolNames matches tools/list for read and draft roles', function (): void {
     $fix = new McpTestFixture($this->app);
-    $catalog = $this->app->make(\Vaulter\Ai\Mcp\ToolCatalog::class);
+    $catalog = $this->app->make(ToolCatalog::class);
 
     $readerNames = $catalog->availableToolNames($fix->office->context, ['office.read']);
     $authorNames = $catalog->availableToolNames($fix->office->context, ['office.read', 'office.draft']);
