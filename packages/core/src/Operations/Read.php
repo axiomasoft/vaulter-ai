@@ -14,6 +14,7 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -92,7 +93,13 @@ final readonly class Read
         }
 
         $kind = $selector->kind ?? null;
-        if (is_string($kind) && in_array($kind, ['sheet_range', 'pdf_page', 'html_section'], true)) {
+        $additionalSelectorResourceType = match ($kind) {
+            'sheet_range' => ResourceType::Sheet,
+            'pdf_page' => ResourceType::Pdf,
+            'html_section' => ResourceType::Html,
+            default => null,
+        };
+        if ($additionalSelectorResourceType !== null && $entry->resourceType === $additionalSelectorResourceType) {
             $profile = $this->policy?->profile($context);
             $profileAllows = $profile === null || in_array($kind, $profile->additionalReadSelectors, true);
             $readerAllows = $reader instanceof ListsAdditionalReadSelectors

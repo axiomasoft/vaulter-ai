@@ -28,10 +28,12 @@ use Vaulter\Ai\Core\Contracts\RunContextResolver;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\OfficeServiceProvider;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
 use Vaulter\Ai\LaravelAi\OfficeAgent;
 use Vaulter\EditorPro\Review\Contracts\ProposalVisibilityPolicy;
 use Vaulter\Schema\ModuleSchemas;
@@ -314,6 +316,10 @@ final class StandServiceProvider extends ServiceProvider
 
         if ($this->app->bound(ModuleSchemas::class)) {
             $this->loadMigrationsFrom($this->app->make(ModuleSchemas::class)->migrationPaths());
+        }
+        $this->loadMigrationsFrom(OfficeServiceProvider::migrationPath());
+        if (class_exists(DocumentsAiServiceProvider::class)) {
+            $this->loadMigrationsFrom(DocumentsAiServiceProvider::migrationPath());
         }
         $this->loadMigrationsFrom(base_path('database/migrations'));
 

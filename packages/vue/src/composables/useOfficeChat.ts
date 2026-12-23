@@ -207,7 +207,16 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   function setResourceIds(ids: string[]): void {
     const next = Array.from(new Set(ids.filter((id) => id.trim() !== '')))
     if (next.length === resourceIds.value.length && next.every((id, i) => resourceIds.value[i] === id)) return
-    resetAll()
+    const boundToOtherResource = session.value?.resource_id != null && !next.includes(session.value.resource_id)
+    if (
+      boundToOtherResource
+      || workspaceId.value !== null
+      || sessions.value.length > 0
+      || rules.value.length > 0
+      || summary.value !== null
+    ) {
+      resetAll()
+    }
     resourceIds.value = next
     setupSyncChannel()
   }
