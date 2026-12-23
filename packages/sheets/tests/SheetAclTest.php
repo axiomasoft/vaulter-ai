@@ -293,3 +293,22 @@ test('office.search with search_citations returns authorized sheet_ref column/ta
     $validator = $this->app->make(WireValidator::class)->withFeatures(['search_citations']);
     expect($validator->isValidMessage($res->toStdClass()))->toBeTrue();
 });
+
+test('SH08: sheet_table read excludes unrequested/restricted column markers from serialized output', function (): void {
+    $fixture = new SheetCommandFixture($this->app, automatic: true);
+    $read = $fixture->call(OfficeOperation::Read, [
+        'selector' => (object) [
+            'kind' => 'sheet_table',
+            'sheet_id' => 'expenses',
+            'table_id' => 'costs',
+            'columns' => ['plan'],
+            'row_ids' => ['r-telecom'],
+        ],
+    ]);
+
+    expect($read->ok)->toBeTrue();
+    $json = json_encode($read->toArray(), JSON_THROW_ON_ERROR);
+    expect($json)->toContain('"plan"')
+        ->and($json)->not->toContain('"actual"')
+        ->and($json)->not->toContain('"delta"');
+});
