@@ -195,9 +195,6 @@ final class OfficeServiceProvider extends ServiceProvider
         ], 'vaulter-ai-config');
 
         $config = $this->app->make(ConfigRepository::class);
-        if ($config->get('packman.schema.auto_load_migrations', true) === true) {
-            $this->loadMigrationsFrom(self::migrationPath());
-        }
         if ((bool) $config->get('vaulter-ai.database.auto_load_routes', true)) {
             $this->loadRoutesFrom(__DIR__.'/../routes/api.php');
             $this->loadRoutesFrom(__DIR__.'/../routes/workspace.php');

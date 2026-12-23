@@ -12,7 +12,7 @@ export type {
 } from './api/client'
 export type * from './api/types'
 export { useOfficeChat } from './composables/useOfficeChat'
-export type { ChatLiveFragment, UseOfficeChatOptions } from './composables/useOfficeChat'
+export type { ChatLiveFragment, DocumentChatClient, DocumentTurn, UseOfficeChatOptions } from './composables/useOfficeChat'
 export { useProposalReview } from './composables/useProposalReview'
 export type { UseProposalReviewOptions } from './composables/useProposalReview'
 export { default as ChatPanel } from './components/ChatPanel.vue'

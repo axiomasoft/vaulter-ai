@@ -1,3 +1,4 @@
+import { effectScope } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { useOfficeChat } from '../src/composables/useOfficeChat'
 import type { OfficeChatClient } from '../src/api/client'
@@ -94,4 +95,71 @@ describe('useOfficeChat document memory and thread lifecycle', () => {
     chat.resetAll()
     expect(chat.sessions.value).toHaveLength(0)
   })
+})
+
+it('coalesces lazy opens and fences a late list and rule after a workspace reset', async () => {
+  const session = makeSession()
+  const create = vi.fn(async () => session)
+  let release!: () => void
+  const deferred = new Promise<void>(resolve => { release = resolve })
+  const chat = useOfficeChat({
+    createChatSession: create,
+    getChatSession: async () => session,
+    listChatSessions: async () => {
+      await deferred
+      return { sessions: [session], next_cursor: null }
+    },
+    addChatRule: async () => {
+      await deferred
+      return { rule_id: 'a', body: 'private', pinned: true }
+    },
+    postChatMessage: async () => ({ message_id: 'x', run_id: 'y' }),
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  })
+  await Promise.all([chat.ensureSession(), chat.ensureSession()])
+  expect(create).toHaveBeenCalledOnce()
+  const list = chat.loadSessions()
+  const rule = chat.addRule('private')
+  await Promise.resolve()
+  chat.draftsByThread.value = { draft: 'private' }
+  chat.setWorkspaceScope('other')
+  release()
+  await Promise.all([list, rule])
+  expect(chat.sessions.value).toEqual([])
+  expect(chat.rules.value).toEqual([])
+  expect(chat.draftsByThread.value).toEqual({})
+  await chat.selectProvider('external', 'test', 'recipient')
+  expect(chat.requiresReconsent.value).toBe(true)
+})
+
+it('drops late document turns and closes the channel on disposal', async () => {
+  const close = vi.fn()
+  const send = vi.fn()
+  vi.stubGlobal('BroadcastChannel', class { close = close; postMessage = send })
+  const scope = effectScope()
+  try {
+    let finish!: () => void
+    const base = makeSession()
+    const chat = scope.run(() => useOfficeChat({
+      createChatSession: async () => base,
+      getChatSession: async session_id => makeSession({ session_id }),
+      postDocumentTurn: async (session_id, input) => {
+        await new Promise<void>(resolve => { finish = resolve })
+        return { session_id, user_message_id: input.messageId,
+          assistant: { role: 'assistant', message_id: 'a', content: 'old', run_id: null } }
+      },
+    }, { workspaceId: 'ws', resourceIds: ['doc'] }))!
+    await chat.switchSession(base.session_id, false)
+    const pending = chat.postDocumentTurn({ content: 'x', messageId: 'm', document_text: '', outline: [] })
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    await chat.switchSession('another', false)
+    finish()
+    expect(await pending).toBeNull()
+    expect(chat.messages.value).toEqual([])
+    expect(send).not.toHaveBeenCalled()
+  } finally {
+    scope.stop()
+    vi.unstubAllGlobals()
+  }
+  expect(close).toHaveBeenCalledOnce()
 })

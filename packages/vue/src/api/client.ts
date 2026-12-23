@@ -470,10 +470,6 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
       )
     },
 
-    async listChatProviders(): Promise<{ providers: ChatProviderOption[] }> {
-      return requestJson<{ providers: ChatProviderOption[] }>('/chat/providers', { method: 'GET' })
-    },
-
     async cancelChatRun(sessionId: string, runId: string): Promise<CancelChatRunResult> {
       return requestJson<CancelChatRunResult>(
         `/chat/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/cancel`,

@@ -105,7 +105,7 @@ function bootIsolatedAiApp(bool|string|null $autoLoadMigrations = null, ?bool $a
     return $app;
 }
 
-test('S21 guards suppress migration paths and routes when disabled while keeping defaults backwards-compatible', function (bool|string $autoLoadMigrations): void {
+test('S21 registers no vendor migration paths regardless of host settings', function (bool|string $autoLoadMigrations): void {
     $previousApp = Facade::getFacadeApplication();
     $previousContainer = Container::getInstance();
     $coreMigDir = realpath(dirname(__DIR__, 1).'/database/migrations');
@@ -129,8 +129,8 @@ test('S21 guards suppress migration paths and routes when disabled while keeping
         $defaultRouter = $defaultApp->make('router');
         $defaultRouter->getRoutes()->refreshNameLookups();
 
-        expect($defaultPaths)->toContain($coreMigDir)
-            ->and($defaultPaths)->toContain($docsMigDir)
+        expect($defaultPaths)->not->toContain($coreMigDir)
+            ->and($defaultPaths)->not->toContain($docsMigDir)
             ->and($defaultRouter->getRoutes()->getByName('vaulter-ai.operations'))->not->toBeNull()
             ->and($defaultRouter->getRoutes()->getByName('vaulter-ai.workspace.chat.events'))->not->toBeNull();
     } finally {
@@ -140,6 +140,7 @@ test('S21 guards suppress migration paths and routes when disabled while keeping
     }
 })->with([
     'boolean false' => [false],
+    'boolean true' => [true],
     'string false' => ['false'],
 ]);
 

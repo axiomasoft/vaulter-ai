@@ -374,6 +374,7 @@ final readonly class OfficeCoreSchema
             $connection->statement("CREATE INDEX {$this->idx('ai_tool_calls_lease')} ON {$calls} (lease_until, run_id, call_id) WHERE lease_until IS NOT NULL");
             $connection->statement("CREATE INDEX {$this->idx('ai_tool_calls_proposal_fk_idx')} ON {$calls} (proposal_id)");
             $connection->statement("CREATE INDEX {$this->idx('ai_tool_calls_step_fk_idx')} ON {$calls} (run_id, step_id)");
+            $this->upgradeChatMemoryAndThreads();
         });
     }
 
@@ -1063,7 +1064,7 @@ final readonly class OfficeCoreSchema
             'selected_provider' => ($pgsql ? 'varchar(64)' : 'text').' NULL',
             'selected_model' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
             'consented_recipient' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
-            'last_activity_at' => $stamp.' NOT NULL DEFAULT CURRENT_TIMESTAMP',
+            'last_activity_at' => $stamp.' NULL',
             'deleted_at' => $stamp.' NULL',
             'provider_conversation_id' => ($pgsql ? 'varchar(255)' : 'text').' NULL',
             'provider_cleanup_state' => ($pgsql ? 'varchar(32)' : 'text').' NULL',
@@ -1071,6 +1072,9 @@ final readonly class OfficeCoreSchema
         foreach ($sessionColumns as $col => $def) {
             if (! $schema->hasColumn($sessionsTable, $col)) {
                 $connection->statement("ALTER TABLE {$sessions} ADD COLUMN {$col} {$def}");
+                if ($col === 'last_activity_at') {
+                    $connection->statement("UPDATE {$sessions} SET last_activity_at = updated_at WHERE last_activity_at IS NULL");
+                }
             }
         }
         if ($pgsql) {

@@ -512,3 +512,21 @@ test('DispatchApprovedCommand notifies ChatEventWakeup for linked chat sessions 
     expect($turn->execute($fixture->context, $run2, $resumedLlm))->toBeNull()
         ->and($runs->find($fixture->context, $run2)?->state)->toBe('completed');
 });
+
+test('a document binding gates title, rules, replay and turns after revocation', function (): void {
+    $fixture = new TextCommandFixture($this->app);
+    $fixture->authorizeHttp();
+    $chat = $this->app->make(ChatWorkspace::class);
+    $scope = $fixture->context;
+    $node = $fixture->node->id;
+    $session = $chat->open($scope, resourceId: $node, title: 'Private', clientRequestId: 'open');
+    expect($chat->open($scope, resourceId: $node, title: 'Private', clientRequestId: 'open'))->toBe($session);
+    expect(fn () => $chat->post($scope, $session, 'id', 'Other scope', []))->toThrow(OfficeException::class);
+    $chat->addRule($scope, $session, 'Keep totals');
+    expect($chat->show($scope, $session)['rules'][0]['body'])->toBe('Keep totals');
+    $fixture->revoke();
+    expect(fn () => $chat->show($scope, $session))->toThrow(OfficeException::class);
+    expect(fn () => $chat->listRules($scope, $session))->toThrow(OfficeException::class);
+    expect($chat->sessions($scope, null, $node)['sessions'])->toBe([]);
+    expect($chat->sessions($scope, null)['sessions'])->toBe([]);
+});

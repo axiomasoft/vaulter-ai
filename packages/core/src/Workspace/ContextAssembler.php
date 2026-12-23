@@ -10,8 +10,8 @@ namespace Vaulter\Ai\Core\Workspace;
  * Priority order (highest to lowest):
  *   1. host_policy
  *   2. pinned_rules
- *   3. confirmed_summary (deterministic summary of confirmed decisions / earlier turns)
- *   4. document_context (fresh outline, active sections, current selection)
+ *   3. current selection and fresh document context
+ *   4. confirmed_summary (earlier decisions)
  *   5. recent_turns (newest-first fit, returned chronologically; rejected proposals are never marked as document truth)
  */
 final readonly class ContextAssembler
@@ -53,8 +53,8 @@ final readonly class ContextAssembler
      */
     public function assemble(array $input): array
     {
-        $maxBytes = max(1024, (int) ($input['max_bytes'] ?? self::DEFAULT_MAX_BYTES));
-        $maxTokens = max(256, (int) ($input['max_tokens'] ?? self::DEFAULT_MAX_TOKENS));
+        $maxBytes = max(0, (int) ($input['max_bytes'] ?? self::DEFAULT_MAX_BYTES));
+        $maxTokens = max(0, (int) ($input['max_tokens'] ?? self::DEFAULT_MAX_TOKENS));
 
         $usedBytes = 0;
         $usedTokens = 0;
@@ -101,65 +101,25 @@ final readonly class ContextAssembler
             }
         }
 
-        $summary = isset($input['confirmed_summary']) ? trim((string) $input['confirmed_summary']) : '';
-        $includedSummary = null;
-        if ($summary !== '') {
-            if ($fits($summary)) {
-                $includedSummary = $summary;
-                $charge($summary);
-            } else {
-                $availBytes = max(0, $maxBytes - $usedBytes);
-                $availTokens = max(0, $maxTokens - $usedTokens);
-                if ($availBytes >= 120 && $availTokens >= 40) {
-                    $includedSummary = $this->truncateToBudget($summary, $availBytes, $availTokens);
-                    $charge($includedSummary);
-                    $droppedSections[] = 'confirmed_summary_trimmed';
-                } else {
-                    $droppedSections[] = 'confirmed_summary';
-                }
-                $truncated = true;
+        $include = function (string $section, string $value, bool $atomic = false) use (
+            $fits, $charge, $maxBytes, $maxTokens, &$usedBytes, &$usedTokens, &$truncated, &$droppedSections,
+        ): ?string {
+            if ($value === '') {
+                return null;
             }
-        }
+            if (! $fits($value)) {
+                $truncated = true;
+                $value = $atomic ? '' : $this->truncateToBudget($value, $maxBytes - $usedBytes, $maxTokens - $usedTokens);
+                $droppedSections[] = $section.($value === '' ? '' : '_trimmed');
+            }
+            $charge($value);
 
-        $selection = isset($input['selection_text']) ? trim((string) $input['selection_text']) : '';
-        $includedSelection = null;
-        if ($selection !== '') {
-            if ($fits($selection)) {
-                $includedSelection = $selection;
-                $charge($selection);
-            } else {
-                $availBytes = max(0, $maxBytes - $usedBytes);
-                $availTokens = max(0, $maxTokens - $usedTokens);
-                if ($availBytes >= 120 && $availTokens >= 40) {
-                    $includedSelection = $this->truncateToBudget($selection, $availBytes, $availTokens);
-                    $charge($includedSelection);
-                    $droppedSections[] = 'selection_text_trimmed';
-                } else {
-                    $droppedSections[] = 'selection_text';
-                }
-                $truncated = true;
-            }
-        }
-
-        $docContext = isset($input['document_context']) ? trim((string) $input['document_context']) : '';
-        $includedDoc = null;
-        if ($docContext !== '') {
-            if ($fits($docContext)) {
-                $includedDoc = $docContext;
-                $charge($docContext);
-            } else {
-                $availBytes = max(0, $maxBytes - $usedBytes);
-                $availTokens = max(0, $maxTokens - $usedTokens);
-                if ($availBytes >= 200 && $availTokens >= 60) {
-                    $includedDoc = $this->truncateToBudget($docContext, $availBytes, $availTokens);
-                    $charge($includedDoc);
-                    $droppedSections[] = 'document_context_trimmed';
-                } else {
-                    $droppedSections[] = 'document_context';
-                }
-                $truncated = true;
-            }
-        }
+            return $value !== '' ? $value : null;
+        };
+        // Never propose replacing only the prefix of a user's selection.
+        $includedSelection = $include('selection_text', (string) ($input['selection_text'] ?? ''), true);
+        $includedDoc = $include('document_context', trim((string) ($input['document_context'] ?? '')));
+        $includedSummary = $include('confirmed_summary', trim((string) ($input['confirmed_summary'] ?? '')), true);
 
         $rawTurns = $input['recent_turns'] ?? [];
         $keptReversed = [];
@@ -169,9 +129,16 @@ final readonly class ContextAssembler
             $content = (string) ($turn['content'] ?? '');
             $role = (string) ($turn['role'] ?? 'user');
             $proposalStatus = $turn['proposal_status'] ?? null;
+            if (! in_array($role, ['assistant', 'user'], true)) {
+                $droppedTurns++;
+                $truncated = true;
+                continue;
+            }
             if ($proposalStatus === 'rejected') {
                 // Explicitly prevent rejected proposals from being treated as document truth.
                 $content = '[Отклонённое предложение — не является частью документа]: '.$content;
+            } elseif ($proposalStatus !== null && $proposalStatus !== 'applied') {
+                $content = '[Неприменённое предложение — не является частью документа]: '.$content;
             }
             if ($fits($content)) {
                 $keptReversed[] = ['role' => $role, 'content' => $content];
@@ -210,12 +177,12 @@ final readonly class ContextAssembler
     private function truncateToBudget(string $text, int $maxBytes, int $maxTokens): string
     {
         $suffix = '…';
-        $budgetBytes = max(0, $maxBytes - strlen($suffix));
-        $slice = mb_strcut($text, 0, $budgetBytes, 'UTF-8');
-        while ($slice !== '' && self::estimateTokens($slice.$suffix) > $maxTokens) {
-            $slice = mb_substr($slice, 0, max(0, mb_strlen($slice, 'UTF-8') - 32), 'UTF-8');
+        // estimateTokens is ceil(bytes / 3) for valid UTF-8. Reserve the suffix before cutting.
+        $limit = min($maxBytes, 3 * min($maxTokens, strlen($text)));
+        if ($limit < strlen($suffix)) {
+            return '';
         }
 
-        return rtrim($slice).$suffix;
+        return rtrim(mb_strcut($text, 0, $limit - strlen($suffix), 'UTF-8')).$suffix;
     }
 }

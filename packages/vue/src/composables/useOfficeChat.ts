@@ -1,4 +1,4 @@
-import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, getCurrentInstance, getCurrentScope, onScopeDispose, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import {
   normalizeChatSelection,
   OfficeWorkspaceApiError,
@@ -10,6 +10,7 @@ import type {
   CancelChatRunResult,
   ChatEditorSelection,
   ChatMessage,
+  VisibleChatMessage,
   ChatProviderOption,
   ChatProviderStatus,
   ChatRule,
@@ -51,13 +52,32 @@ export interface UseOfficeChatOptions {
   fetchMissingEvents?: (sessionId: string, afterSeq: number) => Promise<ChatSseEvent[]>
 }
 
-export type OfficeChatCompatibleClient = OfficeChatClient & Partial<Pick<OfficeWorkspaceClient, 'getProposal' | 'decideProposal' | 'getCapabilities'>>
+export interface DocumentTurn {
+  messageId: string
+  content: string
+  selection?: { excerpt: string; block_id?: string } | null
+  document_text: string
+  outline: string[]
+  signal?: AbortSignal
+}
+
+export type DocumentChatClient = Omit<OfficeChatClient, 'connectChatEvents' | 'postChatMessage'> & {
+  postDocumentTurn(sessionId: string, input: DocumentTurn): Promise<{
+    session_id: string
+    user_message_id: string
+    assistant: VisibleChatMessage
+  }>
+}
+
+export type OfficeChatCompatibleClient = (OfficeChatClient | DocumentChatClient) & Partial<Pick<OfficeWorkspaceClient, 'getProposal' | 'decideProposal' | 'getCapabilities'>>
 
 function normalizeError(err: unknown): OfficeWorkspaceApiError {
   if (err instanceof OfficeWorkspaceApiError) {
     return err
   }
   const message = err instanceof Error ? err.message : 'Unexpected chat error.'
+  const status = (err as { status?: number })?.status
+  if (status && [401, 403, 404, 410].includes(status)) return new OfficeWorkspaceApiError(message, status, 'resource_unavailable', false, 'stop')
   return new OfficeWorkspaceApiError(message, 0, 'temporarily_unavailable', true, 'retry')
 }
 
@@ -90,6 +110,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   const hasOlder = computed(() => !!nextBefore.value)
   const lastSeq = ref<number>(options.initialSession?.last_seq ?? 0)
   const tabId = generateMessageId()
+  let opening: Promise<string> | null = null
+  let listTicket = 0
+  let providerTicket = 0
   let pendingClientRequestId: string | null = null
   let syncChannel: BroadcastChannel | null = null
 
@@ -102,18 +125,21 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   function setupSyncChannel(): void {
-    if (typeof BroadcastChannel === 'undefined') return
+    if (disposed || typeof BroadcastChannel === 'undefined') return
     syncChannel?.close()
     syncChannel = null
     const resourceKey = resourceIds.value[0]
     if (!workspaceId.value || !resourceKey) return
     try {
       syncChannel = new BroadcastChannel(`vaulter-ai-chat:${workspaceId.value}:${resourceKey}`)
-      syncChannel.onmessage = (event) => {
+      const channel = syncChannel
+      channel.onmessage = (event) => {
+        if (channel !== syncChannel) return
         const data = event.data as { type?: string; sessionId?: string | null; tabId?: string } | null
         if (!data || data.tabId === tabId || disposed) return
         if (data.type === 'threads_updated') {
           void loadSessions().catch(() => {})
+          if (data.sessionId && data.sessionId === sessionId.value) void refreshSession(data.sessionId).catch(() => {})
         } else if (data.type === 'messages_updated' && data.sessionId && data.sessionId === sessionId.value) {
           void refreshSession(data.sessionId).catch(() => {})
         }
@@ -137,11 +163,10 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   const resetCount = ref(0)
   const hasHiddenContent = ref(false)
   const workspaceId = ref<string | null>(options.workspaceId ?? null)
-  setupSyncChannel()
   const recipient = ref<string | null>(options.recipient ?? null)
   const consentedRecipient = ref<string | null>(null)
   const requiresReconsent = computed<boolean>(() => (
-    recipient.value !== null && consentedRecipient.value !== null && recipient.value !== consentedRecipient.value
+    recipient.value !== null && recipient.value !== consentedRecipient.value
   ))
   const pendingEventsBySeq = new Map<number, ChatSseEvent>()
   let workspaceEpoch = 0
@@ -164,6 +189,11 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null
   let proposalEpoch = 0
   let disposed = false
+  setupSyncChannel()
+  if (getCurrentScope()) onScopeDispose(() => {
+    disposed = true
+    resetAll()
+  })
   let streamGeneration = 0
 
   const autoLoadProposals = options.autoLoadProposals ?? true
@@ -173,7 +203,11 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   function setResourceIds(ids: string[]): void {
-    resourceIds.value = Array.from(new Set(ids.filter((id) => id.trim() !== '')))
+    const next = Array.from(new Set(ids.filter((id) => id.trim() !== '')))
+    if (next.length === resourceIds.value.length && next.every((id, i) => resourceIds.value[i] === id)) return
+    resetAll()
+    resourceIds.value = next
+    setupSyncChannel()
   }
 
   function grantConsent(targetRecipient: string): void {
@@ -182,16 +216,15 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   function setRecipient(nextRecipient: string | null): void {
+    if (recipient.value !== nextRecipient) consentedRecipient.value = null
     recipient.value = nextRecipient
   }
 
   function setWorkspaceScope(nextWorkspaceId: string | null): void {
     if (nextWorkspaceId === workspaceId.value) return
-    workspaceEpoch += 1
+    resetAll()
     workspaceId.value = nextWorkspaceId
-    pendingEventsBySeq.clear()
-    gapRecoveryInFlight = false
-    beginSessionChange(null)
+    setupSyncChannel()
   }
 
   function verifiedReceipt(call: ChatToolCallSummary): boolean {
@@ -437,6 +470,20 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   }
 
   async function ensureSession(retentionSeconds?: number): Promise<string> {
+    if (disposed) throw new Error('Chat disposed.')
+    if (!syncChannel) setupSyncChannel()
+    if (sessionId.value) return sessionId.value
+    if (opening) return opening
+    const task = createSession(retentionSeconds)
+    opening = task
+    try {
+      return await task
+    } finally {
+      if (opening === task) opening = null
+    }
+  }
+
+  async function createSession(retentionSeconds?: number): Promise<string> {
     if (sessionId.value) {
       return sessionId.value
     }
@@ -455,6 +502,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         ...(selectedModel.value ? { model: selectedModel.value } : {}),
         ...(consentedRecipient.value ? { consentedRecipient: consentedRecipient.value } : {}),
       })
+      if (disposed || generation !== sessionGeneration) throw new Error('Chat session changed.')
       pendingClientRequestId = null
       if (generation === sessionGeneration) {
         applySessionSnapshot(created)
@@ -513,7 +561,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       const apiError = normalizeError(err)
       if (current()) {
         error.value = apiError
-        if (apiError.status === 410 || apiError.status === 404 || apiError.status === 403) {
+        if ([401, 403, 404, 410].includes(apiError.status)) {
           clearSessionContent()
         }
       }
@@ -849,6 +897,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     const generation = streamGeneration
     const subscribe = (cursor: number, recoveredCursor?: number): void => {
       let needsSnapshot = false
+      if (!('connectChatEvents' in client)) return
       subscription = client.connectChatEvents(id, {
         cursor,
         snapshotCursor: () => lastSeq.value,
@@ -897,7 +946,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
           needsSnapshot = true
           streamConnected.value = false
           error.value = apiError
-          if (apiError.status === 410 || apiError.status === 404 || apiError.status === 403) {
+          if ([401, 403, 404, 410].includes(apiError.status)) {
             clearSessionContent()
           } else if (apiError.retryable) {
             void refreshSession(id, { generation, preserveErrorOnStart: true }).catch(() => undefined)
@@ -916,7 +965,23 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
   function clearSessionContent(revoked = true): void {
     disconnectStream()
-    if (revoked) options.onAccessInvalidated?.()
+    if (revoked) {
+      forgetWorkspace()
+      sessionId.value = null
+      options.onAccessInvalidated?.()
+    }
+    pendingEventsBySeq.clear()
+    gapRecoveryInFlight = false
+    opening = null
+    pendingClientRequestId = null
+    loadingOlder.value = false
+    nextBefore.value = null
+    rules.value = []
+    summary.value = null
+    selectedProvider.value = null
+    selectedModel.value = null
+    recipient.value = null
+    consentedRecipient.value = null
     if (recoveryTimer !== null) clearTimeout(recoveryTimer)
     recoveryTimer = null
     recoveryAttempts.clear()
@@ -973,6 +1038,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
       }
       const scopeList = Array.from(scope)
 
+      if (!('postChatMessage' in client)) throw new Error('Streaming chat unavailable.')
       const result = await client.postChatMessage(id, {
         messageId: msgId,
         content,
@@ -1164,6 +1230,8 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     if (!client.listChatSessions) {
       return { sessions: sessions.value, next_cursor: sessionsNextCursor.value }
     }
+    if (!syncChannel) setupSyncChannel()
+    const ticket = ++listTicket
     loadingSessions.value = true
     error.value = null
     try {
@@ -1175,16 +1243,21 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
           ? { state: loadOptions.state }
           : showArchived.value
             ? { state: 'archived' as const }
-            : {}),
+            : ('postDocumentTurn' in client ? { state: 'active' as const } : {})),
       })
+      if (disposed || ticket !== listTicket) return { sessions: [], next_cursor: null }
       sessions.value = loadOptions?.append ? [...sessions.value, ...result.sessions] : result.sessions
       sessionsNextCursor.value = result.next_cursor
       return result
     } catch (caught) {
-      error.value = normalizeError(caught)
-      throw error.value
+      const problem = normalizeError(caught)
+      if (ticket === listTicket) {
+        if ([401, 403, 404, 410].includes(problem.status)) clearSessionContent()
+        error.value = problem
+      }
+      throw problem
     } finally {
-      loadingSessions.value = false
+      if (ticket === listTicket) loadingSessions.value = false
     }
   }
 
@@ -1198,7 +1271,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
   async function renameSession(targetSessionId: string, title: string): Promise<void> {
     if (!client.updateChatSession) return
+    const generation = sessionGeneration
     const updated = await client.updateChatSession(targetSessionId, { title })
+    if (generation !== sessionGeneration || disposed) return
     sessions.value = sessions.value.map((s) => (s.session_id === targetSessionId ? { ...s, title: updated.title ?? title } : s))
     if (session.value?.session_id === targetSessionId) {
       session.value = { ...session.value, title: updated.title ?? title }
@@ -1209,7 +1284,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   async function unarchiveSession(targetSessionId?: string): Promise<void> {
     const sid = targetSessionId ?? sessionId.value
     if (!sid || !client.unarchiveChatSession) return
+    const generation = sessionGeneration
     await client.unarchiveChatSession(sid)
+    if (generation !== sessionGeneration || disposed) return
     sessions.value = sessions.value.map((s) => (s.session_id === sid ? { ...s, state: 'active' } : s))
     if (session.value?.session_id === sid) {
       session.value = { ...session.value, state: 'active' }
@@ -1220,7 +1297,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   async function deleteSession(targetSessionId?: string): Promise<void> {
     const sid = targetSessionId ?? sessionId.value
     if (!sid || !client.deleteChatSession) return
+    const generation = sessionGeneration
     await client.deleteChatSession(sid)
+    if (generation !== sessionGeneration || disposed) return
     sessions.value = sessions.value.filter((s) => s.session_id !== sid)
     if (draftsByThread.value[sid] !== undefined) {
       const copy = { ...draftsByThread.value }
@@ -1237,23 +1316,26 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     const sid = sessionId.value
     const before = nextBefore.value
     if (!sid || !before || loadingOlder.value) return
+    const generation = sessionGeneration
     loadingOlder.value = true
     try {
       const older = await client.getChatSession(sid, { before })
-      if (sessionId.value !== sid) return
+      if (sessionGeneration !== generation || older.session_id !== sid) return
       const existingIds = new Set(messages.value.map((m) => m.message_id))
       const prepended = older.messages.filter((m) => !existingIds.has(m.message_id))
       messages.value = [...prepended, ...messages.value]
       nextBefore.value = older.next_before ?? null
     } finally {
-      loadingOlder.value = false
+      if (generation === sessionGeneration) loadingOlder.value = false
     }
   }
 
   async function addRule(body: string, pinned = true): Promise<ChatRule | null> {
     const sid = await ensureSession()
-    if (!client.addChatRule) return null
+    if (sid !== sessionId.value || !client.addChatRule) return null
+    const generation = sessionGeneration
     const rule = await client.addChatRule(sid, body, pinned)
+    if (generation !== sessionGeneration || disposed) return null
     rules.value = [...rules.value, rule]
     broadcastSync('messages_updated', sid)
     return rule
@@ -1262,7 +1344,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   async function updateRule(ruleId: string, patch: { body?: string; pinned?: boolean }): Promise<void> {
     const sid = sessionId.value
     if (!sid || !client.updateChatRule) return
+    const generation = sessionGeneration
     const updated = await client.updateChatRule(sid, ruleId, patch)
+    if (generation !== sessionGeneration || disposed) return
     rules.value = rules.value.map((r) => (r.rule_id === ruleId ? updated : r))
     broadcastSync('messages_updated', sid)
   }
@@ -1270,7 +1354,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   async function deleteRule(ruleId: string): Promise<void> {
     const sid = sessionId.value
     if (!sid || !client.deleteChatRule) return
+    const generation = sessionGeneration
     await client.deleteChatRule(sid, ruleId)
+    if (generation !== sessionGeneration || disposed) return
     rules.value = rules.value.filter((r) => r.rule_id !== ruleId)
     broadcastSync('messages_updated', sid)
   }
@@ -1281,7 +1367,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   ): Promise<void> {
     const sid = sessionId.value
     if (!sid || !client.confirmChatProposal) return
+    const generation = sessionGeneration
     await client.confirmChatProposal(sid, messageId, input)
+    if (generation !== sessionGeneration || disposed) return
     messages.value = messages.value.map((m) => {
       if (m.message_id !== messageId || m.hidden) return m
       return {
@@ -1299,7 +1387,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
   async function rejectProposalLink(messageId: string): Promise<void> {
     const sid = sessionId.value
     if (!sid || !client.rejectChatProposal) return
+    const generation = sessionGeneration
     await client.rejectChatProposal(sid, messageId)
+    if (generation !== sessionGeneration || disposed) return
     messages.value = messages.value.map((m) => {
       if (m.message_id !== messageId || m.hidden) return m
       return {
@@ -1312,7 +1402,9 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
   async function loadProviders(): Promise<ChatProviderOption[]> {
     if (!client.listChatProviders) return providers.value
+    const ticket = ++providerTicket
     const result = await client.listChatProviders()
+    if (ticket !== providerTicket || disposed) return []
     providers.value = result.providers
     return result.providers
   }
@@ -1323,14 +1415,10 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     targetRecipient: string | null,
     consented = false,
   ): Promise<void> {
-    selectedProvider.value = providerId
-    selectedModel.value = model
-    recipient.value = targetRecipient
-    if (consented && targetRecipient) {
-      consentedRecipient.value = targetRecipient
-    } else if (targetRecipient && consentedRecipient.value !== targetRecipient) {
-      consentedRecipient.value = null
-    }
+    const generation = sessionGeneration
+    const option = providers.value.find(p => p.id === providerId)
+    if (option && (!option.available || option.model !== model || (option.recipient ?? null) !== targetRecipient))
+      throw new Error('Provider unavailable.')
     if (sessionId.value && client.updateChatSession) {
       await client.updateChatSession(sessionId.value, {
         provider: providerId,
@@ -1339,20 +1427,67 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
         consentedRecipient: consented && targetRecipient ? targetRecipient : null,
       })
     }
+    if (generation !== sessionGeneration || disposed) return
+    selectedProvider.value = providerId
+    selectedModel.value = model
+    recipient.value = targetRecipient
+    consentedRecipient.value = consented ? targetRecipient : null
   }
 
-  function resetAll(): void {
-    pendingClientRequestId = null
-    disconnectStream()
-    beginSessionChange(null)
+  function forgetWorkspace(): void {
+    workspaceEpoch++
+    listTicket++
+    providerTicket++
+    syncChannel?.close()
+    syncChannel = null
+    loadingSessions.value = false
+    showArchived.value = false
+    providers.value = []
     sessions.value = []
     sessionsNextCursor.value = null
     rules.value = []
     summary.value = null
     nextBefore.value = null
     draftsByThread.value = {}
+    selection.value = null
     consentedRecipient.value = null
-    error.value = null
+  }
+
+  function resetAll(): void {
+    forgetWorkspace()
+    beginSessionChange(null)
+  }
+
+  async function postDocumentTurn(input: DocumentTurn): Promise<VisibleChatMessage | null> {
+    if (!('postDocumentTurn' in client) || sending.value || requiresReconsent.value) return null
+    const generation = sessionGeneration
+    sending.value = true
+    try {
+      const sid = await ensureSession()
+      if (generation !== sessionGeneration || input.signal?.aborted || disposed) return null
+      const result = await client.postDocumentTurn(sid, input)
+      if (generation !== sessionGeneration || input.signal?.aborted || disposed) return null
+      if (result.session_id !== sid || result.user_message_id !== input.messageId || result.assistant?.role !== 'assistant')
+        throw new Error('Unexpected chat receipt.')
+      snapshotTicket++
+      loading.value = false
+      const incoming: VisibleChatMessage[] = [
+        { message_id: input.messageId, role: 'user', run_id: null, content: input.content },
+        result.assistant,
+      ]
+      const ids = new Set(messages.value.map(m => m.message_id))
+      messages.value = [...messages.value, ...incoming.filter(m => !ids.has(m.message_id))]
+      broadcastSync('threads_updated', sid)
+      return result.assistant
+    } catch (caught) {
+      if (generation !== sessionGeneration || input.signal?.aborted || disposed) return null
+      const problem = normalizeError(caught)
+      if ([401, 403, 404, 410].includes(problem.status)) clearSessionContent()
+      error.value = problem
+      throw caught
+    } finally {
+      if (generation === sessionGeneration) sending.value = false
+    }
   }
 
   async function switchSession(targetSessionId: string, connect = true): Promise<ChatSessionDetails> {
@@ -1388,6 +1523,8 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     error.value = null
     try {
       await client.archiveChatSession(sid)
+      if (generation !== sessionGeneration) return
+      broadcastSync('threads_updated', sid)
       sessions.value = sessions.value.map((s) => (s.session_id === sid ? { ...s, state: 'archived' } : s))
       if (session.value?.session_id === sid) {
         session.value = { ...session.value, state: 'archived' }
@@ -1531,6 +1668,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     connectStream,
     disconnectStream,
     sendMessage,
+    postDocumentTurn,
     decideProposal,
   }
 }

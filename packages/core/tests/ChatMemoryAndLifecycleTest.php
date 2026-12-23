@@ -23,7 +23,8 @@ test('context assembler preserves priority order and enforces dual byte/token bu
 
     expect($result['sections']['host_policy'])->toContain('русском языке')
         ->and($result['sections']['pinned_rules'])->toBe(['Сохраняй суммы без округления', 'Деловой стиль'])
-        ->and($result['sections']['confirmed_summary'])->toBe('Согласован срок оплаты до 25 мая.')
+        ->and($result['sections']['document_context'])->toContain('Абзац договора')
+        ->and($result['sections']['confirmed_summary'])->toBeNull()
         ->and($result['coverage']['truncated'])->toBeTrue()
         ->and($result['coverage']['byte_size'])->toBeLessThanOrEqual(2400)
         ->and($result['coverage']['estimated_tokens'])->toBeLessThanOrEqual(800);
@@ -47,4 +48,17 @@ test('context assembler marks rejected proposals explicitly so they are not trea
         ->and($result['messages'][0]['content'])->toStartWith('[Отклонённое предложение — не является частью документа]:')
         ->and($result['messages'][1]['content'])->toBe('Оставь исходную цену.')
         ->and($result['coverage']['truncated'])->toBeFalse();
+});
+
+test('tiny byte and token caps remain hard limits for multibyte text', function (): void {
+    foreach ([[0, 0], [1, 1], [6, 2], [25, 4]] as [$bytes, $tokens]) {
+        $result = (new ContextAssembler())->assemble([
+            'host_policy' => str_repeat('Я🙂', 20),
+            'max_bytes' => $bytes,
+            'max_tokens' => $tokens,
+        ]);
+        expect(mb_check_encoding($result['sections']['host_policy'], 'UTF-8'))->toBeTrue()
+            ->and($result['coverage']['byte_size'])->toBeLessThanOrEqual($bytes)
+            ->and($result['coverage']['estimated_tokens'])->toBeLessThanOrEqual($tokens);
+    }
 });
