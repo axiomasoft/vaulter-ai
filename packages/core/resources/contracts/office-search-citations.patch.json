@@ -73,6 +73,80 @@
   },
   {
     "op": "add",
+    "path": "/$defs/searchPdfMatch",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "page",
+        "snippet"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pdf_page"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "revision_id": {
+          "$ref": "#/$defs/id"
+        },
+        "selection_id": {
+          "$ref": "#/$defs/id"
+        },
+        "region": {
+          "type": "object"
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchHtmlMatch",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "section_id",
+        "snippet"
+      ],
+      "properties": {
+        "kind": {
+          "const": "html_section"
+        },
+        "section_id": {
+          "$ref": "#/$defs/id"
+        },
+        "revision_id": {
+          "$ref": "#/$defs/id"
+        },
+        "selection_id": {
+          "$ref": "#/$defs/id"
+        },
+        "byte_start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byte_end": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 1024
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
     "path": "/$defs/searchMatch",
     "value": {
       "oneOf": [
@@ -81,6 +155,12 @@
         },
         {
           "$ref": "#/$defs/searchSheetMatch"
+        },
+        {
+          "$ref": "#/$defs/searchPdfMatch"
+        },
+        {
+          "$ref": "#/$defs/searchHtmlMatch"
         }
       ]
     }
