@@ -21,12 +21,14 @@ final class ReconcileOfficeReview extends Command
 
     public function handle(ReviewReconciler $reconciler): int
     {
+        $backfill = $this->option('backfill') === true;
+        $retryFailed = $this->option('retry-failed') === true;
         $tenant = $this->option('tenant');
         $refresh = $this->option('refresh-proposal');
         if ($refresh !== null || $this->input->hasParameterOption('--refresh-proposal')) {
             if (! is_string($tenant) || trim($tenant) === '' || ! is_string($refresh)
                 || ! Str::isUuid($refresh) || strtolower($refresh) !== $refresh
-                || $this->option('backfill') || $this->option('retry-failed')) {
+                || $backfill || $retryFailed) {
                 $this->error('Specify a tenant and one lowercase proposal UUID without other recovery modes.');
 
                 return self::INVALID;
@@ -37,12 +39,12 @@ final class ReconcileOfficeReview extends Command
             return in_array($result?->value, ['projected', 'already_applied'], true) ? self::SUCCESS : self::FAILURE;
         }
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 200]]);
-        if ($limit === false || (($this->option('backfill') || $this->option('retry-failed')) && (! is_string($tenant) || $tenant === ''))) {
+        if ($limit === false || (($backfill || $retryFailed) && (! is_string($tenant) || $tenant === ''))) {
             $this->error('Use a limit between 1 and 200 and specify a tenant for backfill or retry.');
 
             return self::INVALID;
         }
-        $processed = $reconciler->run(is_string($tenant) ? $tenant : null, $limit, $this->option('backfill'), $this->option('retry-failed'));
+        $processed = $reconciler->run(is_string($tenant) ? $tenant : null, $limit, $backfill, $retryFailed);
         $this->info("Processed {$processed} Office Review deliveries.");
 
         return self::SUCCESS;
