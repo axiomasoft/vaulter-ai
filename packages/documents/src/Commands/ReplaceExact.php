@@ -23,6 +23,7 @@ use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Writing\DriveDocumentMutation;
+use Vaulter\Ai\Documents\Writing\SelectionScope;
 use Vaulter\Ai\Documents\Writing\TextReplacement;
 use Vaulter\Documents\Content\TipTap\TipTapContent;
 use Vaulter\Documents\Contracts\LockedDocumentMutation;
@@ -70,6 +71,7 @@ final readonly class ReplaceExact implements OfficeCommand
         ReadTokenRecord $token,
         stdClass $arguments,
     ): PreparedPlan {
+        SelectionScope::assertNoArgumentOverride($arguments);
         $blockId = $arguments->block_id ?? null;
         $expected = $arguments->expected ?? null;
         $replacement = $arguments->replacement ?? null;
