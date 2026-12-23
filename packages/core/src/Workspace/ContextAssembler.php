@@ -53,8 +53,8 @@ final readonly class ContextAssembler
      */
     public function assemble(array $input): array
     {
-        $maxBytes = max(0, (int) ($input['max_bytes'] ?? self::DEFAULT_MAX_BYTES));
-        $maxTokens = max(0, (int) ($input['max_tokens'] ?? self::DEFAULT_MAX_TOKENS));
+        $maxBytes = max(0, $input['max_bytes'] ?? self::DEFAULT_MAX_BYTES);
+        $maxTokens = max(0, $input['max_tokens'] ?? self::DEFAULT_MAX_TOKENS);
 
         $usedBytes = 0;
         $usedTokens = 0;
@@ -72,7 +72,7 @@ final readonly class ContextAssembler
             $usedTokens += self::estimateTokens($chunk);
         };
 
-        $hostPolicy = trim((string) ($input['host_policy'] ?? ''));
+        $hostPolicy = trim($input['host_policy'] ?? '');
         if ($hostPolicy !== '') {
             if ($fits($hostPolicy)) {
                 $charge($hostPolicy);
@@ -86,7 +86,7 @@ final readonly class ContextAssembler
 
         $rules = [];
         foreach ($input['pinned_rules'] ?? [] as $rule) {
-            $trimmed = trim((string) $rule);
+            $trimmed = trim($rule);
             if ($trimmed === '') {
                 continue;
             }
@@ -117,21 +117,22 @@ final readonly class ContextAssembler
             return $value !== '' ? $value : null;
         };
         // Never propose replacing only the prefix of a user's selection.
-        $includedSelection = $include('selection_text', (string) ($input['selection_text'] ?? ''), true);
-        $includedDoc = $include('document_context', trim((string) ($input['document_context'] ?? '')));
-        $includedSummary = $include('confirmed_summary', trim((string) ($input['confirmed_summary'] ?? '')), true);
+        $includedSelection = $include('selection_text', $input['selection_text'] ?? '', true);
+        $includedDoc = $include('document_context', trim($input['document_context'] ?? ''));
+        $includedSummary = $include('confirmed_summary', trim($input['confirmed_summary'] ?? ''), true);
 
         $rawTurns = $input['recent_turns'] ?? [];
         $keptReversed = [];
         $droppedTurns = 0;
         for ($i = count($rawTurns) - 1; $i >= 0; $i--) {
             $turn = $rawTurns[$i];
-            $content = (string) ($turn['content'] ?? '');
-            $role = (string) ($turn['role'] ?? 'user');
+            $content = $turn['content'];
+            $role = $turn['role'];
             $proposalStatus = $turn['proposal_status'] ?? null;
             if (! in_array($role, ['assistant', 'user'], true)) {
                 $droppedTurns++;
                 $truncated = true;
+
                 continue;
             }
             if ($proposalStatus === 'rejected') {

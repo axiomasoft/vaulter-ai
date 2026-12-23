@@ -5,7 +5,7 @@ declare(strict_types=1);
 use Vaulter\Ai\Core\Workspace\ContextAssembler;
 
 test('context assembler preserves priority order and enforces dual byte/token budget', function (): void {
-    $assembler = new ContextAssembler();
+    $assembler = new ContextAssembler;
     $result = $assembler->assemble([
         'host_policy' => 'Всегда отвечай на русском языке и сохраняй точность данных.',
         'pinned_rules' => ['Сохраняй суммы без округления', 'Деловой стиль'],
@@ -36,7 +36,7 @@ test('context assembler preserves priority order and enforces dual byte/token bu
 });
 
 test('context assembler marks rejected proposals explicitly so they are not treated as document truth', function (): void {
-    $assembler = new ContextAssembler();
+    $assembler = new ContextAssembler;
     $result = $assembler->assemble([
         'recent_turns' => [
             ['role' => 'assistant', 'content' => 'Изменил цену на 999 999 руб.', 'proposal_status' => 'rejected'],
@@ -52,7 +52,7 @@ test('context assembler marks rejected proposals explicitly so they are not trea
 
 test('tiny byte and token caps remain hard limits for multibyte text', function (): void {
     foreach ([[0, 0], [1, 1], [6, 2], [25, 4]] as [$bytes, $tokens]) {
-        $result = (new ContextAssembler())->assemble([
+        $result = (new ContextAssembler)->assemble([
             'host_policy' => str_repeat('Я🙂', 20),
             'max_bytes' => $bytes,
             'max_tokens' => $tokens,
