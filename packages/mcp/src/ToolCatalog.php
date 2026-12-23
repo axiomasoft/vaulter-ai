@@ -136,8 +136,9 @@ final readonly class ToolCatalog
 
     public function findForPrincipal(McpPrincipal $principal, string $toolName): ?stdClass
     {
+        $normalized = OfficeOperation::fromToolName($toolName)?->toolName() ?? $toolName;
         foreach ($this->forPrincipal($principal) as $tool) {
-            if (($tool->name ?? null) === $toolName) {
+            if (($tool->name ?? null) === $normalized) {
                 return $tool;
             }
         }

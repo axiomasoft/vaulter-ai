@@ -360,3 +360,13 @@ test('a resource-bound executor excludes search and refuses an out-of-scope docu
     ])), true, flags: JSON_THROW_ON_ERROR);
     expect($reply['error']['code'])->toBe('resource_unavailable');
 });
+
+test('AI01 LaravelOfficeExecutor catalogVersion changes across policy revisions', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    Config::set('vaulter-ai.profiles.documents.revision', 'rev-1');
+    $executor = $this->app->make(LaravelOfficeExecutor::class);
+    $v1 = $executor->catalogVersion($fixture->context, resourceIds: [$fixture->node->id]);
+    Config::set('vaulter-ai.profiles.documents.revision', 'rev-2');
+    $v2 = $executor->catalogVersion($fixture->context, resourceIds: [$fixture->node->id]);
+    expect($v1)->not->toBe($v2);
+});

@@ -213,6 +213,32 @@ final readonly class OfficeCapabilities
     }
 
     /**
+     * Compute a deterministic catalog version bound to capabilities, resource mode/type, and policy revision.
+     * Caches keyed by this fingerprint never replace execution-time authorization.
+     *
+     * @param  array<string, mixed>  $capabilities
+     */
+    public function catalogVersion(array $capabilities, string $policyRevision = ''): string
+    {
+        $selectors = is_array($capabilities['selectors'] ?? null) ? array_values(array_unique($capabilities['selectors'])) : [];
+        $commands = is_array($capabilities['commands'] ?? null) ? array_values(array_unique($capabilities['commands'])) : [];
+        $operations = is_array($capabilities['operations'] ?? null) ? array_values(array_unique($capabilities['operations'])) : [];
+        sort($selectors, SORT_STRING);
+        sort($commands, SORT_STRING);
+        sort($operations, SORT_STRING);
+
+        return hash('sha256', json_encode([
+            'version' => $capabilities['version'] ?? 1,
+            'resource_type' => $capabilities['resource_type'] ?? null,
+            'write_mode' => $capabilities['write_mode'] ?? null,
+            'policy_revision' => $policyRevision,
+            'selectors' => $selectors,
+            'commands' => $commands,
+            'operations' => $operations,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /**
      * @return list<string>
      */
     private function baseSelectors(ResourceType $type): array

@@ -1,0 +1,38 @@
+{
+  "schema": "vaulter-host-module-v1",
+  "module": "vaulter-ai",
+  "card": "AI01",
+  "version": "1.0.0",
+  "capabilities": {
+    "per_resource_discovery": true,
+    "catalog_versioning": true,
+    "mandate_filtering": true,
+    "operation_normalization": "OfficeOperation"
+  },
+  "required_ports": [
+    "Vaulter\\Ai\\Core\\Contracts\\HostPolicy",
+    "Vaulter\\Ai\\Core\\Contracts\\ResourceDirectory",
+    "Vaulter\\Ai\\Core\\Registry\\OfficeRegistry"
+  ],
+  "optional_providers": [
+    "Vaulter\\Ai\\Core\\Contracts\\CommandWriteCapability",
+    "Vaulter\\Ai\\Core\\Persistence\\RunAuthority",
+    "Vaulter\\Ai\\Core\\Contracts\\PublishedRevisionPolicy"
+  ],
+  "cache_key_dimensions": [
+    "tenantId",
+    "effectiveSubject",
+    "policyRevision",
+    "write_mode",
+    "resource_type"
+  ],
+  "surfaces": [
+    "packages/core/src/Protocol/OfficeCapabilities.php",
+    "packages/core/src/Protocol/WireValidator.php",
+    "packages/core/src/Workspace/ChatTools.php",
+    "packages/mcp/src/ToolCatalog.php",
+    "packages/agentools/src/OfficeToolDescriptorRegistry.php",
+    "packages/laravel-ai/src/LaravelOfficeExecutor.php",
+    "packages/vue/src/api/capabilities.ts"
+  ]
+}

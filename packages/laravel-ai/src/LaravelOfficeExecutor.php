@@ -191,6 +191,23 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
     }
 
     /**
+     * @param  list<string>  $resourceIds
+     */
+    public function catalogVersion(CallContext $context, ?string $runId = null, array $resourceIds = []): string
+    {
+        $profile = $this->policy->profile($context);
+        $toolNames = array_map(static fn (OfficeTool $tool): string => $tool->name(), $this->toolsFor($context, $runId, $resourceIds));
+        sort($toolNames, SORT_STRING);
+
+        return hash('sha256', json_encode([
+            'subject' => $context->effectiveSubject,
+            'policy_revision' => $profile->revision,
+            'resource_ids' => array_values($resourceIds),
+            'tools' => $toolNames,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /**
      * @param  list<OfficeRunStep>  $priorSteps
      */
     public function buildAgent(

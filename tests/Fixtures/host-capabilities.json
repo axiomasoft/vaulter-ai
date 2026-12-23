@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "description": "Shared AI01 host-capabilities fixture covering per-resource ACL isolation, publication visibility, stale roles, missing modules, snapshot/journal/read_only modes, and RunMandate restrictions.",
+  "profile": {
+    "executor": "laravel-ai",
+    "approval": "human",
+    "revision": "rev-1",
+    "commands": [
+      "text.replace_exact@1",
+      "text.add_comment@1",
+      "sheet.fill_formula@1",
+      "sheet.fill_formula@2"
+    ],
+    "additional_read_selectors": ["sheet_range"]
+  },
+  "resources": {
+    "D1": {
+      "resource_id": "D1",
+      "resource_type": "text",
+      "title": "Editable contract",
+      "write_mode": "snapshot",
+      "permissions": ["view", "comment", "edit"],
+      "expected": {
+        "read_only": false,
+        "write_mode": "snapshot",
+        "commands": ["text.replace_exact@1", "text.add_comment@1"],
+        "operations": [
+          "office.read",
+          "office.describe",
+          "office.prepare",
+          "office.commit",
+          "office.status",
+          "office.verify"
+        ]
+      }
+    },
+    "D2": {
+      "resource_id": "D2",
+      "resource_type": "text",
+      "title": "Read-only memo",
+      "write_mode": "snapshot",
+      "permissions": ["view"],
+      "expected": {
+        "read_only": true,
+        "write_mode": "read_only",
+        "unavailable_reason": "permission_required",
+        "commands": [],
+        "operations": ["office.read", "office.status", "office.verify"]
+      }
+    }
+  },
+  "orders": [
+    ["D1", "D2"],
+    ["D2", "D1"]
+  ],
+  "cases": [
+    {
+      "id": "two_resources_distinct_acl",
+      "resources": ["D1", "D2"],
+      "assert_no_prepare_on": ["D2"],
+      "assert_prepare_on": ["D1"]
+    },
+    {
+      "id": "published_missing_revision",
+      "publication": "published",
+      "has_published_revision": false,
+      "expected_error": "resource_unavailable",
+      "expected_commands": []
+    },
+    {
+      "id": "stale_role_change",
+      "initial_role": "editor",
+      "initial_revision": "rev-1",
+      "updated_role": "reader",
+      "updated_revision": "rev-2",
+      "expected_after_commands": [],
+      "expected_after_hidden_leak": false
+    },
+    {
+      "id": "missing_module",
+      "resource_type": "sheet",
+      "installed_adapters": ["text"],
+      "expected_error": "resource_unavailable",
+      "expected_commands": []
+    },
+    {
+      "id": "journal_mode",
+      "write_mode": "journal",
+      "permissions": ["view", "comment"],
+      "expected_commands": ["text.add_comment@1"],
+      "expected_write_mode": "journal"
+    },
+    {
+      "id": "read_only_mode",
+      "write_mode": "read_only",
+      "permissions": ["view", "edit"],
+      "expected_commands": [],
+      "expected_read_only": true,
+      "expected_unavailable_reason": "read_only"
+    },
+    {
+      "id": "run_mandate_restricted",
+      "allowed_operations": ["office.read", "office.describe", "office.prepare"],
+      "denied_operations": ["office.search", "office.commit", "office.status", "office.verify"]
+    }
+  ]
+}

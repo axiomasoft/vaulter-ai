@@ -424,3 +424,40 @@ test('Commit and DefaultProposalApprovalPolicy check command requiredPermission 
     expect($resp->ok)->toBeTrue()
         ->and($resp->result->receipt_id ?? null)->toBe('rcpt-comment-1');
 });
+
+test('AI01 host-capabilities fixture keeps D1 and D2 isolated in both orders and versions catalog by policy revision', function (): void {
+    $fixture = json_decode((string) file_get_contents(dirname(__DIR__, 3).'/tests/Fixtures/host-capabilities.json'), true, flags: JSON_THROW_ON_ERROR);
+    config()->set('vaulter-ai.profiles.default', $fixture['profile']);
+
+    $directory = new InMemoryResourceDirectory;
+    $d1 = new ResourceEntry('D1', ResourceType::Text, 'Editable contract', 'snapshot');
+    $d2 = new ResourceEntry('D2', ResourceType::Text, 'Read-only memo', 'snapshot');
+    $directory->put('61', 'default', 'user/mixed', $d1, $fixture['resources']['D1']['permissions']);
+    $directory->put('61', 'default', 'user/mixed', $d2, $fixture['resources']['D2']['permissions']);
+    app()->instance(ResourceDirectory::class, $directory);
+    app()->instance(CommandWriteCapability::class, new class implements CommandWriteCapability
+    {
+        public function canWrite(CallContext $context, ResourceEntry $resource, CommandDescriptor $descriptor): bool
+        {
+            return true;
+        }
+    });
+
+    $ctx = new CallContext('61', 'default', 'user/mixed', 'default', '1');
+    $caps = $this->app->make(OfficeCapabilities::class);
+    foreach ($fixture['orders'] as $order) {
+        $results = [];
+        foreach ($order as $id) {
+            $results[$id] = $caps->forResource($ctx, $id);
+        }
+        expect($results['D1']['read_only'])->toBeFalse()
+            ->and($results['D1']['operations'])->toContain('office.prepare')
+            ->and($results['D2']['read_only'])->toBeTrue()
+            ->and($results['D2']['commands'])->toBe([])
+            ->and($results['D2']['operations'])->not->toContain('office.prepare');
+    }
+
+    $v1 = $caps->catalogVersion($caps->forResource($ctx, 'D1'), 'rev-1');
+    $v2 = $caps->catalogVersion($caps->forResource($ctx, 'D1'), 'rev-2');
+    expect($v1)->not->toBe($v2);
+});

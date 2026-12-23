@@ -174,3 +174,11 @@ test('a legacy MCP call can still read Documents when a profile only names unava
         ->and($reply->structuredContent->result->data->block_id)->toBe('p42')
         ->and($reply->structuredContent->result->data->segments[1]->text)->toBe('15');
 });
+
+test('AI01 MCP ToolCatalog normalizes office.read and office_read identically', function (): void {
+    $fixture = new McpTestFixture($this->app);
+    $principal = $fixture->principals['grant-a'];
+    $catalog = app(ToolCatalog::class);
+    expect($catalog->findForPrincipal($principal, 'office.read')?->name)
+        ->toBe($catalog->findForPrincipal($principal, 'office_read')?->name);
+});

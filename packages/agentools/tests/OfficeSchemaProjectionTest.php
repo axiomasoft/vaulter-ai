@@ -94,3 +94,14 @@ test('ModelToolArguments decodes valid json-string arguments and rejects malform
         expect($e->errorCode)->toBe(ErrorCode::LimitExceeded);
     }
 });
+
+test('AI01 OfficeToolDescriptorRegistry catalogVersion changes when policy revision changes', function (): void {
+    $fixture = json_decode((string) file_get_contents(dirname(__DIR__, 3).'/tests/Fixtures/host-capabilities.json'), true, flags: JSON_THROW_ON_ERROR);
+    config()->set('vaulter-ai.profiles.ai01_proj', $fixture['profile']);
+    $ctx = new CallContext('61', 'default', 'user/1', 'ai01_proj', '1');
+    $registry = (new OfficeToolDescriptorRegistry($this->app->make(HostPolicy::class)))->forContext($ctx);
+    $v1 = $registry->catalogVersion($ctx, []);
+    config()->set('vaulter-ai.profiles.ai01_proj.revision', 'rev-2');
+    $v2 = $registry->catalogVersion($ctx, []);
+    expect($v1)->not->toBe($v2);
+});

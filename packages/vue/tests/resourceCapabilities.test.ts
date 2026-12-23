@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import matrix from '../../../tests/Fixtures/resource-capabilities-v1.json'
-import { availableCommands, ChatPanel, createOfficeWorkspaceClient, OfficeWorkspaceApiError, type ConnectChatEventsOptions, type ResourceCapabilities } from '../src'
+import hostFixture from '../../../tests/Fixtures/host-capabilities.json'
+import { availableCommands, catalogFingerprint, ChatPanel, createOfficeWorkspaceClient, OfficeWorkspaceApiError, type ConnectChatEventsOptions, type ResourceCapabilities } from '../src'
 
 const supported = ['text.replace_exact@1', 'text.add_comment@1', 'sheet.fill_formula@2']
 
@@ -169,4 +170,27 @@ it('ignores a permission response delivered after the session is hidden', async 
   await flushPromises()
   expect(wrapper.text()).not.toContain('Можно предложить комментарий')
   wrapper.unmount()
+})
+
+it('keeps D1 and D2 capabilities isolated in both orders and fingerprints policy revisions', () => {
+  const supportedCommands = ['text.replace_exact@1', 'text.add_comment@1']
+  for (const order of hostFixture.orders) {
+    const byId = Object.fromEntries(
+      order.map((id) => {
+        const res = hostFixture.resources[id as keyof typeof hostFixture.resources]
+        const caps: ResourceCapabilities = {
+          version: 1,
+          resource_id: id,
+          resource_type: res.resource_type,
+          selectors: ['text_outline', 'text_block'],
+          limits: { read_max_rows: 20, read_max_bytes: 16384, range_max_cells: null },
+          ...res.expected,
+        }
+        return [id, caps]
+      }),
+    )
+    expect(availableCommands(byId.D1, supportedCommands)).toEqual(hostFixture.resources.D1.expected.commands)
+    expect(availableCommands(byId.D2, supportedCommands)).toEqual([])
+    expect(catalogFingerprint(byId.D1, 'rev-1')).not.toBe(catalogFingerprint(byId.D1, 'rev-2'))
+  }
 })

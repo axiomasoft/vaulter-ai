@@ -285,6 +285,31 @@ class CapabilitiesClientTest(unittest.TestCase):
 
         asyncio.run(_check_async())
 
+    def test_host_capabilities_fixture_orders_and_mandate(self) -> None:
+        fixture = json.loads(
+            (Path(__file__).resolve().parents[3] / "tests/Fixtures/host-capabilities.json").read_text()
+        )
+        supported = ["text.replace_exact@1", "text.add_comment@1"]
+        for order in fixture["orders"]:
+            by_id = {}
+            for rid in order:
+                res = fixture["resources"][rid]
+                expected = res["expected"]
+                by_id[rid] = {
+                    "version": 1,
+                    "resource_id": rid,
+                    "resource_type": res["resource_type"],
+                    "selectors": ["text_outline", "text_block"],
+                    "limits": {"read_max_rows": 20, "read_max_bytes": 16384, "range_max_cells": None},
+                    **expected,
+                }
+            self.assertEqual(
+                self.client.available_commands(by_id["D1"], supported),
+                fixture["resources"]["D1"]["expected"]["commands"],
+            )
+            self.assertEqual(self.async_client.available_commands(by_id["D2"], supported), [])
+            self.assertNotIn("office.prepare", by_id["D2"]["operations"])
+
 
 if __name__ == "__main__":
     unittest.main()

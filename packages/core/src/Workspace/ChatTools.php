@@ -125,6 +125,27 @@ final readonly class ChatTools
         return $tools;
     }
 
+    /**
+     * @param  list<string>  $scope
+     */
+    public function catalogVersion(CallContext $context, array $scope): string
+    {
+        $profile = $this->policy->profile($context);
+        $catalog = $this->catalog($context, $scope);
+        ksort($catalog, SORT_STRING);
+
+        return hash('sha256', json_encode([
+            'subject' => $context->effectiveSubject,
+            'policy_revision' => $profile->revision,
+            'scope' => array_values($scope),
+            'tools' => array_keys($catalog),
+            'commands' => array_map(
+                static fn (array $tool): array => array_map('array_keys', is_array($tool['commands'] ?? null) ? $tool['commands'] : []),
+                $catalog,
+            ),
+        ], JSON_THROW_ON_ERROR));
+    }
+
     /** @param list<string> $scope */
     public function request(
         CallContext $context, string $sessionId, string $runId, string $runLease,

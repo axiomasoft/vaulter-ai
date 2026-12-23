@@ -18,3 +18,20 @@ export function availableCommands(caps: ResourceCapabilities, supported: readonl
   }
   return caps.commands.filter((name) => supported.includes(name))
 }
+
+/** Deterministic cache key bound to capability shape, resource type/mode, and sorted entries. */
+export function catalogFingerprint(caps: ResourceCapabilities, policyRevision = ''): string {
+  const selectors = Array.isArray(caps.selectors) ? [...new Set(caps.selectors)].sort() : []
+  const commands = Array.isArray(caps.commands) ? [...new Set(caps.commands)].sort() : []
+  const operations = Array.isArray(caps.operations) ? [...new Set(caps.operations)].sort() : []
+  return JSON.stringify({
+    version: caps.version,
+    resource_type: caps.resource_type,
+    write_mode: caps.write_mode,
+    read_only: caps.read_only,
+    policy_revision: policyRevision,
+    selectors,
+    commands,
+    operations,
+  })
+}

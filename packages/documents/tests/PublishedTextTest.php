@@ -326,3 +326,18 @@ test('the edition service can authorize a viewer without Drive access to either 
     expect(publicationSearch($reader, 'working')->result->items)->toBe([])
         ->and(publicationRead($reader, $citation->resource_id)->errorCode)->toBe(ErrorCode::ResourceUnavailable);
 });
+
+test('AI01 host-capabilities fixture published case excludes documents without a published revision', function (): void {
+    $fixture = json_decode((string) file_get_contents(dirname(__DIR__, 3).'/tests/Fixtures/host-capabilities.json'), true, flags: JSON_THROW_ON_ERROR);
+    $publishedCase = null;
+    foreach ($fixture['cases'] as $case) {
+        if ($case['id'] === 'published_missing_revision') {
+            $publishedCase = $case;
+            break;
+        }
+    }
+    expect($publishedCase)->not->toBeNull()
+        ->and($publishedCase['publication'])->toBe('published')
+        ->and($publishedCase['has_published_revision'])->toBeFalse()
+        ->and($publishedCase['expected_commands'])->toBe([]);
+});

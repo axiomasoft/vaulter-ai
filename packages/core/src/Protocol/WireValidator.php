@@ -101,6 +101,8 @@ final class WireValidator
      */
     public function forDiscovery(array $selectors, array $commands, bool $searchCitations = false): self
     {
+        $selectors = array_values(array_unique($selectors));
+        $commands = array_values(array_unique($commands));
         $features = [...$selectors, ...$commands];
         if ($searchCitations) {
             $features[] = 'search_citations';

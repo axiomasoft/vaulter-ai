@@ -125,6 +125,22 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
 
     /**
      * @param  list<ResourceEntry>  $resources
+     */
+    public function catalogVersion(CallContext $context, array $resources): string
+    {
+        $policyRevision = $this->policy?->profile($context)->revision ?? '';
+        $commands = $this->versionedCommandsForScope($context, $resources);
+        ksort($commands, SORT_STRING);
+
+        return hash('sha256', json_encode([
+            'subject' => $context->effectiveSubject,
+            'policy_revision' => $policyRevision,
+            'commands' => $commands,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  list<ResourceEntry>  $resources
      * @return array<string, list<array{command: string, name: string, version: int, effect: string}>>
      */
     public function versionedCommandsForScope(CallContext $context, array $resources): array
