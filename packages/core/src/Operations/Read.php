@@ -93,13 +93,13 @@ final readonly class Read
         }
 
         $kind = $selector->kind ?? null;
-        if ($kind === 'sheet_range' && $entry->resourceType === ResourceType::Sheet) {
+        if (is_string($kind) && in_array($kind, ['sheet_range', 'pdf_page', 'html_section'], true)) {
             $profile = $this->policy?->profile($context);
-            $profileAllows = $profile === null || in_array('sheet_range', $profile->additionalReadSelectors, true);
+            $profileAllows = $profile === null || in_array($kind, $profile->additionalReadSelectors, true);
             $readerAllows = $reader instanceof ListsAdditionalReadSelectors
-                && in_array('sheet_range', $reader->additionalSelectors($context, $entry), true);
+                && in_array($kind, $reader->additionalSelectors($context, $entry), true);
             if (! $profileAllows || ! $readerAllows) {
-                throw OfficeException::unsupportedContent('sheet_range is not enabled for this profile or resource.');
+                throw OfficeException::unsupportedContent("{$kind} is not enabled for this profile or resource.");
             }
         }
 

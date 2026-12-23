@@ -8,4 +8,6 @@ enum ResourceType: string
 {
     case Text = 'text';
     case Sheet = 'sheet';
+    case Pdf = 'pdf';
+    case Html = 'html';
 }

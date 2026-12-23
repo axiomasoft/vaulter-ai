@@ -1,0 +1,118 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/resourceType/enum/-",
+    "value": "html"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/htmlSectionSelector",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "section_id",
+        "revision_id",
+        "selection_id"
+      ],
+      "properties": {
+        "kind": {
+          "const": "html_section"
+        },
+        "section_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "revision_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "selection_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "byte_start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byte_end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/htmlSectionData",
+    "value": {
+      "type": "object",
+      "required": [
+        "kind",
+        "section_id",
+        "revision_id",
+        "selection_id",
+        "text"
+      ],
+      "properties": {
+        "kind": {
+          "const": "html_section"
+        },
+        "section_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "revision_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "selection_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "text": {
+          "type": "string"
+        },
+        "byte_start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byte_end": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "loss_report_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {
+      "$ref": "#/$defs/htmlSectionSelector"
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {
+      "$ref": "#/$defs/htmlSectionData"
+    }
+  }
+]
