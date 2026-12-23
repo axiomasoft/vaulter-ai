@@ -516,7 +516,7 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
     try {
       const created = await client.createChatSession({
         ...(retentionSeconds !== undefined ? { retentionSeconds } : {}),
-        ...(resourceIds.value[0] ? { resourceId: resourceIds.value[0] } : {}),
+        ...(workspaceId.value && resourceIds.value[0] ? { resourceId: resourceIds.value[0] } : {}),
         clientRequestId: pendingClientRequestId,
         ...(selectedProvider.value ? { provider: selectedProvider.value } : {}),
         ...(selectedModel.value ? { model: selectedModel.value } : {}),

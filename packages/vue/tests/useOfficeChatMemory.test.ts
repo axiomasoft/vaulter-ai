@@ -238,3 +238,28 @@ it('resets document-bound sessions on setResourceIds while preserving unbound se
   expect(unbound.sessionId.value).toBe(unboundSession.session_id)
   expect(unbound.messages.value.map((m) => m.message_id)).toEqual(['u1'])
 })
+
+it('binds resourceId on createChatSession only when workspaceId is set', async () => {
+  const session = makeSession({ resource_id: undefined })
+  const scopedCreate = vi.fn(async () => makeSession({ resource_id: 'doc-1' }))
+  const scoped = useOfficeChat({
+    createChatSession: scopedCreate,
+    getChatSession: async () => session,
+    postChatMessage: async () => ({ message_id: 'm1', run_id: 'r1' }),
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  }, { resourceIds: ['doc-1'], workspaceId: 'ws-1' })
+  await scoped.ensureSession()
+  expect(scopedCreate).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'doc-1' }))
+
+  const panelCreate = vi.fn(async (_input?: Record<string, unknown>) => session)
+  const panel = useOfficeChat({
+    createChatSession: panelCreate,
+    getChatSession: async () => session,
+    postChatMessage: async () => ({ message_id: 'm1', run_id: 'r1' }),
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  }, { resourceIds: ['doc-1'] })
+  await panel.ensureSession()
+  const panelArg = panelCreate.mock.calls[0]?.[0]
+  expect(panelArg).toBeDefined()
+  expect('resourceId' in (panelArg ?? {})).toBe(false)
+})
