@@ -97,6 +97,8 @@
         "axiomasoft/vaulter-ai-collaboration": "^1.0",
         "axiomasoft/vaulter-ai-core": "^1.0",
         "axiomasoft/vaulter-ai-documents": "^1.0",
+        "axiomasoft/vaulter-ai-html": "^1.0",
+        "axiomasoft/vaulter-ai-pdf": "^1.0",
         "axiomasoft/vaulter-ai-laravel-ai": "^1.0",
         "axiomasoft/vaulter-ai-mcp": "^1.0",
         "axiomasoft/vaulter-ai-sheets": "^1.0"
