@@ -1,0 +1,320 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/resourceType/enum/-",
+    "value": "slides"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slidesOutlineSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"const": "slides_outline"},
+        "query": {"type": "string", "maxLength": 512}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slideDetailSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind", "slide_id"],
+      "properties": {
+        "kind": {"const": "slide_detail"},
+        "slide_id": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slideNotesSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind", "slide_id"],
+      "properties": {
+        "kind": {"const": "slide_notes"},
+        "slide_id": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slidesOutlineData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "slides"],
+      "properties": {
+        "kind": {"const": "slides_outline"},
+        "slides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["slide_id", "index", "title"],
+            "properties": {
+              "slide_id": {"$ref": "#/$defs/id"},
+              "index": {"type": "integer", "minimum": 0},
+              "title": {"type": "string"},
+              "layout": {"type": "string"},
+              "has_notes": {"type": "boolean"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slideDetailData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "slide_id", "index", "title", "shapes"],
+      "properties": {
+        "kind": {"const": "slide_detail"},
+        "slide_id": {"$ref": "#/$defs/id"},
+        "index": {"type": "integer", "minimum": 0},
+        "title": {"type": "string"},
+        "layout": {"type": "string"},
+        "shapes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["shape_id", "type", "text"],
+            "properties": {
+              "shape_id": {"$ref": "#/$defs/id"},
+              "type": {"type": "string"},
+              "text": {"type": "string"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slideNotesData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "slide_id", "notes"],
+      "properties": {
+        "kind": {"const": "slide_notes"},
+        "slide_id": {"$ref": "#/$defs/id"},
+        "notes": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/slidesOutlineSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/slideDetailSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/slideNotesSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/slidesOutlineData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/slideDetailData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/slideNotesData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "slides.replace_text@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "slides.update_notes@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "slides.add_slide@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slidesReplaceTextArguments",
+    "value": {
+      "type": "object",
+      "required": ["slide_id", "shape_id", "expected", "replacement"],
+      "properties": {
+        "slide_id": {"$ref": "#/$defs/id"},
+        "shape_id": {"$ref": "#/$defs/id"},
+        "expected": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "replacement": {"type": "string", "maxLength": 8192}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slidesUpdateNotesArguments",
+    "value": {
+      "type": "object",
+      "required": ["slide_id", "notes"],
+      "properties": {
+        "slide_id": {"$ref": "#/$defs/id"},
+        "notes": {"type": "string", "maxLength": 16384}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/slidesAddSlideArguments",
+    "value": {
+      "type": "object",
+      "required": ["title"],
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 512},
+        "layout": {"type": "string", "minLength": 1, "maxLength": 128},
+        "after_slide_id": {"$ref": "#/$defs/id"},
+        "notes": {"type": "string", "maxLength": 16384}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "slides.replace_text@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/slidesReplaceTextArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "slides.update_notes@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/slidesUpdateNotesArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "slides.add_slide@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/slidesAddSlideArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "slides.replace_text@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "slide_text_exact"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "slides.update_notes@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "slide_notes_persisted"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "slides.add_slide@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "slide_added"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/check/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["name", "passed", "actual"],
+      "properties": {
+        "name": {"enum": ["slide_text_exact", "slide_notes_exact", "slide_present"]},
+        "passed": {"type": "boolean"},
+        "actual": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/verifyResult/allOf/0/then/properties/checks/oneOf/-",
+    "value": {
+      "maxItems": 1,
+      "contains": {
+        "properties": {
+          "name": {"enum": ["slide_text_exact", "slide_notes_exact", "slide_present"]}
+        }
+      }
+    }
+  }
+]

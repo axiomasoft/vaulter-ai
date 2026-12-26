@@ -9,6 +9,8 @@ use Laravel\Ai\AiServiceProvider;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
 use Throwable;
 use Vaulter\Ai\AgenTools\AgenToolsServiceProvider;
+use Vaulter\Ai\Board\BoardAiServiceProvider;
+use Vaulter\Ai\Cloud\CloudAiServiceProvider;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\Office;
@@ -26,8 +28,12 @@ use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatTools;
 use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
 use Vaulter\Ai\Documents\Host\DocumentsCommandWriteCapability;
+use Vaulter\Ai\Html\HtmlAiServiceProvider;
 use Vaulter\Ai\LaravelAi\LaravelAiServiceProvider;
+use Vaulter\Ai\Mail\MailAiServiceProvider;
+use Vaulter\Ai\Pdf\PdfAiServiceProvider;
 use Vaulter\Ai\Sheets\SheetsAiServiceProvider;
+use Vaulter\Ai\Slides\SlidesAiServiceProvider;
 use Vaulter\Documents\VaulterDocumentsServiceProvider;
 use Vaulter\Drive\VaulterDriveServiceProvider;
 use Vaulter\Media\VaulterMediaServiceProvider;
@@ -59,6 +65,18 @@ abstract class OfficeTestCase extends OrchestraTestCase
 
     protected bool $bootAgenTools = false;
 
+    protected bool $bootHtmlAi = false;
+
+    protected bool $bootPdfAi = false;
+
+    protected bool $bootSlidesAi = false;
+
+    protected bool $bootBoardAi = false;
+
+    protected bool $bootMailAi = false;
+
+    protected bool $bootCloudAi = false;
+
     protected FixedClock $fixedClock;
 
     protected function setUp(): void
@@ -74,7 +92,15 @@ abstract class OfficeTestCase extends OrchestraTestCase
                 $db = $this->app->make(OfficeDatabase::class);
                 $table = $db->table('ai_read_tokens');
                 if ($db->connection()->getSchemaBuilder()->hasTable($table)) {
-                    $db->query('ai_read_tokens')->where('selector_kind', 'sheet_range')->delete();
+                    $db->query('ai_read_tokens')
+                        ->whereNotIn('selector_kind', ['text_outline', 'text_block', 'sheet_catalog', 'sheet_table'])
+                        ->delete();
+                }
+                $searchItemsTable = $db->table('ai_search_items');
+                if ($db->connection()->getSchemaBuilder()->hasTable($searchItemsTable)) {
+                    $db->query('ai_search_items')
+                        ->whereNotIn('resource_type', ['text', 'sheet'])
+                        ->delete();
                 }
             } catch (Throwable) {
             }
@@ -108,6 +134,30 @@ abstract class OfficeTestCase extends OrchestraTestCase
 
         if ($this->bootSheetsAi && $this->bootVaulterDomain && $this->bootVaulterSheets) {
             $providers[] = SheetsAiServiceProvider::class;
+        }
+
+        if ($this->bootHtmlAi) {
+            $providers[] = HtmlAiServiceProvider::class;
+        }
+
+        if ($this->bootPdfAi) {
+            $providers[] = PdfAiServiceProvider::class;
+        }
+
+        if ($this->bootSlidesAi) {
+            $providers[] = SlidesAiServiceProvider::class;
+        }
+
+        if ($this->bootBoardAi) {
+            $providers[] = BoardAiServiceProvider::class;
+        }
+
+        if ($this->bootMailAi) {
+            $providers[] = MailAiServiceProvider::class;
+        }
+
+        if ($this->bootCloudAi) {
+            $providers[] = CloudAiServiceProvider::class;
         }
 
         if ($this->bootLaravelAi) {

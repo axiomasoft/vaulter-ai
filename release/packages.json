@@ -1,127 +1,89 @@
 {
-    "schema": "vaulter.release/v2",
-    "php": [
+    "version": 1,
+    "packages": [
         {
             "name": "axiomasoft/vaulter-ai-core",
             "path": "packages/core",
-            "split": "axiomasoft/vaulter-ai-core",
-            "channel": "private",
-            "release_line": "php-ai-core",
-            "tag_prefix": "ai-core-v",
-            "license": "proprietary",
-            "access": "restricted",
-            "tested_ranges": {
-                "axiomasoft/vaulter-core": "^1.0",
-                "axiomasoft/vaulter-drive": "^1.0",
-                "axiomasoft/vaulter-documents": "^1.0",
-                "axiomasoft/vaulter-media": "^1.0"
-            }
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-core"
         },
         {
             "name": "axiomasoft/vaulter-ai-documents",
             "path": "packages/documents",
-            "split": "axiomasoft/vaulter-ai-documents",
-            "channel": "private",
-            "release_line": "php-ai-documents",
-            "tag_prefix": "ai-documents-v",
-            "license": "proprietary",
-            "access": "restricted",
-            "tested_ranges": {
-                "axiomasoft/vaulter-documents": "^1.0"
-            }
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-documents"
+        },
+        {
+            "name": "axiomasoft/vaulter-ai-html",
+            "path": "packages/html",
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-html"
+        },
+        {
+            "name": "axiomasoft/vaulter-ai-pdf",
+            "path": "packages/pdf",
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-pdf"
         },
         {
             "name": "axiomasoft/vaulter-ai-sheets",
             "path": "packages/sheets",
-            "split": "axiomasoft/vaulter-ai-sheets",
-            "channel": "private",
-            "release_line": "php-ai-sheets",
-            "tag_prefix": "ai-sheets-v",
-            "license": "proprietary",
-            "access": "restricted",
-            "tested_ranges": {
-                "axiomasoft/vaulter-sheets": "^1.0"
-            }
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-sheets"
+        },
+        {
+            "name": "axiomasoft/vaulter-ai-slides",
+            "path": "packages/slides",
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-slides"
+        },
+        {
+            "name": "axiomasoft/vaulter-ai-board",
+            "path": "packages/board",
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-board"
+        },
+        {
+            "name": "axiomasoft/vaulter-ai-mail",
+            "path": "packages/mail",
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-mail"
+        },
+        {
+            "name": "axiomasoft/vaulter-ai-cloud",
+            "path": "packages/cloud",
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-cloud"
         },
         {
             "name": "axiomasoft/vaulter-ai-collaboration",
             "path": "packages/collaboration",
-            "split": "axiomasoft/vaulter-ai-collaboration",
-            "channel": "private",
-            "release_line": "php-ai-collaboration",
-            "tag_prefix": "ai-collaboration-v",
-            "license": "proprietary",
-            "access": "restricted",
-            "tested_ranges": {
-                "axiomasoft/vaulter-collaboration": "^1.0"
-            }
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-collaboration"
         },
         {
             "name": "axiomasoft/vaulter-ai-laravel-ai",
             "path": "packages/laravel-ai",
-            "split": "axiomasoft/vaulter-ai-laravel-ai",
-            "channel": "private",
-            "release_line": "php-ai-laravel",
-            "tag_prefix": "ai-laravel-v",
-            "license": "proprietary",
-            "access": "restricted",
-            "tested_ranges": {
-                "axiomasoft/vaulter-core": "^1.0"
-            }
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-laravel-ai"
         },
         {
             "name": "axiomasoft/vaulter-ai-agentools",
             "path": "packages/agentools",
-            "split": "axiomasoft/vaulter-ai-agentools",
-            "channel": "private",
-            "release_line": "php-ai-agentools",
-            "tag_prefix": "ai-agentools-v",
-            "license": "proprietary",
-            "access": "restricted",
-            "tested_ranges": {
-                "axiomasoft/vaulter-core": "^1.0"
-            }
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-agentools"
         },
         {
             "name": "axiomasoft/vaulter-ai-mcp",
             "path": "packages/mcp",
-            "split": "axiomasoft/vaulter-ai-mcp",
-            "channel": "private",
-            "release_line": "php-ai-mcp",
-            "tag_prefix": "ai-mcp-v",
-            "license": "proprietary",
-            "access": "restricted",
-            "tested_ranges": {
-                "axiomasoft/vaulter-ai-core": "^1.0"
-            }
-        }
-    ],
-    "npm": [
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-mcp"
+        },
         {
             "name": "@vaulter/ai-vue",
             "path": "packages/vue",
-            "api": "1",
-            "channel": "private",
-            "release_line": "npm-ai-vue",
-            "tag_prefix": "@vaulter/ai-vue@",
-            "registry": "https://registry.npmjs.org",
-            "access": "restricted",
-            "tested_ranges": {
-                "@vaulter/vue": "^1.0"
-            }
+            "ecosystem": "npm",
+            "repo": null
         }
-    ],
-    "python": [
-        {
-            "name": "vaulter-office-client",
-            "path": "clients/python",
-            "channel": "private",
-            "release_line": "python-office-client",
-            "tag_prefix": "office-client-v",
-            "license": "Proprietary",
-            "access": "restricted",
-            "version": "1.0.0"
-        }
-    ],
-    "images": []
+    ]
 }

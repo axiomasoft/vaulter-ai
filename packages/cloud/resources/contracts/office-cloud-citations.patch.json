@@ -1,0 +1,22 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/searchCloudMatch",
+    "value": {
+      "type": "object",
+      "required": ["kind", "node_id", "snippet"],
+      "properties": {
+        "kind": {"const": "cloud_node"},
+        "node_id": {"$ref": "#/$defs/id"},
+        "path": {"type": "string", "maxLength": 1024},
+        "snippet": {"type": "string", "maxLength": 1024}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchMatch/oneOf/-",
+    "value": {"$ref": "#/$defs/searchCloudMatch"}
+  }
+]

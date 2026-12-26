@@ -1,0 +1,22 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/searchMailMatch",
+    "value": {
+      "type": "object",
+      "required": ["kind", "message_id", "snippet"],
+      "properties": {
+        "kind": {"const": "mail_message"},
+        "message_id": {"$ref": "#/$defs/id"},
+        "thread_id": {"$ref": "#/$defs/id"},
+        "snippet": {"type": "string", "maxLength": 1024}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchMatch/oneOf/-",
+    "value": {"$ref": "#/$defs/searchMailMatch"}
+  }
+]

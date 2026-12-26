@@ -21,15 +21,19 @@
             "options": {
                 "symlink": true,
                 "versions": {
-                    "axiomasoft/vaulter-ai-core": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-agentools": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-board": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-cloud": "1.0.x-dev",
                     "axiomasoft/vaulter-ai-collaboration": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-core": "1.0.x-dev",
                     "axiomasoft/vaulter-ai-documents": "1.0.x-dev",
                     "axiomasoft/vaulter-ai-html": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-laravel-ai": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-mail": "1.0.x-dev",
+                    "axiomasoft/vaulter-ai-mcp": "1.0.x-dev",
                     "axiomasoft/vaulter-ai-pdf": "1.0.x-dev",
                     "axiomasoft/vaulter-ai-sheets": "1.0.x-dev",
-                    "axiomasoft/vaulter-ai-laravel-ai": "1.0.x-dev",
-                    "axiomasoft/vaulter-ai-agentools": "1.0.x-dev",
-                    "axiomasoft/vaulter-ai-mcp": "1.0.x-dev"
+                    "axiomasoft/vaulter-ai-slides": "1.0.x-dev"
                 }
             }
         },
@@ -94,24 +98,30 @@
     "require": {
         "php": ">=8.5 <8.7",
         "axiomasoft/vaulter-ai-agentools": "^1.0",
+        "axiomasoft/vaulter-ai-board": "^1.0",
+        "axiomasoft/vaulter-ai-cloud": "^1.0",
         "axiomasoft/vaulter-ai-collaboration": "^1.0",
         "axiomasoft/vaulter-ai-core": "^1.0",
         "axiomasoft/vaulter-ai-documents": "^1.0",
         "axiomasoft/vaulter-ai-html": "^1.0",
-        "axiomasoft/vaulter-ai-pdf": "^1.0",
         "axiomasoft/vaulter-ai-laravel-ai": "^1.0",
+        "axiomasoft/vaulter-ai-mail": "^1.0",
         "axiomasoft/vaulter-ai-mcp": "^1.0",
-        "axiomasoft/vaulter-ai-sheets": "^1.0"
+        "axiomasoft/vaulter-ai-pdf": "^1.0",
+        "axiomasoft/vaulter-ai-sheets": "^1.0",
+        "axiomasoft/vaulter-ai-slides": "^1.0"
     },
     "require-dev": {
+        "axiomasoft/packman-devtools": "^0.1",
         "axiomasoft/vaulter-media": "^1.0",
-        "larastan/larastan": "^3.15",
+        "larastan/larastan": "~3.15.0",
         "laravel/pint": "^1.32",
         "orchestra/testbench": "^11.3",
         "pestphp/pest": "^5.2",
         "pestphp/pest-plugin-type-coverage": "^5.1",
-        "phpstan/phpstan": "^2.3",
+        "phpstan/phpstan": "~2.3.7",
         "phpstan/phpstan-strict-rules": "^2.0.12",
+        "rector/rector": "~2.8.5",
         "spaze/phpstan-disallowed-calls": "^4.15.1",
         "symfony/yaml": "^8.0"
     },
@@ -125,6 +135,10 @@
             "Vaulter\\Ai\\Html\\Tests\\": "packages/html/tests/",
             "Vaulter\\Ai\\Pdf\\Tests\\": "packages/pdf/tests/",
             "Vaulter\\Ai\\Sheets\\Tests\\": "packages/sheets/tests/",
+            "Vaulter\\Ai\\Slides\\Tests\\": "packages/slides/tests/",
+            "Vaulter\\Ai\\Board\\Tests\\": "packages/board/tests/",
+            "Vaulter\\Ai\\Mail\\Tests\\": "packages/mail/tests/",
+            "Vaulter\\Ai\\Cloud\\Tests\\": "packages/cloud/tests/",
             "Vaulter\\Ai\\LaravelAi\\Tests\\": "packages/laravel-ai/tests/",
             "Vaulter\\Ai\\AgenTools\\Tests\\": "packages/agentools/tests/",
             "Vaulter\\Ai\\Mcp\\Tests\\": "packages/mcp/tests/"
@@ -158,10 +172,13 @@
         "lint": "@php vendor/bin/pint",
         "lint:check": "@php vendor/bin/pint --test",
         "phpstan": "bash scripts/ci/phpstan.sh",
+        "refactor": "@php vendor/bin/rector process",
+        "refactor:check": "@php vendor/bin/rector process --dry-run",
         "quality": [
             "@composer validate --strict --no-check-publish",
             "@lint:check",
-            "@phpstan"
+            "@phpstan",
+            "@refactor:check"
         ],
         "test": [
             "@prepare",
@@ -173,7 +190,9 @@
         "lint": "Format PHP sources with Pint.",
         "lint:check": "Fail when Pint would change a file.",
         "phpstan": "PHPStan at level max with strict-rules, disallowed-calls and the SQL stop rail.",
-        "quality": "composer validate, Pint check and PHPStan.",
+        "refactor": "Apply Rector automated refactorings.",
+        "refactor:check": "Verify Rector reports no pending refactorings.",
+        "quality": "composer validate, Pint check, PHPStan, and Rector check.",
         "test": "Prepare siblings, then run every Pest suite (SQLite by default; set DB_CONNECTION=pgsql for PostgreSQL)."
     }
 }
