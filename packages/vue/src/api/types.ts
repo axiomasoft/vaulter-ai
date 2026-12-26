@@ -357,6 +357,15 @@ export interface ChatSheetRangeSelection {
   columns?: string[] | null
 }
 
+export interface ChatSheetTableSelection {
+  kind: 'sheet_table'
+  resource_id: string
+  sheet_id: string
+  table_id?: string | null
+  row_ids?: string[] | null
+  columns?: string[] | null
+}
+
 export type ChatOfficeSelectionKind =
   | 'pdf_page'
   | 'html_section'
@@ -372,7 +381,11 @@ export interface ChatOfficeSelection {
   [key: string]: unknown
 }
 
-export type ChatEditorSelection = ChatTextBlockSelection | ChatSheetRangeSelection | ChatOfficeSelection
+export type ChatEditorSelection =
+  | ChatTextBlockSelection
+  | ChatSheetRangeSelection
+  | ChatSheetTableSelection
+  | ChatOfficeSelection
 
 export interface ChatProviderStatus {
   configured: boolean

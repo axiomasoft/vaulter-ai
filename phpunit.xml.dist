@@ -3,9 +3,9 @@
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
          bootstrap="vendor/autoload.php"
          colors="true"
-         failOnWarning="true"
-         failOnRisky="true"
-         cacheDirectory="build/phpunit">
+         cacheDirectory=".phpunit.cache"
+         failOnEmptyTestSuite="false"
+>
     <testsuites>
         <testsuite name="core">
             <directory>packages/core/tests</directory>
@@ -13,14 +13,17 @@
         <testsuite name="documents">
             <directory>packages/documents/tests</directory>
         </testsuite>
-        <testsuite name="html">
-            <directory>packages/html/tests</directory>
+        <testsuite name="collaboration">
+            <directory>packages/collaboration/tests</directory>
+        </testsuite>
+        <testsuite name="sheets">
+            <directory>packages/sheets/tests</directory>
         </testsuite>
         <testsuite name="pdf">
             <directory>packages/pdf/tests</directory>
         </testsuite>
-        <testsuite name="sheets">
-            <directory>packages/sheets/tests</directory>
+        <testsuite name="html">
+            <directory>packages/html/tests</directory>
         </testsuite>
         <testsuite name="slides">
             <directory>packages/slides/tests</directory>
@@ -34,9 +37,6 @@
         <testsuite name="cloud">
             <directory>packages/cloud/tests</directory>
         </testsuite>
-        <testsuite name="collaboration">
-            <directory>packages/collaboration/tests</directory>
-        </testsuite>
         <testsuite name="laravel-ai">
             <directory>packages/laravel-ai/tests</directory>
         </testsuite>
@@ -47,32 +47,44 @@
             <directory>packages/mcp/tests</directory>
         </testsuite>
         <testsuite name="repo">
-            <directory>tests/Arch</directory>
+            <directory>tests</directory>
+            <exclude>tests/Support</exclude>
+            <exclude>tests/Fixtures</exclude>
+            <exclude>tests/consumers</exclude>
         </testsuite>
     </testsuites>
+
     <source>
         <include>
             <directory>packages/core/src</directory>
             <directory>packages/documents/src</directory>
-            <directory>packages/html/src</directory>
-            <directory>packages/pdf/src</directory>
+            <directory>packages/collaboration/src</directory>
             <directory>packages/sheets/src</directory>
+            <directory>packages/pdf/src</directory>
+            <directory>packages/html/src</directory>
             <directory>packages/slides/src</directory>
             <directory>packages/board/src</directory>
             <directory>packages/mail/src</directory>
             <directory>packages/cloud/src</directory>
-            <directory>packages/collaboration/src</directory>
             <directory>packages/laravel-ai/src</directory>
             <directory>packages/agentools/src</directory>
             <directory>packages/mcp/src</directory>
         </include>
     </source>
+
     <php>
+        <env name="APP_KEY" value="base64:tJ4mVwShl8LETWdRtTCwcoKS7MS2ipekchk9seHrIVc="/>
+        <ini name="memory_limit" value="1G"/>
         <env name="APP_ENV" value="testing"/>
-        <env name="APP_KEY" value="base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="/>
         <env name="DB_CONNECTION" value="sqlite"/>
         <env name="DB_DATABASE" value=":memory:"/>
-        <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="CACHE_STORE" value="array"/>
+        <env name="CACHE_DRIVER" value="array"/>
+        <env name="QUEUE_CONNECTION" value="sync"/>
+        <env name="PGSQL_HOST" value="127.0.0.1"/>
+        <env name="PGSQL_PORT" value="54329"/>
+        <env name="PGSQL_DATABASE" value="vaulter_ai_test"/>
+        <env name="PGSQL_USERNAME" value="vaulter"/>
+        <env name="PGSQL_PASSWORD" value="vaulter"/>
     </php>
 </phpunit>

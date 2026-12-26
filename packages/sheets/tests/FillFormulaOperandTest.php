@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use stdClass;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
