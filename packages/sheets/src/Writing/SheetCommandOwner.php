@@ -6,6 +6,7 @@ namespace Vaulter\Ai\Sheets\Writing;
 
 use DateTimeImmutable;
 use stdClass;
+use Throwable;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CommandOwner;
 use Vaulter\Ai\Core\Contracts\SheetVerificationEvidence;
@@ -127,7 +128,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             }
 
             throw WorkbookProblemMapper::toOfficeException($problem, 'precondition_failed');
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             throw WorkbookProblemMapper::call(static function () use ($e): never {
                 throw $e;
             }, 'precondition_failed');
@@ -286,7 +287,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
             throw OfficeException::preconditionFailed('Malformed sealed destination preconditions.');
         }
         $expectedDest = array_map(
-            static fn (mixed $cell): ?stdClass => WorkbookProblemMapper::cellExpectationObject($cell),
+            WorkbookProblemMapper::cellExpectationObject(...),
             array_values($rawExpected),
         );
 

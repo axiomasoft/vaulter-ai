@@ -10,4 +10,8 @@ enum ResourceType: string
     case Sheet = 'sheet';
     case Pdf = 'pdf';
     case Html = 'html';
+    case Slides = 'slides';
+    case Board = 'board';
+    case Mail = 'mail';
+    case Cloud = 'cloud';
 }

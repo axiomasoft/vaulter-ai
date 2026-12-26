@@ -73,10 +73,10 @@ final readonly class ProposalSuggestionBridge implements ProposalSuggestionPort
             $opsClass = self::SUGGESTION_OPERATIONS_CLASS;
             $inputClass = self::TEXT_SUGGESTION_INPUT_CLASS;
             if (class_exists($opsClass) && class_exists($inputClass)) {
-                $ops = (new ReflectionMethod($drive, 'extension'))->invoke($drive, $opsClass);
+                $ops = new ReflectionMethod($drive, 'extension')->invoke($drive, $opsClass);
                 /** @var class-string<object> $inputClassName */
                 $inputClassName = $inputClass;
-                $input = (new ReflectionClass($inputClassName))->newInstanceArgs([
+                $input = new ReflectionClass($inputClassName)->newInstanceArgs([
                     'id' => (string) Str::uuid7(),
                     'groupId' => (string) Str::uuid7(),
                     'generation' => $plan->base->generation,
@@ -91,7 +91,7 @@ final readonly class ProposalSuggestionBridge implements ProposalSuggestionPort
                     'parentId' => null,
                 ]);
                 if (is_object($ops)) {
-                    (new ReflectionMethod($ops, 'save'))->invoke($ops, $resource->resourceId, $input, 0);
+                    new ReflectionMethod($ops, 'save')->invoke($ops, $resource->resourceId, $input, 0);
                 }
 
                 return;

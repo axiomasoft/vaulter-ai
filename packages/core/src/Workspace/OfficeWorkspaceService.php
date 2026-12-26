@@ -156,7 +156,7 @@ final readonly class OfficeWorkspaceService
                 $route = $routesByProposal[$pid] ?? null;
                 $linkedCommit = $stepBundle['commit'][$pid] ?? null;
                 $linkedPrep = $stepBundle['prepare'][$pid] ?? null;
-                $receiptId = ($route !== null ? $route->receiptId : null) ?? ($linkedCommit !== null ? $linkedCommit->receiptId : null);
+                $receiptId = $route->receiptId ?? $linkedCommit?->receiptId;
                 $stepRef = $linkedCommit ?? $linkedPrep;
                 if ($receiptId !== null && $stepRef !== null) {
                     $verifyRunIds[] = $stepRef->runId;
@@ -630,7 +630,7 @@ final readonly class OfficeWorkspaceService
                     'selector' => $item['selector'],
                 ],
             ));
-            $readError = $readResponse->errorCode !== null ? $readResponse->errorCode->value : ErrorCode::TemporarilyUnavailable->value;
+            $readError = $readResponse->errorCode->value ?? ErrorCode::TemporarilyUnavailable->value;
             $this->runs->recordStep(
                 context: $initiator,
                 runId: $runId,
@@ -671,7 +671,7 @@ final readonly class OfficeWorkspaceService
             $proposalId = $prepResponse->ok && $prepResponse->result instanceof stdClass && is_string($prepResponse->result->proposal_id ?? null)
                 ? $prepResponse->result->proposal_id
                 : null;
-            $prepError = $prepResponse->errorCode !== null ? $prepResponse->errorCode->value : ErrorCode::PreconditionFailed->value;
+            $prepError = $prepResponse->errorCode->value ?? ErrorCode::PreconditionFailed->value;
             $this->runs->recordStep(
                 context: $initiator,
                 runId: $runId,
@@ -732,7 +732,7 @@ final readonly class OfficeWorkspaceService
             && ($response->result->outcome ?? null) === 'passed';
         $safeError = $passed
             ? null
-            : ($response->errorCode !== null ? $response->errorCode->value : 'verification_failed');
+            : ($response->errorCode->value ?? 'verification_failed');
 
         $this->runs->recordStep(
             context: $initiator,
@@ -797,7 +797,7 @@ final readonly class OfficeWorkspaceService
             $linkedRun = $this->runs->findInScope($viewer, $stepRef->runId);
             if ($linkedRun !== null) {
                 $runState = $linkedRun->state;
-                if ((($route !== null ? $route->receiptId : null) ?? ($linkedCommit !== null ? $linkedCommit->receiptId : null)) !== null) {
+                if (($route->receiptId ?? $linkedCommit?->receiptId) !== null) {
                     $verifySteps = $this->runs->listStepsInScope($viewer, $linkedRun->runId);
                 }
             }
@@ -885,9 +885,7 @@ final readonly class OfficeWorkspaceService
                     } elseif ($outcome->state === 'committed') {
                         $marker = $outcome->marker?->toArray();
                     } elseif ($receiptId === null && $outcome->state === 'rejected') {
-                        $rejectionReason = $outcome->reason !== null
-                            ? $outcome->reason->value
-                            : ErrorCode::PreconditionFailed->value;
+                        $rejectionReason = $outcome->reason->value ?? ErrorCode::PreconditionFailed->value;
                     }
                 } catch (OfficeException) {
                     // Fall through to dispatch/step state below without leaking details.
@@ -1363,13 +1361,7 @@ final readonly class OfficeWorkspaceService
 
     private function hasDraftItem(OfficeRun $run, string $resourceId): bool
     {
-        foreach ($this->extractDraftItems($run) as $item) {
-            if ($item['resource_id'] === $resourceId) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any($this->extractDraftItems($run), fn (array $item): bool => $item['resource_id'] === $resourceId);
     }
 
     /**
@@ -1460,7 +1452,7 @@ final readonly class OfficeWorkspaceService
     {
         $valid = array_values(array_unique(array_filter(
             $proposalIds,
-            fn (string $id): bool => $this->isLowerUuid($id),
+            $this->isLowerUuid(...),
         )));
         if ($valid === []) {
             return [];

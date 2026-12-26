@@ -730,9 +730,7 @@ final readonly class AgenToolsLlmPort implements LlmPort
                 }
                 $rawIdx = $tc['index'] ?? 0;
                 $idx = is_int($rawIdx) || is_string($rawIdx) ? (string) $rawIdx : '0';
-                if (! isset($state['pendingToolCalls'][$idx])) {
-                    $state['pendingToolCalls'][$idx] = ['id' => '', 'name' => '', 'arguments' => ''];
-                }
+                $state['pendingToolCalls'][$idx] ??= ['id' => '', 'name' => '', 'arguments' => ''];
                 if (is_string($tc['id'] ?? null) && $tc['id'] !== '') {
                     $state['pendingToolCalls'][$idx]['id'] = $tc['id'];
                 }

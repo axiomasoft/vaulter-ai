@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core;
 
 use Closure;
-use Illuminate\Container\Container as LaravelContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\DatabaseManager;
@@ -24,8 +23,10 @@ use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
+use Vaulter\Ai\Core\Contracts\ProposalDiffRenderer;
 use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\SearchCitationProvider;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Contracts\WakeupTransport;
@@ -37,6 +38,7 @@ use Vaulter\Ai\Core\Operations\RunStateReducer;
 use Vaulter\Ai\Core\Operations\Search;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\AllowAllPublicationVisibilityPolicy;
+use Vaulter\Ai\Core\Persistence\CompositeResourceDirectory;
 use Vaulter\Ai\Core\Persistence\CompositeSearchCitationProvider;
 use Vaulter\Ai\Core\Persistence\ConfigHostPolicy;
 use Vaulter\Ai\Core\Persistence\ConfigProviderSecretStore;
@@ -56,9 +58,11 @@ use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\SearchPages;
 use Vaulter\Ai\Core\Persistence\SystemClock;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
+use Vaulter\Ai\Core\Protocol\SchemaPatchRegistry;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Registry\ProposalDiffRendererRegistry;
 use Vaulter\Ai\Core\Registry\SkillCatalog;
 use Vaulter\Ai\Core\Schema\OfficeCoreSchema;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
@@ -91,14 +95,42 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/vaulter-ai.php', 'vaulter-ai');
 
         $this->app->scopedIf(Clock::class, SystemClock::class);
-        $this->app->scoped(WireValidator::class);
+        $this->app->scoped(SchemaPatchRegistry::class, static fn (): SchemaPatchRegistry => SchemaPatchRegistry::withBuiltIns());
+        $this->app->scoped(WireValidator::class, static fn (Container $app): WireValidator => new WireValidator(
+            patches: $app->make(SchemaPatchRegistry::class),
+        ));
         $this->app->scoped(WireErrorMapper::class);
         $this->app->scoped(OfficeRegistry::class);
+        $this->app->scoped(ProposalDiffRendererRegistry::class, static function (Container $app): ProposalDiffRendererRegistry {
+            $renderers = [];
+            foreach ($app->tagged('office.proposal_diff_renderer') as $renderer) {
+                if ($renderer instanceof ProposalDiffRenderer) {
+                    $renderers[] = $renderer;
+                }
+            }
+
+            return new ProposalDiffRendererRegistry($renderers);
+        });
+        $this->app->scoped(CompositeResourceDirectory::class, static function (Container $app): CompositeResourceDirectory {
+            $directories = [];
+            foreach ($app->tagged('office.resource_directory') as $directory) {
+                if ($directory instanceof ResourceDirectory) {
+                    $directories[] = $directory;
+                }
+            }
+
+            return new CompositeResourceDirectory($directories);
+        });
         $this->app->scoped(SkillCatalog::class);
 
-        $hadHostTransactionRunner = $this->app->bound(TransactionRunner::class);
         $this->app->scopedIf(DefaultTransactionRunner::class);
-        $this->app->scopedIf(TransactionRunner::class, DefaultTransactionRunner::class);
+        $this->app->scopedIf(TransactionRunner::class, static function (Container $app): TransactionRunner {
+            if ($app->bound('vaulter-ai.default.transaction_runner')) {
+                return $app->make('vaulter-ai.default.transaction_runner');
+            }
+
+            return $app->make(DefaultTransactionRunner::class);
+        });
 
         $this->app->scoped(OfficeDatabase::class, static fn (Container $app): OfficeDatabase => new OfficeDatabase(
             $app->make(DatabaseManager::class),
@@ -136,32 +168,15 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scopedIf(ConfigProviderSecretStore::class);
         $this->app->scopedIf(DatabaseProviderSecretStore::class);
         $this->app->scopedIf(ProviderSecretStore::class, DatabaseProviderSecretStore::class);
-        $hadHostCommandWriteCapability = $this->app->bound(CommandWriteCapability::class);
         $this->app->scopedIf(RegistryCommandWriteCapability::class);
-        $this->app->scopedIf(CommandWriteCapability::class, RegistryCommandWriteCapability::class);
+        $this->app->scopedIf(CommandWriteCapability::class, static function (Container $app): CommandWriteCapability {
+            if ($app->bound('vaulter-ai.default.command_write_capability')) {
+                return $app->make('vaulter-ai.default.command_write_capability');
+            }
+
+            return $app->make(RegistryCommandWriteCapability::class);
+        });
         $this->app->scopedIf(CallContextResolver::class, NullCallContextResolver::class);
-
-        $vendorDefaults = $this->app->bound('vaulter-ai.core.vendor_default_closures')
-            ? $this->app->make('vaulter-ai.core.vendor_default_closures')
-            : [];
-        $vendorDefaults = is_array($vendorDefaults) ? $vendorDefaults : [];
-        $readConcrete = Closure::bind(
-            fn (string $abstract): mixed => $this->bindings[$abstract]['concrete'] ?? null,
-            $this->app,
-            LaravelContainer::class,
-        );
-
-        if ($readConcrete instanceof Closure) {
-            if (! $hadHostTransactionRunner && ($concrete = $readConcrete(TransactionRunner::class)) !== null) {
-                $vendorDefaults[TransactionRunner::class] = $concrete;
-            }
-
-            if (! $hadHostCommandWriteCapability && ($concrete = $readConcrete(CommandWriteCapability::class)) !== null) {
-                $vendorDefaults[CommandWriteCapability::class] = $concrete;
-            }
-        }
-
-        $this->app->instance('vaulter-ai.core.vendor_default_closures', $vendorDefaults);
 
         $this->app->scoped(Search::class);
         $this->app->scoped(Read::class);

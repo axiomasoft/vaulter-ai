@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Sheets\Host;
 use Generator;
 use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Throwable;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
@@ -80,7 +81,7 @@ final class SheetResourceDirectory implements ResourceDirectory
                         $query,
                         SearchOptions::make()->perPage(min(200, max(20, $maxCandidates)))->cursor($cursor),
                     );
-                } catch (\Throwable) {
+                } catch (Throwable) {
                     break;
                 }
 
@@ -308,7 +309,6 @@ final class SheetResourceDirectory implements ResourceDirectory
             resourceId: $node->id,
             resourceType: ResourceType::Sheet,
             title: $node->name,
-            writeMode: null,
             schemaRevision: (string) $node->document->schemaVersion,
             driveId: $node->driveId,
         );

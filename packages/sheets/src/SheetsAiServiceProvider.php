@@ -57,12 +57,11 @@ final class SheetsAiServiceProvider extends ServiceProvider
             $app->make(OfficeRegistry::class),
         ));
 
-        // Keep VaulterResourceDirectory/VaulterTransactionRunner authoritative whenever vaulter-ai-documents is registered.
+        // Yield to vaulter-ai-documents's authoritative VaulterTransactionRunner via the default slot.
+        $this->app->tag([SheetResourceDirectory::class], 'office.resource_directory');
         $this->app->scopedIf(ResourceDirectory::class, SheetResourceDirectory::class);
-        $documentsTxClass = 'Vaulter\\Ai\\Documents\\Persistence\\VaulterTransactionRunner';
-        if (! $this->app->bound($documentsTxClass)) {
-            $this->app->scoped(TransactionRunner::class, SheetsTransactionRunner::class);
-        }
+        $this->app->bindIf('vaulter-ai.default.transaction_runner', static fn (Container $app): TransactionRunner => $app->make(SheetsTransactionRunner::class));
+        $this->app->scopedIf(TransactionRunner::class, static fn (Container $app): TransactionRunner => $app->make(SheetsTransactionRunner::class));
 
         if (class_exists(VaulterPluginRegistrar::class)) {
             VaulterPluginRegistrar::register($this->app, AiSheetsModule::class, dirname(__DIR__).'/composer.json');
@@ -73,9 +72,9 @@ final class SheetsAiServiceProvider extends ServiceProvider
     {
         // Wait until every provider has registered its text or host-specific policy.
         if ($this->app->bound(ProposalTargetCompatibility::class)) {
-            $this->app->extend(ProposalTargetCompatibility::class, static fn (ProposalTargetCompatibility $other, Container $app) => new FormulaCompatibility($app->make(SheetDocumentAccess::class), $other));
+            $this->app->extend(ProposalTargetCompatibility::class, static fn (ProposalTargetCompatibility $other, Container $app): FormulaCompatibility => new FormulaCompatibility($app->make(SheetDocumentAccess::class), $other));
         } else {
-            $this->app->scoped(ProposalTargetCompatibility::class, static fn (Container $app) => new FormulaCompatibility($app->make(SheetDocumentAccess::class)));
+            $this->app->scoped(ProposalTargetCompatibility::class, static fn (Container $app): FormulaCompatibility => new FormulaCompatibility($app->make(SheetDocumentAccess::class)));
         }
 
         $this->publishes([

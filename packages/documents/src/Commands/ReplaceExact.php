@@ -27,6 +27,7 @@ use Vaulter\Ai\Documents\Writing\SelectionScope;
 use Vaulter\Ai\Documents\Writing\TextReplacement;
 use Vaulter\Documents\Content\TipTap\TipTapContent;
 use Vaulter\Documents\Contracts\LockedDocumentMutation;
+use Vaulter\Documents\Data\Documents\DocumentMutationState;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Support\Identity;
 
@@ -86,7 +87,7 @@ final readonly class ReplaceExact implements OfficeCommand
 
         try {
             $state = $this->access->drive($context, $resource)->extension(DriveDocumentMutation::class)
-                ->run($resource->resourceId, static fn (LockedDocumentMutation $locked) => $locked->snapshot());
+                ->run($resource->resourceId, static fn (LockedDocumentMutation $locked): DocumentMutationState => $locked->snapshot());
         } catch (NodeNotFoundException) {
             throw OfficeException::resourceUnavailable();
         }

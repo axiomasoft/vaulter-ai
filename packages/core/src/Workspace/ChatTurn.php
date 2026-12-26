@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Workspace;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Facades\Context;
+use RuntimeException;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\LlmPort;
@@ -137,7 +138,7 @@ final readonly class ChatTurn
             if ($this->secretStore !== null) {
                 $masked = $this->secretStore->maskText($exception->getMessage());
                 if ($masked !== $exception->getMessage()) {
-                    throw new \RuntimeException($masked, (int) $exception->getCode());
+                    throw new RuntimeException($masked, (int) $exception->getCode());
                 }
             }
 

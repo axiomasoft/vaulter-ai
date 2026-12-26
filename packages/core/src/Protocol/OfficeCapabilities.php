@@ -8,9 +8,12 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResolvesResourceWriteMode;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -52,7 +55,7 @@ final readonly class OfficeCapabilities
             if ($reader === null) {
                 continue;
             }
-            foreach ($this->baseSelectors($type) as $selector) {
+            foreach ($this->baseSelectors($type, $reader, $context) as $selector) {
                 $selectors[] = $selector;
             }
             if ($reader instanceof ListsAdditionalReadSelectors) {
@@ -134,7 +137,7 @@ final readonly class OfficeCapabilities
         }
 
         $profile = $this->policy->profile($context);
-        $selectors = $this->baseSelectors($entry->resourceType);
+        $selectors = $this->baseSelectors($entry->resourceType, $reader, $context, $entry);
         if ($reader instanceof ListsAdditionalReadSelectors) {
             foreach ($reader->additionalSelectors($context, $entry) as $additional) {
                 if (in_array($additional, $profile->additionalReadSelectors, true) && ! in_array($additional, $selectors, true)) {
@@ -184,7 +187,10 @@ final readonly class OfficeCapabilities
         };
         $writeMode = $readOnly ? 'read_only' : ($rawMode === 'journal' ? 'journal' : 'snapshot');
 
-        $operations = [OfficeOperation::Read->value];
+        $operations = [];
+        if ($selectors !== []) {
+            $operations[] = OfficeOperation::Read->value;
+        }
         if ($commands !== []) {
             $operations[] = OfficeOperation::Describe->value;
             $operations[] = OfficeOperation::Prepare->value;
@@ -241,13 +247,20 @@ final readonly class OfficeCapabilities
     /**
      * @return list<string>
      */
-    private function baseSelectors(ResourceType $type): array
-    {
+    private function baseSelectors(
+        ResourceType $type,
+        ResourceReader $reader,
+        CallContext $context,
+        ?ResourceEntry $resource = null,
+    ): array {
+        if ($reader instanceof ListsReadSelectors) {
+            return $reader->baseSelectors($context, $resource);
+        }
+
         return match ($type) {
             ResourceType::Text => ['text_outline', 'text_block'],
             ResourceType::Sheet => ['sheet_catalog', 'sheet_table'],
-            ResourceType::Pdf => ['pdf_page'],
-            ResourceType::Html => ['html_section'],
+            default => [],
         };
     }
 

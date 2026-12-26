@@ -7,14 +7,17 @@ namespace Vaulter\Ai\Core\Console;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
+use Override;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\PublicationProfiles;
 
 final class CheckPublications extends Command
 {
+    #[Override]
     protected $signature = 'office:check-publications';
 
+    #[Override]
     protected $description = 'Validate Office publication profiles and host policy bindings';
 
     public function handle(Repository $config, PublicationProfiles $profiles, Container $app): int

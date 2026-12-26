@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Console;
 
 use Illuminate\Console\Command;
+use Override;
 use Vaulter\Ai\Core\Registry\SkillCatalog;
 
 /**
@@ -13,10 +14,12 @@ use Vaulter\Ai\Core\Registry\SkillCatalog;
  */
 final class DescribeOfficeTools extends Command
 {
+    #[Override]
     protected $signature = 'vaulter:ai:describe
         {--source= : Optional source type to filter skills (document, spreadsheet, table)}
         {--json : Output as JSON}';
 
+    #[Override]
     protected $description = 'Describe validated Vaulter AI assistant skills and CLI help';
 
     public function handle(SkillCatalog $skills): int

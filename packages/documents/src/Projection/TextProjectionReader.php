@@ -250,7 +250,7 @@ final readonly class TextProjectionReader
                 $hasMore = true;
                 break;
             }
-            $entries[] = $this->formatOutlineEntry($row, $trimmedQuery);
+            $entries[] = $this->formatOutlineEntry($row);
             $lastOrdinal = QueryRecord::int($row, 'ordinal');
         }
 
@@ -459,7 +459,7 @@ final readonly class TextProjectionReader
                 continue;
             }
 
-            $formatted = $this->formatOutlineEntry($row, $trimmed);
+            $formatted = $this->formatOutlineEntry($row);
             $match = [
                 'kind' => 'document_block',
                 'block_id' => $formatted['block_id'],
@@ -478,7 +478,7 @@ final readonly class TextProjectionReader
     /**
      * @return array{block_id: string, path: list<string>, snippet: string, ordinal: int}
      */
-    private function formatOutlineEntry(object $row, string $query): array
+    private function formatOutlineEntry(object $row): array
     {
         $headingRaw = json_decode(QueryRecord::str($row, 'heading_path', '[]'), true, 512, JSON_THROW_ON_ERROR);
         $path = [];
@@ -505,7 +505,7 @@ final readonly class TextProjectionReader
         return [
             'block_id' => QueryRecord::str($row, 'block_id'),
             'path' => $path,
-            'snippet' => $this->buildSnippet($plain !== '' ? $plain : $fallbackSearch, $query),
+            'snippet' => $this->buildSnippet($plain !== '' ? $plain : $fallbackSearch),
             'ordinal' => QueryRecord::int($row, 'ordinal'),
         ];
     }
@@ -527,7 +527,7 @@ final readonly class TextProjectionReader
             $match = [
                 'kind' => 'document_block',
                 'block_id' => $block->blockId,
-                'snippet' => $this->buildSnippet($block->plainText !== '' ? $block->plainText : $block->searchText, $query),
+                'snippet' => $this->buildSnippet($block->plainText !== '' ? $block->plainText : $block->searchText),
                 'ordinal' => $block->ordinal,
             ];
             if ($block->headingPath !== []) {
@@ -542,7 +542,7 @@ final readonly class TextProjectionReader
         return $matches;
     }
 
-    private function buildSnippet(string $text, string $query): string
+    private function buildSnippet(string $text): string
     {
         $maxChars = $this->config->get('vaulter-ai-documents.read.snippet_max_chars', 140);
         $limit = is_int($maxChars) && $maxChars > 10 ? $maxChars : 140;

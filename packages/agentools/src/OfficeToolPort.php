@@ -12,6 +12,7 @@ use JsonException;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -20,6 +21,7 @@ use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\Proposals;
@@ -52,6 +54,7 @@ final readonly class OfficeToolPort implements ToolPort
         /** @var list<string>|null A null scope delegates to the caller’s current authorization. */
         private ?array $scopedResourceIds = null,
         private ?RunAuthority $authority = null,
+        private ?WireValidator $validator = null,
     ) {}
 
     /** @param list<ResourceEntry>|null $resources */
@@ -73,8 +76,9 @@ final readonly class OfficeToolPort implements ToolPort
             runId: $runId,
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
-            authority: $this->authority,
             scopedResourceIds: $resources === null ? null : array_map(static fn (ResourceEntry $entry): string => $entry->resourceId, $resources),
+            authority: $this->authority,
+            validator: $this->validator,
         );
     }
 
@@ -144,8 +148,18 @@ final readonly class OfficeToolPort implements ToolPort
         }
 
         $features = [...$profile->additionalReadSelectors, ...$profile->commands];
-        $wireValidator = new WireValidator;
-        $canonicalSchema = $wireValidator->operationInputSchema($operation, $features, toolAssignsCommandId: true);
+        if ($this->officeRegistry !== null) {
+            foreach (ResourceType::cases() as $type) {
+                $reader = $this->officeRegistry->reader($type);
+                if ($reader instanceof ListsReadSelectors) {
+                    foreach ($reader->baseSelectors($this->context) as $baseSelector) {
+                        $features[] = $baseSelector;
+                    }
+                }
+            }
+        }
+        $wireValidator = $this->validator ?? new WireValidator;
+        $canonicalSchema = $wireValidator->operationInputSchema($operation, array_values(array_unique($features)), toolAssignsCommandId: true);
         /** @var array<string, mixed> $allowedProps */
         $allowedProps = $canonicalSchema->properties instanceof stdClass
             ? get_object_vars($canonicalSchema->properties)

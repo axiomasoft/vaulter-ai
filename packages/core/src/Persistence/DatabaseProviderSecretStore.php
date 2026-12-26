@@ -145,7 +145,7 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
         $normalizedModel = is_string($model) && trim($model) !== '' ? trim($model) : null;
         $normalizedBaseUrl = is_string($baseUrl) && trim($baseUrl) !== '' ? trim($baseUrl) : null;
         $normalizedHeaders = $this->normalizeHeaders($headers);
-        $hint = (new ProviderSecret($conn, $drv, $key, $normalizedModel, $normalizedBaseUrl, $normalizedHeaders))->redactedHint();
+        $hint = new ProviderSecret($conn, $drv, $key, $normalizedModel, $normalizedBaseUrl, $normalizedHeaders)->redactedHint();
         $keyId = 'kms-v'.$version;
         $ciphertext = $this->encryptPayload($version, ['api_key' => $key, 'headers' => $normalizedHeaders], $tenant, $conn);
 

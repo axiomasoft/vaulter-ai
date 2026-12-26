@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Operations;
 
 use DateTimeImmutable;
+use stdClass;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
@@ -232,7 +233,7 @@ final readonly class BoundOfficePrepare
     {
         try {
             $decoded = json_decode($responseJson, false, 512, JSON_THROW_ON_ERROR);
-            if ($decoded instanceof \stdClass && isset($decoded->result) && $decoded->result instanceof \stdClass) {
+            if ($decoded instanceof stdClass && isset($decoded->result) && $decoded->result instanceof stdClass) {
                 return OfficeResponse::success(OfficeOperation::Prepare, $decoded->result);
             }
         } catch (Throwable) {

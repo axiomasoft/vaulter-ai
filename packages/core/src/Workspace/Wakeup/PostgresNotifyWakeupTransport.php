@@ -11,6 +11,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use PDO;
 use Pdo\Pgsql;
+use SensitiveParameter;
 use Vaulter\Ai\Core\Contracts\WakeupTransport;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Http\IdlePollBackoff;
@@ -109,7 +110,7 @@ final class PostgresNotifyWakeupTransport implements WakeupTransport
      * @param  array{url:string,api_key:string,token_secret:string}  $broker
      * @return Closure(int): bool|null
      */
-    private function centrifugo(#[\SensitiveParameter] array $broker, string $channel): ?Closure
+    private function centrifugo(#[SensitiveParameter] array $broker, string $channel): ?Closure
     {
         $encode = static fn (string $bytes): string => rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
         $claims = json_encode(['sub' => $channel, 'exp' => time() + 60, 'channels' => [$channel]], JSON_THROW_ON_ERROR);

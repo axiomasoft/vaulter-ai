@@ -297,8 +297,8 @@ final readonly class Proposals
             tenantId: $tenantId,
             projectScope: $projectScope,
             hostPolicyRevision: QueryRecord::nullableString($row, 'host_policy_revision'),
-            decisionCommandId: QueryRecord::nullableString($row, 'decision_command_id'),
             readTokenHashHex: bin2hex($this->db->decodeBinary(QueryRecord::raw($row, 'read_token_hash'))),
+            decisionCommandId: QueryRecord::nullableString($row, 'decision_command_id'),
         );
     }
 

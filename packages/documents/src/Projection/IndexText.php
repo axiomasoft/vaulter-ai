@@ -11,6 +11,7 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use JsonException;
+use RuntimeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
@@ -579,7 +580,7 @@ final readonly class IndexText
             $headingJson = json_encode($block->headingPath, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $nodeJson = json_encode($block->formattedNode, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         } catch (JsonException $e) {
-            throw new \RuntimeException('Failed to encode projected text block JSON.', 0, $e);
+            throw new RuntimeException('Failed to encode projected text block JSON.', 0, $e);
         }
 
         return [

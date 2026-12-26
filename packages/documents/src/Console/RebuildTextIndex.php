@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Documents\Console;
 
 use Illuminate\Console\Command;
+use Override;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
 use Vaulter\Ai\Documents\Projection\IndexText;
 
@@ -13,12 +14,14 @@ use Vaulter\Ai\Documents\Projection\IndexText;
  */
 final class RebuildTextIndex extends Command
 {
+    #[Override]
     protected $signature = 'vaulter-ai:documents:rebuild-text-index
         {drive : The Drive identifier}
         {--node= : Optional single Document node identifier}
         {--tenant= : Optional tenant key override}
         {--project= : Optional project scope override}';
 
+    #[Override]
     protected $description = 'Rebuild published AI addressable text projections from Vaulter Documents.';
 
     public function handle(IndexText $indexer, DocumentScopeResolver $scopes): int

@@ -9,6 +9,7 @@ use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CurrentResourceMarker;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\ReadPhaseObserver;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -31,7 +32,7 @@ use Vaulter\Sheets\Contracts\WorkbookRangeReader;
  * Authorized ResourceReader for Vaulter spreadsheets supporting sheet_catalog, sheet_table, and opt-in
  * sheet_range selectors with stable ID resolution, bounded pagination, and after_receipt barriers.
  */
-final readonly class SheetReader implements CurrentResourceMarker, ListsAdditionalReadSelectors, ResourceReader
+final readonly class SheetReader implements CurrentResourceMarker, ListsAdditionalReadSelectors, ListsReadSelectors, ResourceReader
 {
     /** @var list<string> */
     private const array RANGE_FIELDS = [
@@ -59,6 +60,14 @@ final readonly class SheetReader implements CurrentResourceMarker, ListsAddition
     public function resourceType(): ResourceType
     {
         return ResourceType::Sheet;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function baseSelectors(CallContext $context, ?ResourceEntry $resource = null): array
+    {
+        return ['sheet_catalog', 'sheet_table'];
     }
 
     /**
@@ -590,7 +599,7 @@ final readonly class SheetReader implements CurrentResourceMarker, ListsAddition
     {
         $column = 0;
         foreach (str_split($letters) as $letter) {
-            $column = $column * 26 + (ord($letter) - 64);
+            $column = $column * 26 + (ord($letter[0]) - 64);
         }
 
         return $column;
@@ -612,7 +621,7 @@ final readonly class SheetReader implements CurrentResourceMarker, ListsAddition
     {
         $val = $this->config->get('vaulter-ai-sheets.range_read.enabled', false);
 
-        return $val === true || $val === 1 || $val === '1';
+        return in_array($val, [true, 1, '1'], true);
     }
 
     private function maxRangeCells(): int

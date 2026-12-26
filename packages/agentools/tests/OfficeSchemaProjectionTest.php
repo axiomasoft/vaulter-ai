@@ -5,11 +5,19 @@ declare(strict_types=1);
 use Vaulter\Ai\AgenTools\OfficeToolDescriptorRegistry;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Protocol\ModelToolArguments;
+use Vaulter\Ai\Core\Protocol\SchemaPatch;
+use Vaulter\Ai\Core\Protocol\SchemaPatchRegistry;
 use Vaulter\Ai\Core\Protocol\WireValidator;
+use Vaulter\Ai\Html\Read\HtmlSectionReader;
+use Vaulter\Ai\Pdf\Read\PdfPageReader;
+use Vaulter\Ai\Slides\Contracts\SlidesSource;
+use Vaulter\Ai\Slides\Read\SlidesReader;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 
 uses(OfficeTestCase::class);
@@ -104,4 +112,64 @@ test('AI01 OfficeToolDescriptorRegistry catalogVersion changes when policy revis
     config()->set('vaulter-ai.profiles.ai01_proj.revision', 'rev-2');
     $v2 = $registry->catalogVersion($ctx, []);
     expect($v1)->not->toBe($v2);
+});
+
+test('OfficeToolDescriptorRegistry enabledFeatures inspects all readers and search_citations with injected WireValidator', function (): void {
+    $slidesSource = new class implements SlidesSource
+    {
+        public function readOutline(CallContext $context, ResourceEntry $resource, ?string $query, ?int $limit, ?string $cursor): ?array
+        {
+            return null;
+        }
+
+        public function readSlide(CallContext $context, ResourceEntry $resource, string $slideId): ?array
+        {
+            return null;
+        }
+
+        public function readNotes(CallContext $context, ResourceEntry $resource, string $slideId): ?array
+        {
+            return null;
+        }
+
+        public function searchCitations(CallContext $context, ResourceEntry $resource, string $query): array
+        {
+            return [];
+        }
+    };
+
+    $officeRegistry = $this->freshRegistry();
+    $officeRegistry->registerReader(new PdfPageReader(static fn (): ?array => null));
+    $officeRegistry->registerReader(new HtmlSectionReader(static fn (): ?array => null));
+    $officeRegistry->registerReader(new SlidesReader($slidesSource));
+
+    $patches = SchemaPatchRegistry::withBuiltIns();
+    $patches->register(new SchemaPatch(
+        feature: 'slides',
+        path: dirname(__DIR__, 2).'/slides/resources/contracts/office-slides.patch.json',
+        resourceType: ResourceType::Slides,
+        selectors: ['slides_outline', 'slide_detail', 'slide_notes'],
+    ));
+    $validator = new WireValidator(patches: $patches);
+
+    config()->set('vaulter-ai.profiles.all_selectors', [
+        'executor' => 'agentools',
+        'approval' => 'human',
+        'commands' => ['text.replace_exact@1'],
+        'additional_read_selectors' => ['pdf_page', 'html_section', 'search_citations'],
+    ]);
+
+    $ctx = new CallContext('61', 'default', 'user/1', 'all_selectors', '1');
+    $descriptors = (new OfficeToolDescriptorRegistry(
+        policy: $this->app->make(HostPolicy::class),
+        officeRegistry: $officeRegistry,
+        validator: $validator,
+    ))->forContext($ctx);
+
+    $readSchemaJson = json_encode($descriptors->descriptor('office_read')?->inputSchema, JSON_THROW_ON_ERROR);
+    expect($readSchemaJson)
+        ->toContain('pdf_page')
+        ->toContain('html_section')
+        ->toContain('slides_outline')
+        ->toContain('slide_detail');
 });

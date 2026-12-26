@@ -62,11 +62,6 @@ final class McpTestFixture
             }
         }
 
-        if (! Route::has('vaulter-ai.office.proposals.show')) {
-            Route::get('/office/proposals/{proposal}', static fn (string $proposal): string => $proposal)
-                ->name('vaulter-ai.office.proposals.show');
-        }
-
         $reader = TestActor::query()->create(['name' => 'Reader', 'email' => 'reader@example.test']);
         $this->office->drive->access()->grant(
             $this->office->drive->root()->id,

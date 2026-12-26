@@ -12,10 +12,11 @@ use stdClass;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
 
 /**
  * Validates Office SDK v1 wire envelopes against contracts/office-v1.schema.json (Draft 2020-12)
- * and enforces the three HTTP transport validation boundaries.
+ * plus additive adapter patches from SchemaPatchRegistry, and enforces HTTP transport boundaries.
  */
 final class WireValidator
 {
@@ -25,18 +26,7 @@ final class WireValidator
      */
     public const int MAX_HTTP_BODY_BYTES = 1_048_576;
 
-    private const array FEATURE_PATCHES = [
-        'sheet_range' => 'office-range.patch.json',
-        'sheet_addition' => 'office-add.patch.json',
-        'sheet.fill_formula@2' => 'office-add.patch.json',
-        'text_comments' => 'office-comment.patch.json',
-        'text.add_comment@1' => 'office-comment.patch.json',
-        'search_citations' => 'office-search-citations.patch.json',
-        'pdf_page' => 'office-pdf.patch.json',
-        'html_section' => 'office-html.patch.json',
-    ];
-
-    private readonly ?string $schemaPath;
+    private readonly SchemaPatchRegistry $patches;
 
     private readonly bool $sheetRange;
 
@@ -58,31 +48,45 @@ final class WireValidator
 
     /** @param list<string> $features */
     public function __construct(
-        ?string $schemaPath = null,
+        private readonly ?string $schemaPath = null,
         bool $sheetRange = false,
         bool $sheetAddition = false,
         array $features = [],
+        ?SchemaPatchRegistry $patches = null,
     ) {
-        $this->schemaPath = $schemaPath;
-        $normalized = self::normalizeFeatures($sheetRange, $sheetAddition, $features);
+        $this->patches = $patches ?? SchemaPatchRegistry::withBuiltIns();
+        $normalized = $this->normalizeFeatures($sheetRange, $sheetAddition, $features);
         $this->features = $normalized;
         $this->sheetRange = in_array('sheet_range', $normalized, true);
         $this->sheetAddition = in_array('sheet_addition', $normalized, true);
 
-        $path = $schemaPath ?? dirname(__DIR__, 2).'/resources/contracts/office-v1.schema.json';
+        $path = $this->schemaPath ?? dirname(__DIR__, 2).'/resources/contracts/office-v1.schema.json';
         $decoded = self::readJson($path);
         if (! $decoded instanceof stdClass) {
             throw new RuntimeException("Office schema root at [{$path}] must be a JSON object.");
         }
 
         $appliedPatches = [];
+        $hasSearchCitations = false;
         foreach ($normalized as $feature) {
-            $patchFile = self::FEATURE_PATCHES[$feature] ?? null;
-            if ($patchFile === null || isset($appliedPatches[$patchFile])) {
+            $patch = $this->patches->patch($feature);
+            if ($patch === null || isset($appliedPatches[$patch->path])) {
                 continue;
             }
-            $appliedPatches[$patchFile] = true;
-            self::applyAdditions($decoded, $patchFile);
+            $appliedPatches[$patch->path] = true;
+            self::applyAdditions($decoded, $patch->path);
+            if ($patch->feature === 'search_citations') {
+                $hasSearchCitations = true;
+            }
+        }
+
+        if ($hasSearchCitations) {
+            foreach ($this->patches->searchCitationPatchPaths() as $citationPatchPath) {
+                if (! isset($appliedPatches[$citationPatchPath])) {
+                    $appliedPatches[$citationPatchPath] = true;
+                    self::applyAdditions($decoded, $citationPatchPath);
+                }
+            }
         }
 
         $this->schema = $decoded;
@@ -92,6 +96,18 @@ final class WireValidator
     public function schema(): stdClass
     {
         return $this->schema;
+    }
+
+    public function patchRegistry(): SchemaPatchRegistry
+    {
+        return $this->patches;
+    }
+
+    public function forResourceType(ResourceType $resourceType): self
+    {
+        $feature = $this->patches->featureForResourceType($resourceType->value);
+
+        return $feature !== null ? $this->withFeatures([$feature]) : $this;
     }
 
     /**
@@ -109,7 +125,7 @@ final class WireValidator
         if ($searchCitations) {
             $features[] = 'search_citations';
         }
-        $copy = new self($this->schemaPath, features: $features);
+        $copy = new self($this->schemaPath, features: $features, patches: $this->patches);
         $defs = $copy->schema->{'$defs'} ?? null;
         if (! $defs instanceof stdClass) {
             throw new RuntimeException('Office schema definitions are missing.');
@@ -137,14 +153,19 @@ final class WireValidator
             $defs->{$name} = $choices === [] ? (object) ['not' => new stdClass] : (object) ['oneOf' => $choices];
         }
         $defs->command = $commands === [] ? (object) ['not' => new stdClass] : (object) ['enum' => $commands];
+
         $resourceTypes = ['text', 'sheet'];
-        if (in_array('pdf_page', $selectors, true)) {
-            $resourceTypes[] = 'pdf';
+        foreach ($this->patches->all() as $patch) {
+            if ($patch->resourceType === null) {
+                continue;
+            }
+            $hasSelector = array_intersect($patch->selectors, $selectors) !== [];
+            $hasCommand = array_intersect($patch->commands, $commands) !== [];
+            if ($hasSelector || $hasCommand) {
+                $resourceTypes[] = $patch->resourceType->value;
+            }
         }
-        if (in_array('html_section', $selectors, true)) {
-            $resourceTypes[] = 'html';
-        }
-        $defs->resourceType = (object) ['enum' => $resourceTypes];
+        $defs->resourceType = (object) ['enum' => array_values(array_unique($resourceTypes))];
 
         return $copy;
     }
@@ -170,21 +191,21 @@ final class WireValidator
     /** @param list<string> $features */
     public function withFeatures(array $features): self
     {
-        $combined = self::normalizeFeatures($this->sheetRange, $this->sheetAddition, [...$this->features, ...$features]);
-        if ($combined === $this->features) {
+        $combined = $this->normalizeFeatures($this->sheetRange, $this->sheetAddition, [...$this->features, ...$features]);
+        if ($combined === $this->features && ! in_array('search_citations', $combined, true)) {
             return $this;
         }
 
-        $key = implode("\0", $combined);
+        $key = $this->patches->revision()."\0".implode("\0", $combined);
 
-        return $this->featureCache[$key] ??= new self($this->schemaPath, features: $combined);
+        return $this->featureCache[$key] ??= new self($this->schemaPath, features: $combined, patches: $this->patches);
     }
 
     /**
      * @param  list<string>  $features
      * @return list<string>
      */
-    private static function normalizeFeatures(bool $sheetRange, bool $sheetAddition, array $features): array
+    private function normalizeFeatures(bool $sheetRange, bool $sheetAddition, array $features): array
     {
         $canonical = [];
         if ($sheetRange) {
@@ -197,13 +218,9 @@ final class WireValidator
             if ($feature === '') {
                 continue;
             }
-            $name = match ($feature) {
-                'sheet.fill_formula@2' => 'sheet_addition',
-                'text.add_comment@1' => 'text_comments',
-                default => $feature,
-            };
-            if (isset(self::FEATURE_PATCHES[$name])) {
-                $canonical[$name] = true;
+            $resolved = $this->patches->resolveFeature($feature);
+            if ($resolved !== null) {
+                $canonical[$resolved] = true;
             }
         }
         $list = array_keys($canonical);
@@ -226,11 +243,11 @@ final class WireValidator
         }
     }
 
-    private static function applyAdditions(stdClass $schema, string $file): void
+    private static function applyAdditions(stdClass $schema, string $path): void
     {
-        $patch = self::readJson(dirname(__DIR__, 2).'/resources/contracts/'.$file);
+        $patch = self::readJson($path);
         if (! is_array($patch) || $patch === []) {
-            throw new RuntimeException("Office schema patch [{$file}] must be a nonempty list.");
+            throw new RuntimeException("Office schema patch [{$path}] must be a nonempty list.");
         }
 
         // This patch only adds named properties and appends alternatives to existing arrays.
@@ -242,18 +259,20 @@ final class WireValidator
                 || ! str_starts_with($addition->path, '/$defs/')
                 || ! property_exists($addition, 'value')
             ) {
-                throw new RuntimeException("Invalid addition in Office schema patch [{$file}].");
+                throw new RuntimeException("Invalid addition in Office schema patch [{$path}].");
             }
 
             $parts = explode('/', substr($addition->path, 1));
             $key = array_pop($parts);
             $target = &$schema;
             foreach ($parts as $part) {
-                if (! $target instanceof stdClass || ! property_exists($target, $part)) {
+                if ($target instanceof stdClass && property_exists($target, $part)) {
+                    $target = &$target->{$part};
+                } elseif (is_array($target) && ctype_digit($part) && array_key_exists((int) $part, $target)) {
+                    $target = &$target[(int) $part];
+                } else {
                     throw new RuntimeException("Missing parent for Office schema addition at [{$addition->path}].");
                 }
-
-                $target = &$target->{$part};
             }
 
             if ($key === '-' && is_array($target)) {
@@ -481,37 +500,47 @@ final class WireValidator
     {
         $input = $envelope->input ?? null;
         $operation = $envelope->operation ?? null;
-        if ($input instanceof stdClass
-            && ($operation === OfficeOperation::Describe->value || $operation === OfficeOperation::Prepare->value)) {
-            $command = $input->command ?? null;
-            if ($command === 'sheet.fill_formula@2') {
-                return $this->withSheetAddition();
-            }
-            if ($command === 'text.add_comment@1') {
-                return $this->withFeatures(['text_comments']);
-            }
+        if (! $input instanceof stdClass || ! is_string($operation)) {
+            return $this;
         }
-        if ($operation === OfficeOperation::Search->value && $input instanceof stdClass) {
-            $resourceType = $input->resource_type ?? null;
 
-            return match ($resourceType) {
-                'pdf' => $this->withFeatures(['pdf_page']),
-                'html' => $this->withFeatures(['html_section']),
-                default => $this,
-            };
+        if ($operation === OfficeOperation::Describe->value || $operation === OfficeOperation::Prepare->value) {
+            $command = $input->command ?? null;
+            if (is_string($command)) {
+                $feature = $this->patches->featureForCommand($command);
+                if ($feature !== null) {
+                    return $this->withFeatures([$feature]);
+                }
+            }
+
+            return $this;
         }
+
+        if ($operation === OfficeOperation::Search->value) {
+            $resourceType = $input->resource_type ?? null;
+            if (is_string($resourceType)) {
+                $feature = $this->patches->featureForResourceType($resourceType);
+                if ($feature !== null) {
+                    return $this->withFeatures([$feature]);
+                }
+            }
+
+            return $this;
+        }
+
         if ($operation !== OfficeOperation::Read->value) {
             return $this;
         }
 
-        $selector = $input instanceof stdClass ? ($input->selector ?? null) : null;
+        $selector = $input->selector ?? null;
         $kind = $selector instanceof stdClass ? ($selector->kind ?? null) : null;
+        if (is_string($kind)) {
+            $feature = $this->patches->featureForSelector($kind);
+            if ($feature !== null) {
+                return $this->withFeatures([$feature]);
+            }
+        }
 
-        return match ($kind) {
-            'sheet_range' => $this->withSheetRange(),
-            'pdf_page' => $this->withFeatures(['pdf_page']),
-            'html_section' => $this->withFeatures(['html_section']),
-            default => $this,
-        };
+        return $this;
     }
 }

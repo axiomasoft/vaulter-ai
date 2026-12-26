@@ -339,10 +339,10 @@ final readonly class RunStateReducer
                         continue;
                     }
                     $verifyReceipt = is_string($vr['receipt_id'] ?? null) ? $vr['receipt_id'] : null;
-                    if ($verifyReceipt !== $receiptId || ($step->receiptId !== null && $step->receiptId !== '' && $step->receiptId !== $receiptId)) {
+                    if ($verifyReceipt !== $receiptId || (! in_array($step->receiptId, [null, '', $receiptId], true))) {
                         continue;
                     }
-                    if ($step->proposalId !== null && $step->proposalId !== '' && $step->proposalId !== $currentProposalId) {
+                    if (! in_array($step->proposalId, [null, '', $currentProposalId], true)) {
                         continue;
                     }
                     $verifyMarker = is_array($vr['marker'] ?? null) ? $vr['marker'] : null;
