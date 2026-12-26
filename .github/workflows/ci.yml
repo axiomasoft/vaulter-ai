@@ -1,5 +1,11 @@
 name: CI
 
+# DAG (GitHub draws this from `needs`):
+#   changes → quality → { php, consumer-stand, vue, python } → CI gate
+#
+# Path filters skip unaffected lanes on feature branches; a push to main,
+# workflow_dispatch, or a change under .github/, contracts/, or scripts/ci/
+# runs every lane. `CI gate` verifies every planned job matched its plan.
 
 on:
   push:
@@ -16,10 +22,99 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    permissions:
+      contents: read
+      pull-requests: read
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      quality: ${{ steps.plan.outputs.quality }}
+      php: ${{ steps.plan.outputs.php }}
+      consumer_stand: ${{ steps.plan.outputs.consumer_stand }}
+      vue: ${{ steps.plan.outputs.vue }}
+      python: ${{ steps.plan.outputs.python }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Filter paths
+        id: filter
+        if: github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            php:
+              - "**/*.php"
+              - "packages/*/database/**/*.sql"
+              - "packages/*/resources/contracts/**/*.json"
+              - "**/composer.json"
+              - "phpstan*"
+              - "pint.json"
+              - "rector.php"
+              - "phpunit.xml*"
+              - "release/packages.json"
+              - "bench/**"
+              - "tests/**"
+              - "packages/*/tests/**"
+            vue:
+              - "package.json"
+              - "package-lock.json"
+              - "packages/vue/**"
+              - "release/packages.json"
+              - "tests/Fixtures/**"
+            python:
+              - "clients/python/**"
+              - "packages/core/resources/contracts/**"
+              - "tests/Fixtures/**"
+            workflows:
+              - ".github/**"
+              - "contracts/**"
+              - "scripts/ci/**"
+              - "scripts/dev/**"
+
+      - name: Plan lanes
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FILTER_PHP: ${{ steps.filter.outputs.php }}
+          FILTER_VUE: ${{ steps.filter.outputs.vue }}
+          FILTER_PYTHON: ${{ steps.filter.outputs.python }}
+          FILTER_WORKFLOWS: ${{ steps.filter.outputs.workflows }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == "workflow_dispatch" || "$REF" == "refs/heads/main" || "$FILTER_WORKFLOWS" == "true" || -z "$FILTER_PHP" ]]; then
+            php=true; vue=true; python=true
+          else
+            php=${FILTER_PHP:-false}
+            vue=${FILTER_VUE:-false}
+            python=${FILTER_PYTHON:-false}
+          fi
+          required() {
+            for flag in "$@"; do
+              if [[ "$flag" == true ]]; then echo true; return; fi
+            done
+            echo false
+          }
+          {
+            echo "quality=$(required "$php" "$vue" "$python")"
+            echo "php=$php"
+            echo "consumer_stand=$(required "$php" "$vue")"
+            echo "vue=$vue"
+            echo "python=$python"
+          } >> "$GITHUB_OUTPUT"
+
   quality:
     name: Quality
+    needs: changes
+    if: needs.changes.outputs.quality == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,10 +147,14 @@ jobs:
             composer validate --strict --no-check-publish --no-check-lock "$manifest"
           done
 
-      - name: Check PHP style and types
+      - name: Check PHP style, types, and Rector
         run: |
           composer lint:check
           composer phpstan
+          composer refactor:check
+
+      - name: Verify SDK vectors
+        run: python3 scripts/ci/verify-sdk-vectors.py --self-test
 
       - name: Check GitHub Actions workflows
         uses: $/.github/actions/lint-workflows
@@ -66,7 +165,8 @@ jobs:
           python3 scripts/ci/engineering-rails.py --root .
 
   php:
-    needs: quality
+    needs: [changes, quality]
+    if: needs.changes.outputs.php == 'true'
     name: PHP ${{ matrix.php }} / PG ${{ matrix.postgres }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -122,10 +222,6 @@ jobs:
         uses: $/.github/actions/setup-php
         with:
           php-version: ${{ matrix.php }}
-
-      - name: Check types on PHP 8.5
-        if: matrix.php == '8.5' && matrix.postgres == '18.7'
-        run: composer phpstan
 
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client libatomic1
@@ -239,7 +335,8 @@ jobs:
           ' "$RUNNER_TEMP/office-bench-pg.json"
 
   consumer-stand:
-    needs: quality
+    needs: [changes, quality]
+    if: needs.changes.outputs.consumer_stand == 'true'
     name: Consumer Stand (PG 18.7 + Playwright + queue:work)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -274,7 +371,8 @@ jobs:
         run: bash tests/consumers/office/stack.sh test
 
   vue:
-    needs: quality
+    needs: [changes, quality]
+    if: needs.changes.outputs.vue == 'true'
     name: Vue / Node 26.13.1
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -293,7 +391,8 @@ jobs:
           npm --prefix packages/vue run build
 
   python:
-    needs: quality
+    needs: [changes, quality]
+    if: needs.changes.outputs.python == 'true'
     name: Python office client
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -323,11 +422,43 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [quality, php, vue, python, consumer-stand]
+    needs: [changes, quality, php, vue, python, consumer-stand]
     timeout-minutes: 5
     runs-on: ubuntu-24.04
     steps:
-      - name: Require all lanes to pass
+      - name: Verdict
         env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          lines = [f"- `{name}`: {job['result']}" for name, job in sorted(needs.items())]
+          plan = needs["changes"]["outputs"]
+          expected = {"changes": "success"}
+          mapping = {
+              "quality": "quality",
+              "php": "php",
+              "consumer-stand": "consumer_stand",
+              "vue": "vue",
+              "python": "python",
+          }
+          for job, key in mapping.items():
+              if plan.get(key) not in ("true", "false"):
+                  sys.exit(f"::error::Missing or invalid change plan for {job}")
+              expected[job] = "success" if plan[key] == "true" else "skipped"
+          failed = {name: f"{needs[name]['result']} (expected {result})"
+                    for name, result in expected.items() if needs[name]["result"] != result}
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("## CI gate\n\n")
+                  fh.write("\n".join(lines) + "\n")
+                  if failed:
+                      fh.write("\nA job did not match the change plan.\n")
+          for name, result in sorted(failed.items()):
+              print(f"::error::{name}: {result}")
+          if failed:
+              sys.exit(1)
+          print("all planned jobs succeeded")
+          PY

@@ -16,10 +16,16 @@ parameters:
         - packages/documents/database
         - packages/collaboration/src
         - packages/sheets/src
+        - packages/slides/src
+        - packages/board/src
+        - packages/mail/src
+        - packages/cloud/src
         - packages/pdf/src
         - packages/html/src
         - packages/laravel-ai/src
         - packages/agentools/src
+        - packages/mcp/src
+        - scripts/ci
     excludePaths:
         - vendor/*
         - node_modules/*
