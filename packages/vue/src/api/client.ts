@@ -154,17 +154,28 @@ export function normalizeChatSelection(selection?: ChatEditorSelection | null): 
     return out
   }
 
+  if (selection.kind === 'sheet_range') {
+    const out: ChatEditorSelection = {
+      kind: 'sheet_range',
+      resource_id: truncateUtf8Bytes(selection.resource_id, MAX_SELECTION_ID_BYTES),
+      sheet_id: truncateUtf8Bytes(selection.sheet_id, MAX_SELECTION_ID_BYTES),
+      table_id: truncateUtf8Bytes(selection.table_id, MAX_SELECTION_ID_BYTES),
+    }
+    if (Array.isArray(selection.row_ids)) {
+      out.row_ids = selection.row_ids.slice(0, MAX_SELECTION_ITEMS).map((id) => truncateUtf8Bytes(id, MAX_SELECTION_ID_BYTES))
+    }
+    if (Array.isArray(selection.columns)) {
+      out.columns = selection.columns.slice(0, MAX_SELECTION_ITEMS).map((col) => truncateUtf8Bytes(col, MAX_SELECTION_ID_BYTES))
+    }
+    return out
+  }
+
   const out: ChatEditorSelection = {
-    kind: 'sheet_range',
+    kind: selection.kind,
     resource_id: truncateUtf8Bytes(selection.resource_id, MAX_SELECTION_ID_BYTES),
-    sheet_id: truncateUtf8Bytes(selection.sheet_id, MAX_SELECTION_ID_BYTES),
-    table_id: truncateUtf8Bytes(selection.table_id, MAX_SELECTION_ID_BYTES),
   }
-  if (Array.isArray(selection.row_ids)) {
-    out.row_ids = selection.row_ids.slice(0, MAX_SELECTION_ITEMS).map((id) => truncateUtf8Bytes(id, MAX_SELECTION_ID_BYTES))
-  }
-  if (Array.isArray(selection.columns)) {
-    out.columns = selection.columns.slice(0, MAX_SELECTION_ITEMS).map((col) => truncateUtf8Bytes(col, MAX_SELECTION_ID_BYTES))
+  if (typeof selection.excerpt === 'string' && selection.excerpt.length > 0) {
+    out.excerpt = truncateUtf8Bytes(selection.excerpt, MAX_SELECTION_EXCERPT_BYTES)
   }
   return out
 }

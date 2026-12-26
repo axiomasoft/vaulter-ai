@@ -194,3 +194,25 @@ it('keeps D1 and D2 capabilities isolated in both orders and fingerprints policy
     expect(catalogFingerprint(byId.D1, 'rev-1')).not.toBe(catalogFingerprint(byId.D1, 'rev-2'))
   }
 })
+
+it('accepts versioned Office adapter commands without hardcoded knownCommands while rejecting unknown major versions', () => {
+  const base: ResourceCapabilities = {
+    version: 1,
+    resource_id: 'deck-1',
+    resource_type: 'slides',
+    write_mode: 'snapshot',
+    read_only: false,
+    approval: 'human',
+    selectors: ['slides_outline', 'slide_detail'],
+    commands: ['slides.replace_text@1', 'board.add_node@1', 'mail.create_draft@1', 'cloud.create_folder@1', 'slides.future@9'],
+    operations: ['office.read', 'office.describe', 'office.prepare', 'office.commit', 'office.status', 'office.verify'],
+    limits: { read_max_rows: 20, read_max_bytes: 16384, range_max_cells: null },
+  }
+
+  expect(availableCommands(base)).toEqual([
+    'slides.replace_text@1',
+    'board.add_node@1',
+    'mail.create_draft@1',
+    'cloud.create_folder@1',
+  ])
+})

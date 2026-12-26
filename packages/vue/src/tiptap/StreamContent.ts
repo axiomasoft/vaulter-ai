@@ -6,7 +6,49 @@ import type { VaulterAiFormat, VaulterAiStreamResult } from './types'
 
 export const STREAM_CONTENT_META = 'vaulterAiStreamContent'
 
-const BLOCKED_TAGS = new Set([
+const ALLOWED_TAGS = new Set([
+  'P',
+  'BR',
+  'SPAN',
+  'DIV',
+  'STRONG',
+  'B',
+  'EM',
+  'I',
+  'U',
+  'S',
+  'STRIKE',
+  'DEL',
+  'INS',
+  'CODE',
+  'PRE',
+  'BLOCKQUOTE',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'UL',
+  'OL',
+  'LI',
+  'A',
+  'HR',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TFOOT',
+  'TR',
+  'TH',
+  'TD',
+  'SUP',
+  'SUB',
+  'MARK',
+  'SMALL',
+  'IMG',
+])
+
+const DROP_CONTENT_TAGS = new Set([
   'SCRIPT',
   'STYLE',
   'IFRAME',
@@ -26,53 +68,192 @@ const BLOCKED_TAGS = new Set([
   'INPUT',
   'TEXTAREA',
   'SELECT',
+  'OPTION',
   'BUTTON',
+  'HEAD',
+  'TITLE',
+  'NOEMBED',
+  'NOFRAMES',
 ])
 
-const URL_ATTRS = new Set(['href', 'src', 'action', 'cite', 'poster', 'data'])
-const DANGEROUS_ATTRS = new Set(['srcdoc', 'formaction', 'xlink:href'])
+const GLOBAL_ALLOWED_ATTRS = new Set(['class', 'title', 'dir', 'lang', 'style'])
 
-function isDangerousUrl(rawValue: string): boolean {
-  const normalized = rawValue.replace(/[\u0000-\u0020\u007F]+/g, '').toLowerCase()
-  return (
-    normalized.startsWith('javascript:')
-    || normalized.startsWith('vbscript:')
-    || normalized.startsWith('data:')
-  )
+const TAG_ALLOWED_ATTRS: Record<string, ReadonlySet<string>> = Object.assign(Object.create(null), {
+  A: new Set(['href', 'target', 'rel']),
+  IMG: new Set(['src', 'alt', 'width', 'height']),
+  TD: new Set(['colspan', 'rowspan']),
+  TH: new Set(['colspan', 'rowspan']),
+  OL: new Set(['start']),
+})
+
+const ALLOWED_CSS_PROPERTIES = new Set([
+  'color',
+  'background-color',
+  'font-weight',
+  'font-style',
+  'font-size',
+  'font-family',
+  'text-align',
+  'text-decoration',
+  'line-height',
+  'letter-spacing',
+  'white-space',
+  'vertical-align',
+  'margin',
+  'margin-top',
+  'margin-bottom',
+  'margin-left',
+  'margin-right',
+  'padding',
+  'padding-top',
+  'padding-bottom',
+  'padding-left',
+  'padding-right',
+])
+
+const SAFE_CSS_VALUE_RE = /^[a-zA-Z0-9\s.,#%+\-/'"]+$/
+const SAFE_CSS_COLOR_FN_RE = /^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/]+\)$/i
+
+function isSafeUrl(rawValue: string, allowMailto: boolean): boolean {
+  const trimmed = rawValue.trim()
+  if (trimmed === '') {
+    return false
+  }
+  const normalized = trimmed.replace(/[\u0000-\u0020\u007F]+/g, '').toLowerCase()
+  if (normalized === '' || normalized.startsWith('//') || normalized.startsWith('/\\')) {
+    return false
+  }
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):/.exec(normalized)
+  if (!schemeMatch) {
+    // Relative path, fragment, or query without a scheme.
+    return !normalized.includes('\\')
+  }
+  const scheme = schemeMatch[1]
+  if (scheme === 'https' || scheme === 'http') {
+    return true
+  }
+  if (allowMailto && scheme === 'mailto') {
+    return true
+  }
+  return false
+}
+
+function isSafeStylePropertyValue(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.length > 200) {
+    return false
+  }
+  if (
+    trimmed.includes('\\')
+    || trimmed.includes('/*')
+    || trimmed.includes('*/')
+    || trimmed.includes('<')
+    || trimmed.includes('>')
+  ) {
+    return false
+  }
+  const lower = trimmed.toLowerCase()
+  if (
+    lower.includes('expression')
+    || lower.includes('url(')
+    || lower.includes('javascript')
+    || lower.includes('vbscript')
+    || lower.includes('data:')
+    || lower.includes('-moz-binding')
+    || lower.includes('behavior')
+    || lower.includes('@import')
+  ) {
+    return false
+  }
+  if (trimmed.includes('(') || trimmed.includes(')')) {
+    return SAFE_CSS_COLOR_FN_RE.test(trimmed)
+  }
+  return SAFE_CSS_VALUE_RE.test(trimmed)
 }
 
 function sanitizeStyleValue(rawStyle: string): string {
-  const lower = rawStyle.toLowerCase()
-  if (
-    lower.includes('expression(')
-    || lower.includes('javascript:')
-    || lower.includes('vbscript:')
-    || lower.includes('-moz-binding')
-    || lower.includes('behavior:')
-    || lower.includes('url(')
-  ) {
+  if (rawStyle.includes('\\') || rawStyle.includes('/*')) {
     return ''
   }
-  return rawStyle
+  const safeDeclarations: string[] = []
+  for (const part of rawStyle.split(';')) {
+    const colon = part.indexOf(':')
+    if (colon === -1) {
+      continue
+    }
+    const prop = part.slice(0, colon).trim().toLowerCase()
+    const val = part.slice(colon + 1).trim()
+    if (!ALLOWED_CSS_PROPERTIES.has(prop)) {
+      continue
+    }
+    if (!isSafeStylePropertyValue(val)) {
+      continue
+    }
+    safeDeclarations.push(`${prop}: ${val}`)
+  }
+  return safeDeclarations.join('; ')
 }
 
 function sanitizeElementTree(root: Element): void {
-  const children = Array.from(root.children)
-  for (const child of children) {
-    if (BLOCKED_TAGS.has(child.tagName.toUpperCase())) {
+  const nodes = Array.from(root.childNodes)
+  for (const node of nodes) {
+    if (node.nodeType === 8) {
+      // Drop HTML comments.
+      node.parentNode?.removeChild(node)
+      continue
+    }
+    if (node.nodeType !== 1) {
+      continue
+    }
+
+    const child = node as Element
+    const tag = child.tagName.toUpperCase()
+    if (DROP_CONTENT_TAGS.has(tag)) {
       child.remove()
       continue
     }
 
+    if (!ALLOWED_TAGS.has(tag)) {
+      sanitizeElementTree(child)
+      while (child.firstChild) {
+        root.insertBefore(child.firstChild, child)
+      }
+      child.remove()
+      continue
+    }
+
+    const tagAttrs = TAG_ALLOWED_ATTRS[tag]
     const attrs = Array.from(child.attributes)
     for (const attr of attrs) {
       const name = attr.name.toLowerCase()
-      if (name.startsWith('on') || DANGEROUS_ATTRS.has(name)) {
+      const allowed = GLOBAL_ALLOWED_ATTRS.has(name) || (tagAttrs !== undefined && tagAttrs.has(name))
+      if (!allowed) {
         child.removeAttribute(attr.name)
         continue
       }
-      if (URL_ATTRS.has(name) && isDangerousUrl(attr.value)) {
-        child.removeAttribute(attr.name)
+      if (name === 'href') {
+        if (!isSafeUrl(attr.value, true)) {
+          child.removeAttribute(attr.name)
+        }
+        continue
+      }
+      if (name === 'src') {
+        if (!isSafeUrl(attr.value, false)) {
+          child.removeAttribute(attr.name)
+        }
+        continue
+      }
+      if (name === 'target') {
+        const val = attr.value.trim().toLowerCase()
+        if (val !== '_blank' && val !== '_self') {
+          child.removeAttribute(attr.name)
+        }
+        continue
+      }
+      if (name === 'width' || name === 'height' || name === 'colspan' || name === 'rowspan' || name === 'start') {
+        if (!/^\d{1,5}$/.test(attr.value.trim())) {
+          child.removeAttribute(attr.name)
+        }
         continue
       }
       if (name === 'style') {
@@ -83,6 +264,10 @@ function sanitizeElementTree(root: Element): void {
           child.setAttribute(attr.name, safeStyle)
         }
       }
+    }
+
+    if (tag === 'A' && child.getAttribute('target') === '_blank') {
+      child.setAttribute('rel', 'noopener noreferrer')
     }
 
     sanitizeElementTree(child)

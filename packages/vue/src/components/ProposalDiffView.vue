@@ -150,8 +150,12 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
           [{{ diff.citation.row_id }}, {{ diff.citation.column_id }}]
           <template v-if="diff.citation.display_value"> = {{ diff.citation.display_value }}</template>
         </span>
-        <span v-else>
+        <span v-else-if="diff.citation.kind === 'document_block'">
           Документ {{ diff.citation.resource_id }} · блок {{ diff.citation.block_id }}
+        </span>
+        <span v-else>
+          Ресурс {{ diff.citation.resource_id }} · {{ diff.citation.kind }}
+          <template v-if="diff.citation.label"> · {{ diff.citation.label }}</template>
         </span>
       </div>
     </div>
@@ -188,7 +192,7 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
     </div>
 
     <div v-else class="vai-diff__command">
-      <code>{{ diff.command }}</code> · {{ diff.summary }}
+      <code>{{ diff.command || diff.kind }}</code> · {{ diff.summary || summary || '' }}
     </div>
   </div>
 </template>

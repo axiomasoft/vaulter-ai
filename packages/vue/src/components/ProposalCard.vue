@@ -112,9 +112,14 @@ const navCitation = computed<NavigateRefPayload | null>(() => {
       },
     }
   }
+  if (diff.citation.kind === 'document_block') {
+    return {
+      resource_id: diff.citation.resource_id,
+      block_id: diff.citation.block_id,
+    }
+  }
   return {
     resource_id: diff.citation.resource_id,
-    block_id: diff.citation.block_id,
   }
 })
 

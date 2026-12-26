@@ -75,6 +75,36 @@ describe('StreamContent & HtmlStreamBuffer', () => {
     expect(sanitized.textContent).toContain('styled')
   })
 
+  it('blocks CSS escape tricks, data/vbscript URLs, unlisted tags, and enforces rel on target=_blank', () => {
+    const sanitized = sanitizeHtmlFragment(
+      '<details open ontoggle="alert(1)"><summary>Summary</summary><p>Visible</p></details>'
+      + '<math><mtext><img src="data:image/svg+xml,<svg onload=alert(1)>"></mtext></math>'
+      + '<a href="data:text/html,<script>alert(1)</script>">data-html</a>'
+      + '<a href="vbscript:msgbox(1)">vbs</a>'
+      + '<a href="https://example.com" target="_blank">safe-link</a>'
+      + '<span style="color: red; background-image: u\\72 l(https://evil.test/x); width: expr\\65 ssion(alert(1))">escaped</span>'
+      + '<span style="color: #123456; font-weight: 700">clean-style</span>',
+    )
+
+    const html = sanitized.innerHTML.toLowerCase()
+    expect(html).not.toContain('<details')
+    expect(html).not.toContain('ontoggle')
+    expect(html).not.toContain('<math')
+    expect(html).not.toContain('data:text/html')
+    expect(html).not.toContain('data:image/svg+xml')
+    expect(html).not.toContain('vbscript:')
+    expect(html).not.toContain('evil.test')
+    expect(html).not.toContain('expression')
+    expect(sanitized.textContent).toContain('Visible')
+    expect(sanitized.textContent).toContain('clean-style')
+
+    const safeLink = sanitized.querySelector('a[href="https://example.com"]')
+    expect(safeLink?.getAttribute('rel')).toBe('noopener noreferrer')
+
+    const cleanStyle = Array.from(sanitized.querySelectorAll('span')).find((el) => el.textContent === 'clean-style')
+    expect(cleanStyle?.getAttribute('style')).toBe('color: #123456; font-weight: 700')
+  })
+
   it('maps insertion range through concurrent local edits and remote Yjs edits', () => {
     const ydoc = new Y.Doc()
     const fragment = ydoc.getXmlFragment('default')

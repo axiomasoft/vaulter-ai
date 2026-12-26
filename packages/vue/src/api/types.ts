@@ -1,9 +1,11 @@
 export type ResourceWriteMode = 'snapshot' | 'journal' | 'read_only'
 
+export type OfficeResourceType = 'text' | 'sheet' | 'pdf' | 'html' | 'slides' | 'board' | 'mail' | 'cloud' | (string & {})
+
 export interface ResourceCapabilities {
   version: number
   resource_id: string
-  resource_type: string
+  resource_type: OfficeResourceType
   write_mode?: ResourceWriteMode | string
   read_only?: boolean
   selectors: string[]
@@ -125,7 +127,24 @@ export interface DocumentBlockCitationRef {
   revision_marker?: OfficeMarker | null
 }
 
-export type CommentCitation = SheetCitationRef | DocumentBlockCitationRef
+export type OfficeCitationKind =
+  | 'pdf_page'
+  | 'html_section'
+  | 'slides_slide'
+  | 'board_node'
+  | 'mail_message'
+  | 'cloud_node'
+
+export interface OfficeCitationRef {
+  kind: OfficeCitationKind
+  resource_id: string
+  label?: string | null
+  snippet?: string | null
+  revision_marker?: OfficeMarker | null
+  [key: string]: unknown
+}
+
+export type CommentCitation = SheetCitationRef | DocumentBlockCitationRef | OfficeCitationRef
 
 export interface TextCommentDiff {
   kind: 'text_comment'
@@ -144,7 +163,32 @@ export interface CommandFallbackDiff {
   summary: string
 }
 
-export type ProposalDiff = TextReplaceDiff | TextCommentDiff | SheetFillFormulaDiff | CommandFallbackDiff
+export type StructuredProposalDiffKind =
+  | 'slides_replace_text'
+  | 'slides_update_notes'
+  | 'slides_add_slide'
+  | 'board_add_node'
+  | 'board_update_node'
+  | 'board_connect_nodes'
+  | 'mail_create_draft'
+  | 'mail_draft_reply'
+  | 'cloud_create_folder'
+  | 'cloud_rename_node'
+
+export interface StructuredProposalDiff {
+  kind: StructuredProposalDiffKind
+  command?: string
+  targets?: string[]
+  summary?: string
+  [key: string]: unknown
+}
+
+export type ProposalDiff =
+  | TextReplaceDiff
+  | TextCommentDiff
+  | SheetFillFormulaDiff
+  | CommandFallbackDiff
+  | StructuredProposalDiff
 
 export type HumanStatus = 'pending' | 'approved' | 'rejected' | 'automatic'
 
@@ -154,7 +198,7 @@ export type VerificationStatus = 'unverified' | 'passed' | 'failed'
 
 export interface ProposalResourceRef {
   resource_id: string
-  resource_type: string
+  resource_type: OfficeResourceType
   title: string
 }
 
@@ -313,7 +357,22 @@ export interface ChatSheetRangeSelection {
   columns?: string[] | null
 }
 
-export type ChatEditorSelection = ChatTextBlockSelection | ChatSheetRangeSelection
+export type ChatOfficeSelectionKind =
+  | 'pdf_page'
+  | 'html_section'
+  | 'slides_slide'
+  | 'board_frame'
+  | 'mail_message'
+  | 'cloud_node'
+
+export interface ChatOfficeSelection {
+  kind: ChatOfficeSelectionKind
+  resource_id: string
+  excerpt?: string | null
+  [key: string]: unknown
+}
+
+export type ChatEditorSelection = ChatTextBlockSelection | ChatSheetRangeSelection | ChatOfficeSelection
 
 export interface ChatProviderStatus {
   configured: boolean
