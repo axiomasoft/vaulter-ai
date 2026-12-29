@@ -369,3 +369,55 @@ test('PostgreSQL serializes a concurrent range insert with downgrade in both ord
         $conn->statement("DROP TABLE IF EXISTS {$table}");
     }
 })->group('engine:pgsql');
+
+test('000712 expands selector_kind and resource_type constraints in place and guards downgrade on SQLite and PostgreSQL', function (): void {
+    $db = $this->app->make(OfficeDatabase::class);
+    $schema = $this->app->make(OfficeCoreSchema::class);
+    $clock = new FixedClock;
+    $this->app->instance(Clock::class, $clock);
+    $tokens = $this->app->make(ReadTokens::class);
+    $context = new CallContext('tenant-a', 'budget', 'user/1');
+    /** @var Migration $migration */
+    $migration = require __DIR__.'/../database/migrations/0001_01_01_000712_expand_office_resource_types_and_selectors.php';
+
+    try {
+        $schema->createAll();
+        $migration->up();
+
+        $slidesToken = issueLegacyRangeToken($db, $context, 'slides_outline', 600);
+        expect($tokens->verify($context, $slidesToken, 'book-17')->selectorKind)->toBe('slides_outline');
+
+        $now = $db->utcTimestamp($clock->now());
+        $expires = $db->utcTimestamp($clock->now()->modify('+600 seconds'));
+        $db->query('ai_search_pages')->insert([
+            'snapshot_id' => '019a0000-0000-7000-8000-000000000001',
+            'tenant_id' => 'tenant-a',
+            'project_scope' => 'budget',
+            'effective_subject' => 'user/1',
+            'query_hash' => $db->binaryLiteral(hash('sha256', 'q', true)),
+            'sort_version' => 1,
+            'issued_at' => $now,
+            'expires_at' => $expires,
+        ]);
+        $db->query('ai_search_items')->insert([
+            'snapshot_id' => '019a0000-0000-7000-8000-000000000001',
+            'ordinal' => 0,
+            'resource_id' => 'deck-1',
+            'resource_type' => 'slides',
+        ]);
+
+        // Guarded downgrade fails while extended tokens or search items exist.
+        expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'extended read tokens exist');
+        $db->query('ai_read_tokens')->where('selector_kind', 'slides_outline')->delete();
+
+        expect(fn () => $migration->down())->toThrow(RuntimeException::class, 'extended search items exist');
+        $db->query('ai_search_items')->where('resource_type', 'slides')->delete();
+
+        // Once extended rows are cleared, downgrade succeeds and re-enforces legacy constraints.
+        $migration->down();
+        expect(fn () => issueLegacyRangeToken($db, $context, 'slides_outline', 600))
+            ->toThrow(assertSelectorKindCheckViolation(...));
+    } finally {
+        $schema->dropAll();
+    }
+});

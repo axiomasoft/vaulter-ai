@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Data;
 
 use JsonException;
+use RuntimeException;
 use stdClass;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\NextAction;
@@ -86,7 +87,7 @@ final readonly class OfficeResponse
         try {
             return json_encode($this->toStdClass(), self::WIRE_JSON_OPTIONS);
         } catch (JsonException $e) {
-            throw new \RuntimeException('Failed to serialize OfficeResponse.', 0, $e);
+            throw new RuntimeException('Failed to serialize OfficeResponse.', 0, $e);
         }
     }
 
@@ -102,7 +103,7 @@ final readonly class OfficeResponse
             /** @var array<string, mixed> $decoded */
             $decoded = json_decode($this->toJson(), true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException $e) {
-            throw new \RuntimeException('Failed to serialize OfficeResponse.', 0, $e);
+            throw new RuntimeException('Failed to serialize OfficeResponse.', 0, $e);
         }
 
         return $decoded;

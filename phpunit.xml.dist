@@ -25,6 +25,18 @@
         <testsuite name="html">
             <directory>packages/html/tests</directory>
         </testsuite>
+        <testsuite name="slides">
+            <directory>packages/slides/tests</directory>
+        </testsuite>
+        <testsuite name="board">
+            <directory>packages/board/tests</directory>
+        </testsuite>
+        <testsuite name="mail">
+            <directory>packages/mail/tests</directory>
+        </testsuite>
+        <testsuite name="cloud">
+            <directory>packages/cloud/tests</directory>
+        </testsuite>
         <testsuite name="laravel-ai">
             <directory>packages/laravel-ai/tests</directory>
         </testsuite>
@@ -50,6 +62,10 @@
             <directory>packages/sheets/src</directory>
             <directory>packages/pdf/src</directory>
             <directory>packages/html/src</directory>
+            <directory>packages/slides/src</directory>
+            <directory>packages/board/src</directory>
+            <directory>packages/mail/src</directory>
+            <directory>packages/cloud/src</directory>
             <directory>packages/laravel-ai/src</directory>
             <directory>packages/agentools/src</directory>
             <directory>packages/mcp/src</directory>

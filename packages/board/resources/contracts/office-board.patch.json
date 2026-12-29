@@ -1,0 +1,305 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/resourceType/enum/-",
+    "value": "board"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/boardOutlineSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"const": "board_outline"},
+        "query": {"type": "string", "maxLength": 512}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/boardFrameSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind", "frame_id"],
+      "properties": {
+        "kind": {"const": "board_frame"},
+        "frame_id": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/boardOutlineData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "frames", "node_count", "edge_count"],
+      "properties": {
+        "kind": {"const": "board_outline"},
+        "frames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["frame_id", "title", "node_count"],
+            "properties": {
+              "frame_id": {"$ref": "#/$defs/id"},
+              "title": {"type": "string"},
+              "node_count": {"type": "integer", "minimum": 0}
+            },
+            "additionalProperties": false
+          }
+        },
+        "node_count": {"type": "integer", "minimum": 0},
+        "edge_count": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/boardFrameData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "frame_id", "title", "nodes", "edges"],
+      "properties": {
+        "kind": {"const": "board_frame"},
+        "frame_id": {"$ref": "#/$defs/id"},
+        "title": {"type": "string"},
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["node_id", "type", "label"],
+            "properties": {
+              "node_id": {"$ref": "#/$defs/id"},
+              "type": {"type": "string"},
+              "label": {"type": "string"},
+              "x": {"type": "integer"},
+              "y": {"type": "integer"},
+              "width": {"type": "integer", "minimum": 1},
+              "height": {"type": "integer", "minimum": 1}
+            },
+            "additionalProperties": false
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["edge_id", "from_node_id", "to_node_id"],
+            "properties": {
+              "edge_id": {"$ref": "#/$defs/id"},
+              "from_node_id": {"$ref": "#/$defs/id"},
+              "to_node_id": {"$ref": "#/$defs/id"},
+              "label": {"type": "string"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/boardOutlineSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/boardFrameSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/boardOutlineData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/boardFrameData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "board.add_node@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "board.update_node@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "board.connect_nodes@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/boardAddNodeArguments",
+    "value": {
+      "type": "object",
+      "required": ["node_type", "label"],
+      "properties": {
+        "node_type": {"enum": ["sticky", "shape", "text", "frame"]},
+        "label": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "frame_id": {"$ref": "#/$defs/id"},
+        "x": {"type": "integer", "minimum": -100000, "maximum": 100000},
+        "y": {"type": "integer", "minimum": -100000, "maximum": 100000},
+        "width": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "height": {"type": "integer", "minimum": 1, "maximum": 10000}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/boardUpdateNodeArguments",
+    "value": {
+      "type": "object",
+      "required": ["node_id"],
+      "properties": {
+        "node_id": {"$ref": "#/$defs/id"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "x": {"type": "integer", "minimum": -100000, "maximum": 100000},
+        "y": {"type": "integer", "minimum": -100000, "maximum": 100000},
+        "width": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "height": {"type": "integer", "minimum": 1, "maximum": 10000}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/boardConnectNodesArguments",
+    "value": {
+      "type": "object",
+      "required": ["from_node_id", "to_node_id"],
+      "properties": {
+        "from_node_id": {"$ref": "#/$defs/id"},
+        "to_node_id": {"$ref": "#/$defs/id"},
+        "label": {"type": "string", "maxLength": 512}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "board.add_node@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/boardAddNodeArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "board.update_node@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/boardUpdateNodeArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "board.connect_nodes@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/boardConnectNodesArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "board.add_node@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "board_node_persisted"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "board.update_node@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "board_node_persisted"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "board.connect_nodes@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "board_edge_persisted"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/check/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["name", "passed", "actual"],
+      "properties": {
+        "name": {"enum": ["board_node_present", "board_edge_present"]},
+        "passed": {"type": "boolean"},
+        "actual": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/verifyResult/allOf/0/then/properties/checks/oneOf/-",
+    "value": {
+      "maxItems": 1,
+      "contains": {
+        "properties": {
+          "name": {"enum": ["board_node_present", "board_edge_present"]}
+        }
+      }
+    }
+  }
+]

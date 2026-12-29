@@ -123,7 +123,7 @@ final class DispatchApprovedCommand implements ShouldQueue
                             receiptId: $outcome->receiptId,
                             passed: $passed,
                             compactResult: $verifyResponse->toArray(),
-                            safeError: $passed ? null : ($verifyResponse->errorCode !== null ? $verifyResponse->errorCode->value : 'verification_failed'),
+                            safeError: $passed ? null : ($verifyResponse->errorCode->value ?? 'verification_failed'),
                             responseBytes: $verifyResponse->wireBytes(),
                             latencyMs: max(0, (int) ((hrtime(true) - $startedAt) / 1_000_000)),
                         );
@@ -133,7 +133,7 @@ final class DispatchApprovedCommand implements ShouldQueue
                         context: $context,
                         proposalId: $this->proposalId,
                         stepState: 'failed',
-                        safeError: $outcome->reason !== null ? $outcome->reason->value : ErrorCode::PreconditionFailed->value,
+                        safeError: $outcome->reason->value ?? ErrorCode::PreconditionFailed->value,
                         compactResult: $response->toArray(),
                     );
                 }

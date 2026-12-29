@@ -11,6 +11,7 @@ use AgenTools\Tool\ToolDescriptor;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\HostProfile;
@@ -42,6 +43,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
         private ?ResourceDirectory $directory = null,
         private ?array $scopedResources = null,
         private ?RunAuthority $authority = null,
+        private ?WireValidator $validator = null,
     ) {
         $this->descriptors = $this->buildDescriptors();
     }
@@ -55,8 +57,9 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
             directory: $this->directory,
-            authority: $this->authority,
             scopedResources: $resource !== null ? [$resource] : null,
+            authority: $this->authority,
+            validator: $this->validator,
         );
     }
 
@@ -72,8 +75,9 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             officeRegistry: $this->officeRegistry,
             writeCapability: $this->writeCapability,
             directory: $this->directory,
-            authority: $this->authority,
             scopedResources: $resources,
+            authority: $this->authority,
+            validator: $this->validator,
         );
     }
 
@@ -173,13 +177,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
         $resources = $this->scopedResources ?? ($this->resource !== null ? [$this->resource] : []);
 
         if ($resources !== []) {
-            foreach ($resources as $entry) {
-                if ($this->allowedCommandsForEntry($context, $entry) !== []) {
-                    return true;
-                }
-            }
-
-            return false;
+            return array_any($resources, fn ($entry): bool => $this->allowedCommandsForEntry($context, $entry) !== []);
         }
 
         $commands = $this->policy->profile($context)->commands;
@@ -191,13 +189,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             return true;
         }
 
-        foreach ($commands as $cmdName) {
-            if ($this->officeRegistry->command($cmdName) !== null) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any($commands, fn ($cmdName): bool => $this->officeRegistry->command($cmdName) !== null);
     }
 
     /**
@@ -246,7 +238,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
      */
     private function buildDescriptors(): array
     {
-        $validator = new WireValidator;
+        $validator = $this->validator ?? new WireValidator;
         $profile = ($this->context !== null && $this->policy !== null)
             ? $this->policy->profile($this->context)
             : null;
@@ -273,7 +265,6 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
-                    idempotentCommit: null,
                     permissionsHint: ['view'],
                     contentOrigin: 'untrusted_external',
                 ),
@@ -297,7 +288,6 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
-                    idempotentCommit: null,
                     permissionsHint: ['view'],
                     contentOrigin: 'untrusted_external',
                 ),
@@ -323,7 +313,6 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
-                    idempotentCommit: null,
                     permissionsHint: ['view'],
                 ),
                 annotations: new ToolAnnotations(true, false, true, false),
@@ -347,7 +336,6 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
                 actionProfile: new ActionProfile(
                     sideEffect: 'draft',
                     confirmation: 'none',
-                    idempotentCommit: null,
                     permissionsHint: ['edit'],
                 ),
                 annotations: new ToolAnnotations(false, false, false, false),
@@ -398,7 +386,6 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
-                    idempotentCommit: null,
                     permissionsHint: ['view'],
                 ),
                 annotations: new ToolAnnotations(true, false, true, false),
@@ -411,7 +398,6 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
                 actionProfile: new ActionProfile(
                     sideEffect: 'read',
                     confirmation: 'none',
-                    idempotentCommit: null,
                     permissionsHint: ['view'],
                     contentOrigin: 'untrusted_external',
                 ),
@@ -431,14 +417,34 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
         }
 
         $features = [];
-        $sheetReader = $this->officeRegistry?->reader(ResourceType::Sheet);
-        if (in_array('sheet_range', $profile->additionalReadSelectors, true)) {
-            if ($sheetReader instanceof ListsAdditionalReadSelectors) {
-                if (in_array('sheet_range', $sheetReader->additionalSelectors($this->context, $this->resource), true)) {
-                    $features[] = 'sheet_range';
+        if (in_array('search_citations', $profile->additionalReadSelectors, true)) {
+            $features[] = 'search_citations';
+        }
+
+        if ($this->officeRegistry === null) {
+            foreach ($profile->additionalReadSelectors as $selector) {
+                if ($selector !== 'search_citations') {
+                    $features[] = $selector;
                 }
-            } elseif ($this->officeRegistry === null) {
-                $features[] = 'sheet_range';
+            }
+        } else {
+            foreach (ResourceType::cases() as $type) {
+                $reader = $this->officeRegistry->reader($type);
+                if ($reader === null) {
+                    continue;
+                }
+                if ($reader instanceof ListsReadSelectors) {
+                    foreach ($reader->baseSelectors($this->context, $this->resource) as $baseSelector) {
+                        $features[] = $baseSelector;
+                    }
+                }
+                if ($reader instanceof ListsAdditionalReadSelectors) {
+                    foreach ($reader->additionalSelectors($this->context, $this->resource) as $additional) {
+                        if (in_array($additional, $profile->additionalReadSelectors, true)) {
+                            $features[] = $additional;
+                        }
+                    }
+                }
             }
         }
 
@@ -448,7 +454,7 @@ final readonly class OfficeToolDescriptorRegistry implements ToolDescriptorRegis
             }
         }
 
-        return $features;
+        return array_values(array_unique($features));
     }
 
     /**

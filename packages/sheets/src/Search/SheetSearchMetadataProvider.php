@@ -138,12 +138,6 @@ final readonly class SheetSearchMetadataProvider implements SearchCitationProvid
     /** @param  list<string>  $terms */
     private static function matchesAllTerms(string $haystack, array $terms): bool
     {
-        foreach ($terms as $term) {
-            if (! str_contains($haystack, $term)) {
-                return false;
-            }
-        }
-
-        return true;
+        return array_all($terms, fn (string $term): bool => str_contains($haystack, $term));
     }
 }

@@ -115,9 +115,7 @@ final readonly class ActionKeyMap
             }
         }
 
-        $commandId = $existingRoute !== null
-            ? $existingRoute->commandId
-            : ($preferredCommandId !== null && $preferredCommandId !== '' ? $preferredCommandId : $this->deterministicCommandId($actionKey));
+        $commandId = $existingRoute->commandId ?? ($preferredCommandId !== null && $preferredCommandId !== '' ? $preferredCommandId : $this->deterministicCommandId($actionKey));
 
         if ($existingRoute === null) {
             $routeByCmd = $this->routes->find(new CommandScope($context, $resourceId, $commandId));

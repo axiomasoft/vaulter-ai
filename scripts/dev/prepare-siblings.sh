@@ -26,6 +26,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 siblings="${VAULTER_SIBLINGS_ROOT:-$(dirname "$repo_root")}"
 vaulter="$siblings/vaulter"
 sheets="$siblings/vaulter-sheets"
+collab="$siblings/vaulter-collaboration"
 
 log() { printf 'prepare-siblings: %s\n' "$*" >&2; }
 
@@ -89,6 +90,10 @@ if stale "$sheets/packages/vue/dist/vaulter-sheets-vue.js" "$sheets/packages/vue
     "$vaulter/packages/vue/dist/vaulter-vue.js" "$sheets/packages/realtime/dist/native-adapter.js"; then
     log "building @vaulter/sheets-vue"
     (cd "$sheets" && npm run build --workspace @vaulter/sheets-vue)
+fi
+
+if [[ -f "$collab/package-lock.json" ]]; then
+    install_node_modules "$collab"
 fi
 
 # Playwright skips browsers that are already installed, so this is cheap after the first run.

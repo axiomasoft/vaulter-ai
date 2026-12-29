@@ -7,7 +7,7 @@ namespace Vaulter\Ai\Mcp;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Routing\UrlGenerator;
 use stdClass;
-use Vaulter\Ai\Core\Contracts\Clock;
+use Throwable;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -50,9 +50,9 @@ final readonly class CallTool
         private Runs $runs,
         private HostPolicy $policy,
         private WireErrorMapper $errorMapper,
-        private Clock $clock,
         private ConfigRepository $config,
         private UrlGenerator $url,
+        private WireValidator $validator = new WireValidator,
     ) {}
 
     public function handle(McpPrincipal $principal, string $toolName, mixed $arguments, ?stdClass $meta = null): stdClass
@@ -66,8 +66,13 @@ final readonly class CallTool
             return $this->invalidToolInput($toolName);
         }
 
+        $inputSchema = $descriptor->inputSchema ?? null;
+        if (! $inputSchema instanceof stdClass) {
+            throw OfficeException::invalidInput('Unknown or unavailable tool.');
+        }
+
         if ($toolName === 'workspace_proposal_status') {
-            return $this->handleWorkspaceStatus($principal, $arguments, $descriptor->inputSchema);
+            return $this->handleWorkspaceStatus($principal, $arguments, $inputSchema);
         }
 
         $operation = self::OFFICE_TOOLS[$toolName] ?? null;
@@ -76,8 +81,7 @@ final readonly class CallTool
         }
 
         // Validate arguments against the published inputSchema (rejects wrapper or context override fields).
-        $validator = new WireValidator;
-        if (! $validator->isValidToolArguments($arguments, $descriptor->inputSchema)) {
+        if (! $this->validator->isValidToolArguments($arguments, $inputSchema)) {
             return $this->invalidOfficeInput($operation);
         }
 
@@ -112,19 +116,18 @@ final readonly class CallTool
         return (object) [
             'resultType' => 'complete',
             'structuredContent' => $wire,
-            'isError' => ! $wire->ok,
+            'isError' => ($wire->ok ?? false) !== true,
             'content' => [(object) ['type' => 'text', 'text' => $this->summarize($toolName, $wire)]],
         ];
     }
 
     private function handleWorkspaceStatus(McpPrincipal $principal, stdClass $arguments, stdClass $inputSchema): stdClass
     {
-        $validator = new WireValidator;
-        if (! $validator->isValidToolArguments($arguments, $inputSchema)) {
+        if (! $this->validator->isValidToolArguments($arguments, $inputSchema)) {
             return $this->workspaceStatusError(ErrorCode::InvalidInput, false, NextAction::Stop);
         }
 
-        $proposalId = (string) $arguments->proposal_id;
+        $proposalId = is_string($arguments->proposal_id ?? null) ? $arguments->proposal_id : '';
         $profile = $this->policy->profile($principal->context);
         if ($profile->approval->value !== 'human') {
             return $this->workspaceStatusError(ErrorCode::ResourceUnavailable, false, NextAction::Stop);
@@ -134,20 +137,28 @@ final readonly class CallTool
             $data = $this->workspace->showProposal($principal->context, $proposalId);
         } catch (OfficeException $e) {
             $mapped = $this->errorMapper->toResponse(OfficeOperation::Status, $e->errorCode)->toStdClass();
+            $err = $mapped->error ?? null;
+            $errCode = $err instanceof stdClass && is_string($err->code ?? null) ? $err->code : $e->errorCode->value;
+            $errRetryable = $err instanceof stdClass && ($err->retryable ?? false) === true;
+            $errNext = $err instanceof stdClass && is_string($err->next_action ?? null) ? $err->next_action : 'stop';
 
             return $this->workspaceStatusError(
-                ErrorCode::from((string) $mapped->error->code),
-                (bool) $mapped->error->retryable,
-                NextAction::from((string) $mapped->error->next_action),
+                ErrorCode::from($errCode),
+                $errRetryable,
+                NextAction::from($errNext),
             );
         }
 
-        if (($data['approval']['mode'] ?? null) !== 'human') {
+        $approval = is_array($data['approval'] ?? null) ? $data['approval'] : [];
+        $execution = is_array($data['execution'] ?? null) ? $data['execution'] : [];
+        $resource = is_array($data['resource'] ?? null) ? $data['resource'] : [];
+
+        if (($approval['mode'] ?? null) !== 'human') {
             return $this->workspaceStatusError(ErrorCode::ResourceUnavailable, false, NextAction::Stop);
         }
 
-        $humanStatus = (string) ($data['approval']['human_status'] ?? 'pending');
-        $ownerStatus = (string) ($data['execution']['owner_status'] ?? 'not_started');
+        $humanStatus = is_string($approval['human_status'] ?? null) ? $approval['human_status'] : 'pending';
+        $ownerStatus = is_string($execution['owner_status'] ?? null) ? $execution['owner_status'] : 'not_started';
         $allowedHuman = ['pending', 'approved', 'rejected'];
         $allowedOwner = ['not_started', 'pending_dispatch', 'running', 'committed', 'rejected'];
         if (! in_array($humanStatus, $allowedHuman, true) || ! in_array($ownerStatus, $allowedOwner, true)) {
@@ -155,16 +166,16 @@ final readonly class CallTool
         }
 
         $hideExecution = in_array($humanStatus, ['pending', 'rejected'], true);
-        $commandId = $hideExecution ? null : ($data['execution']['command_id'] ?? null);
-        $receiptId = $hideExecution ? null : ($data['execution']['receipt_id'] ?? null);
+        $commandId = $hideExecution ? null : ($execution['command_id'] ?? null);
+        $receiptId = $hideExecution ? null : ($execution['receipt_id'] ?? null);
 
         $result = (object) [
-            'proposal_id' => (string) ($data['proposal_id'] ?? $proposalId),
-            'resource_id' => (string) ($data['resource']['resource_id'] ?? ''),
+            'proposal_id' => is_string($data['proposal_id'] ?? null) ? $data['proposal_id'] : $proposalId,
+            'resource_id' => is_string($resource['resource_id'] ?? null) ? $resource['resource_id'] : '',
             'human_status' => $humanStatus,
             'owner_status' => $ownerStatus,
-            'expires_at' => (string) ($data['approval']['expires_at'] ?? ''),
-            'expired' => (bool) ($data['approval']['expired'] ?? false),
+            'expires_at' => is_string($approval['expires_at'] ?? null) ? $approval['expires_at'] : '',
+            'expired' => ($approval['expired'] ?? false) === true,
             'command_id' => is_string($commandId) && $commandId !== '' ? $commandId : null,
             'receipt_id' => is_string($receiptId) && $receiptId !== '' ? $receiptId : null,
         ];
@@ -188,7 +199,9 @@ final readonly class CallTool
         $mode = is_string($arguments->mode ?? null) ? $arguments->mode : '';
         $resourceId = is_string($arguments->resource_id ?? null) ? $arguments->resource_id : '';
         $receiptId = is_string($arguments->receipt_id ?? null) ? $arguments->receipt_id : '';
-        $outcome = is_string($response->result->outcome ?? null) ? $response->result->outcome : '';
+        $outcome = $response->result instanceof stdClass && is_string($response->result->outcome ?? null)
+            ? $response->result->outcome
+            : '';
 
         if ($mode !== 'at_commit' || $outcome !== 'passed' || $resourceId === '' || $receiptId === '') {
             return;
@@ -278,15 +291,17 @@ final readonly class CallTool
 
     private function summarize(string $toolName, stdClass $wire): string
     {
-        if (! $wire->ok) {
-            $code = (string) ($wire->error->code ?? 'error');
-            $next = (string) ($wire->error->next_action ?? 'stop');
+        if (($wire->ok ?? false) !== true) {
+            $err = $wire->error ?? null;
+            $code = $err instanceof stdClass && is_string($err->code ?? null) ? $err->code : 'error';
+            $next = $err instanceof stdClass && is_string($err->next_action ?? null) ? $err->next_action : 'stop';
 
             return "{$toolName} failed: {$code} (next: {$next}).";
         }
 
-        if ($toolName === 'office_prepare' && is_object($wire->result ?? null)) {
-            $proposalId = (string) ($wire->result->proposal_id ?? '');
+        $result = $wire->result ?? null;
+        if ($toolName === 'office_prepare' && $result instanceof stdClass) {
+            $proposalId = is_string($result->proposal_id ?? null) ? $result->proposal_id : '';
             $proposalUrl = $this->proposalUrl($proposalId);
 
             return $proposalUrl !== ''
@@ -302,10 +317,11 @@ final readonly class CallTool
         if ($proposalId === '') {
             return '';
         }
-        $routeName = (string) $this->config->get('vaulter-ai-mcp.proposal_route_name', 'vaulter-ai.office.proposals.show');
+        $configured = $this->config->get('vaulter-ai-mcp.proposal_route_name', 'vaulter-ai.workspace.proposals.show');
+        $routeName = is_string($configured) && $configured !== '' ? $configured : 'vaulter-ai.workspace.proposals.show';
         try {
-            return $this->url->route($routeName, ['proposal' => $proposalId]);
-        } catch (\Throwable) {
+            return $this->url->route($routeName, ['id' => $proposalId]);
+        } catch (Throwable) {
             return '';
         }
     }

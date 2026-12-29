@@ -14,19 +14,22 @@ use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Html\Contracts\HtmlSectionSource;
 
 /**
  * Optional read-only ResourceReader for authorized HTML section selections.
- * Enforces section_id, revision_id, selection_id scope binding and strict UTF-8 byte half-open
- * range [byte_start, byte_end) slicing — rejecting any cut inside a multi-byte UTF-8 character.
+ * Enforces section_id, revision_id, selection_id, tenant_id scope binding and strict UTF-8 byte
+ * half-open range [byte_start, byte_end) slicing — rejecting any cut inside a multi-byte UTF-8 character.
  */
 final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, ResourceReader
 {
     /**
-     * @param  (Closure(CallContext, ResourceEntry, string, string, string): ?array{
+     * @param  HtmlSectionSource|(Closure(CallContext, ResourceEntry, string, string, string): ?array{
      *     text?: string,
      *     revision_id?: string,
      *     section_id?: string,
+     *     selection_id?: string,
+     *     tenant_id?: string,
      *     subject?: string,
      *     resource_id?: string,
      *     truncated?: bool,
@@ -37,7 +40,7 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
      * })|null  $selectionResolver
      */
     public function __construct(
-        private ?Closure $selectionResolver = null,
+        private HtmlSectionSource|Closure|null $selectionResolver = null,
     ) {}
 
     public function resourceType(): ResourceType
@@ -50,7 +53,7 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
      */
     public function additionalSelectors(CallContext $context, ?ResourceEntry $resource = null): array
     {
-        return ['html_section'];
+        return $this->selectionResolver !== null ? ['html_section'] : [];
     }
 
     public function read(
@@ -103,7 +106,9 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
             throw OfficeException::unsupportedContent('No HTML selection resolver is configured.');
         }
 
-        $resolved = ($this->selectionResolver)($context, $resource, $sectionId, $revisionId, $selectionId);
+        $resolved = $this->selectionResolver instanceof HtmlSectionSource
+            ? $this->selectionResolver->readSection($context, $resource, $sectionId, $revisionId, $selectionId)
+            : ($this->selectionResolver)($context, $resource, $sectionId, $revisionId, $selectionId);
         if ($resolved === null || ! isset($resolved['resource_id'], $resolved['subject'], $resolved['revision_id'], $resolved['text'], $resolved['section_id'])) {
             throw OfficeException::resourceUnavailable();
         }
@@ -113,6 +118,8 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
             || $resolved['subject'] !== $context->effectiveSubject
             || $resolved['section_id'] !== $sectionId
             || $resolved['revision_id'] !== $revisionId
+            || (array_key_exists('selection_id', $resolved) && $resolved['selection_id'] !== $selectionId)
+            || (array_key_exists('tenant_id', $resolved) && $resolved['tenant_id'] !== $context->tenantId)
         ) {
             throw OfficeException::resourceUnavailable();
         }

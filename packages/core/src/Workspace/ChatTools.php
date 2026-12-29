@@ -7,6 +7,8 @@ namespace Vaulter\Ai\Core\Workspace;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -96,6 +98,10 @@ final readonly class ChatTools
         $commandSchema = $commandNames !== []
             ? $this->validator->forDiscovery([], array_values($commandNames))
             : $this->validator;
+        $readFeatures = $this->readFeaturesFor($context, array_values($readable));
+        $readValidator = $readFeatures !== []
+            ? $this->validator->withFeatures($readFeatures)
+            : $this->validator;
         $tools = [];
         foreach ([OfficeOperation::Read, OfficeOperation::Describe, OfficeOperation::Prepare,
             OfficeOperation::Commit, OfficeOperation::Status, OfficeOperation::Verify] as $operation) {
@@ -106,8 +112,11 @@ final readonly class ChatTools
             if ($needsCommand && $commands === []) {
                 continue;
             }
-            $validator = in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true)
-                ? $commandSchema : $this->validator;
+            $validator = match (true) {
+                in_array($operation, [OfficeOperation::Describe, OfficeOperation::Prepare], true) => $commandSchema,
+                $operation === OfficeOperation::Read => $readValidator,
+                default => $this->validator,
+            };
             $tools[$operation->toolName()] = [
                 'version' => '1',
                 'input_schema' => $validator->toolInputSchema($operation),
@@ -153,7 +162,12 @@ final readonly class ChatTools
     ): void {
         $operation = OfficeOperation::fromToolName($tool) ?? throw OfficeException::invalidInput();
         $profile = $this->policy->profile($context);
-        $features = [...$profile->additionalReadSelectors, ...$profile->commands];
+        $readable = array_values($this->resources->filterAccessible($context, $scope));
+        $features = array_values(array_unique([
+            ...$this->readFeaturesFor($context, $readable),
+            ...$profile->additionalReadSelectors,
+            ...$profile->commands,
+        ]));
         $json = ModelToolArguments::decode($operation, $profile->modelToolSchema, $json, $this->validator, $features);
         $request = $this->ledger->parse($operation, $json);
         $this->authority?->current($context, $runId)?->check($request);
@@ -359,6 +373,36 @@ final readonly class ChatTools
         }
 
         return $allowed;
+    }
+
+    /**
+     * @param  list<ResourceEntry>  $entries
+     * @return list<string>
+     */
+    private function readFeaturesFor(CallContext $context, array $entries): array
+    {
+        $profile = $this->policy->profile($context);
+        $features = [];
+        foreach ($entries as $entry) {
+            $reader = $this->registry->reader($entry->resourceType);
+            if ($reader === null) {
+                continue;
+            }
+            if ($reader instanceof ListsReadSelectors) {
+                foreach ($reader->baseSelectors($context, $entry) as $selector) {
+                    $features[] = $selector;
+                }
+            }
+            if ($reader instanceof ListsAdditionalReadSelectors) {
+                foreach ($reader->additionalSelectors($context, $entry) as $selector) {
+                    if (in_array($selector, $profile->additionalReadSelectors, true)) {
+                        $features[] = $selector;
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique($features));
     }
 
     private function stringField(OfficeResponse $response, string $field): ?string

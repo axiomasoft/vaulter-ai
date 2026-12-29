@@ -1,0 +1,224 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/resourceType/enum/-",
+    "value": "cloud"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/cloudFolderTreeSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"const": "cloud_folder_tree"},
+        "folder_id": {"type": "string", "minLength": 1, "maxLength": 255},
+        "depth": {"type": "integer", "minimum": 1, "maximum": 5}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/cloudNodeMetaSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind", "node_id"],
+      "properties": {
+        "kind": {"const": "cloud_node_meta"},
+        "node_id": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/cloudFolderTreeData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "root_folder_id", "nodes"],
+      "properties": {
+        "kind": {"const": "cloud_folder_tree"},
+        "root_folder_id": {"$ref": "#/$defs/id"},
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["node_id", "name", "kind"],
+            "properties": {
+              "node_id": {"$ref": "#/$defs/id"},
+              "parent_id": {"type": ["string", "null"]},
+              "name": {"type": "string"},
+              "kind": {"enum": ["folder", "file"]},
+              "mime_type": {"type": ["string", "null"]},
+              "size_bytes": {"type": "integer", "minimum": 0}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/cloudNodeMetaData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "node_id", "name", "node_kind"],
+      "properties": {
+        "kind": {"const": "cloud_node_meta"},
+        "node_id": {"$ref": "#/$defs/id"},
+        "parent_id": {"type": ["string", "null"]},
+        "name": {"type": "string"},
+        "node_kind": {"enum": ["folder", "file"]},
+        "mime_type": {"type": ["string", "null"]},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "updated_at": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/cloudFolderTreeSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/cloudNodeMetaSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/cloudFolderTreeData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/cloudNodeMetaData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "cloud.create_folder@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "cloud.rename_node@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/cloudCreateFolderArguments",
+    "value": {
+      "type": "object",
+      "required": ["parent_id", "name"],
+      "properties": {
+        "parent_id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/cloudRenameNodeArguments",
+    "value": {
+      "type": "object",
+      "required": ["node_id", "new_name"],
+      "properties": {
+        "node_id": {"$ref": "#/$defs/id"},
+        "new_name": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "cloud.create_folder@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/cloudCreateFolderArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "cloud.rename_node@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/cloudRenameNodeArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "cloud.create_folder@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "cloud_folder_created"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "cloud.rename_node@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "cloud_node_renamed"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/check/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["name", "passed", "actual"],
+      "properties": {
+        "name": {"enum": ["cloud_folder_present", "cloud_node_name"]},
+        "passed": {"type": "boolean"},
+        "actual": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/verifyResult/allOf/0/then/properties/checks/oneOf/-",
+    "value": {
+      "maxItems": 1,
+      "contains": {
+        "properties": {
+          "name": {"enum": ["cloud_folder_present", "cloud_node_name"]}
+        }
+      }
+    }
+  }
+]

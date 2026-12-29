@@ -60,7 +60,7 @@ final readonly class PublishedText
             return null;
         }
         $driveId = $drive->snapshot()->id;
-        if ($context->driveId !== null && $context->driveId !== '' && $context->driveId !== $driveId) {
+        if (! in_array($context->driveId, [null, '', $driveId], true)) {
             return null;
         }
         $copy = $policy->publication($context, $driveId, $nodeId);
@@ -151,7 +151,7 @@ final readonly class PublishedText
             $visible = [];
             foreach ($node['content'] as $child) {
                 if (is_array($child)) {
-                    $filtered = self::visibleTree(array_filter($child, 'is_string', ARRAY_FILTER_USE_KEY), $policy);
+                    $filtered = self::visibleTree(array_filter($child, is_string(...), ARRAY_FILTER_USE_KEY), $policy);
                     if ($filtered !== []) {
                         $visible[] = $filtered;
                     }

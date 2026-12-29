@@ -26,11 +26,11 @@ test('workspace_proposal_status tracks pending -> approved -> committed, rejecte
         'read_token' => $readToken,
         'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
     ])->assertOk();
-    expect($prepRes->json('result.isError'))->toBeFalse()
-        ->and($prepRes->json('result.content.0.text'))->toContain('/office/proposals/');
-
     $proposalId = (string) $prepRes->json('result.structuredContent.result.proposal_id');
     $digest = (string) $prepRes->json('result.structuredContent.result.digest');
+    $expectedUrl = route('vaulter-ai.workspace.proposals.show', ['id' => $proposalId]);
+    expect($prepRes->json('result.isError'))->toBeFalse()
+        ->and($prepRes->json('result.content.0.text'))->toContain($expectedUrl);
 
     // Pending -> command_id=null, receipt_id=null
     $pending = mcpCallTool($this, 'workspace_proposal_status', ['proposal_id' => $proposalId])->assertOk();

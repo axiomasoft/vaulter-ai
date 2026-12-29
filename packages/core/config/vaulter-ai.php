@@ -73,6 +73,7 @@ return [
     'chat' => [
         'max_tool_calls' => 32,
         'max_output_bytes' => 65536,
+        'max_body_bytes' => 1_048_576,
         'max_retries' => 2,
         'retry_backoff_ms' => 100,
         'request_timeout_seconds' => 30,

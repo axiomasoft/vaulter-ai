@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Console;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Query\Builder;
+use Override;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
@@ -14,8 +15,10 @@ use Vaulter\Ai\Core\Persistence\RunControls;
 
 final class PruneOfficeData extends Command
 {
+    #[Override]
     protected $signature = 'office:prune-data {--limit=100 : Maximum expired records per table}';
 
+    #[Override]
     protected $description = 'Prune expired Office data and retain command identity for reconciliation';
 
     public function handle(OfficeDatabase $db, Clock $clock, ConfigRepository $config, RunControls $controls): int

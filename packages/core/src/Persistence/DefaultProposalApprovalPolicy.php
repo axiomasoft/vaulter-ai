@@ -43,13 +43,8 @@ final readonly class DefaultProposalApprovalPolicy implements ProposalApprovalPo
         if (is_array($citation) && is_string($citation['resource_id'] ?? null)) {
             $sources[$citation['resource_id']] = true;
         }
-        foreach (array_keys($sources) as $id) {
-            if ($directory->findAccessible($viewer, (string) $id) === null) {
-                return false;
-            }
-        }
 
-        return true;
+        return array_all(array_keys($sources), fn (int|string $id): bool => $directory->findAccessible($viewer, (string) $id) !== null);
     }
 
     public function canApprove(CallContext $approver, ResourceEntry $resource, StoredProposal $proposal): bool

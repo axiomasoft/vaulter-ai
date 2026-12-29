@@ -13,6 +13,7 @@ use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
+use Vaulter\Documents\Data\Documents\DocumentMetadata;
 
 /** Compare line totals in whole units, scoped strictly to the supplied row IDs. */
 final readonly class EstimateComparison implements EstimateSource
@@ -52,7 +53,7 @@ final readonly class EstimateComparison implements EstimateSource
         ];
         $before = $this->snapshot($snapshots, $id, $expected, $strings['before_revision_id']);
         $after = $this->snapshot($snapshots, $id, $expected, $strings['revision_id']);
-        $meta = WorkbookProblemMapper::call(fn () => $this->access->metadata($context, $entry));
+        $meta = WorkbookProblemMapper::call(fn (): ?DocumentMetadata => $this->access->metadata($context, $entry));
         $marker = $after['marker'];
         if ($meta === null || $marker->generation !== $meta->generation || $marker->position !== $meta->stateVersion
             || $marker->generation !== $before['marker']->generation || $marker->position <= $before['marker']->position) {
@@ -106,7 +107,7 @@ final readonly class EstimateComparison implements EstimateSource
      */
     private function snapshot(DriveEstimateSnapshots $reader, string $id, array $expected, string $revision): array
     {
-        $snapshot = WorkbookProblemMapper::call(fn () => $reader->read(
+        $snapshot = WorkbookProblemMapper::call(fn (): array => $reader->read(
             $id, $expected['table_id'], $expected['row_ids'], $expected['column_ids'], $revision,
         ), 'scope_changed');
         $marker = WorkbookProblemMapper::marker($snapshot['marker'] ?? null);

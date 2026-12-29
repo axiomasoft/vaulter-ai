@@ -6,12 +6,17 @@ namespace Vaulter\Ai\Core\Workspace;
 
 use JsonException;
 use Vaulter\Ai\Core\Data\StoredProposal;
+use Vaulter\Ai\Core\Registry\ProposalDiffRendererRegistry;
 
 /**
  * Reconstructs structured human-review diff payloads from immutable stored proposal preconditions.
  */
 final readonly class ProposalDiffBuilder
 {
+    public function __construct(
+        private ?ProposalDiffRendererRegistry $renderers = null,
+    ) {}
+
     /**
      * @return array<string, mixed>|null
      */
@@ -19,6 +24,11 @@ final readonly class ProposalDiffBuilder
     {
         if (! $proposal->hasPayload) {
             return null;
+        }
+
+        $rendered = $this->renderers?->render($proposal);
+        if ($rendered !== null) {
+            return $rendered;
         }
 
         $plan = $proposal->plan;

@@ -9,6 +9,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CurrentResourceMarker;
+use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -48,7 +49,7 @@ use Vaulter\Support\Identity;
  * Authorized ResourceReader for rich-text documents supporting text_outline and text_block selectors
  * with projection snapshot consistency, restore generation fencing, and after_receipt checks.
  */
-final readonly class TextReader implements CurrentResourceMarker, ResourceReader
+final readonly class TextReader implements CurrentResourceMarker, ListsReadSelectors, ResourceReader
 {
     public function __construct(
         private Vaulter $vaulter,
@@ -70,6 +71,14 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
     public function resourceType(): ResourceType
     {
         return ResourceType::Text;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function baseSelectors(CallContext $context, ?ResourceEntry $resource = null): array
+    {
+        return ['text_outline', 'text_block'];
     }
 
     public function currentMarker(CallContext $context, ResourceEntry $resource): Marker
@@ -469,13 +478,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
                         continue;
                     }
                     $haystack = mb_strtolower($block->searchText);
-                    $ok = true;
-                    foreach ($terms as $t) {
-                        if (! str_contains($haystack, $t)) {
-                            $ok = false;
-                            break;
-                        }
-                    }
+                    $ok = array_all($terms, fn (string $t): bool => str_contains($haystack, $t));
                     if (! $ok) {
                         continue;
                     }
@@ -540,14 +543,7 @@ final readonly class TextReader implements CurrentResourceMarker, ResourceReader
         if (isset($hiddenModes[$blockId])) {
             throw OfficeException::resourceUnavailable();
         }
-
-        $target = null;
-        foreach ($blocks as $block) {
-            if ($block->blockId === $blockId) {
-                $target = $block;
-                break;
-            }
-        }
+        $target = array_find($blocks, fn ($block): bool => $block->blockId === $blockId);
 
         if ($target === null) {
             throw OfficeException::resourceUnavailable();

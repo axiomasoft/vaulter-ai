@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Documents\Projection;
 
 use JsonException;
+use RuntimeException;
 use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Documents\Content\TipTap\LinkSchemeValidator;
@@ -215,7 +216,7 @@ final readonly class RichTextBlockExtractor
                 try {
                     $encodedNode = json_encode($normalized, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 } catch (JsonException $e) {
-                    throw new \RuntimeException('Failed to serialize normalized text block.', 0, $e);
+                    throw new RuntimeException('Failed to serialize normalized text block.', 0, $e);
                 }
 
                 $blocks[] = new ExtractedTextBlock(

@@ -25,12 +25,18 @@ final readonly class IntrospectOfficeToken
      */
     public function introspect(string $token): array
     {
-        $endpoint = (string) $this->config->get('vaulter-ai-mcp.introspection_endpoint', '');
-        $resourceUri = (string) $this->config->get('vaulter-ai-mcp.resource_uri', '');
-        $expectedIssuer = (string) $this->config->get('vaulter-ai-mcp.issuer', '');
-        $timeout = (float) $this->config->get('vaulter-ai-mcp.introspection_timeout_seconds', 3.0);
-        $clientId = (string) $this->config->get('vaulter-ai-mcp.introspection_client_id', '');
-        $clientSecret = (string) $this->config->get('vaulter-ai-mcp.introspection_client_secret', '');
+        $rawEndpoint = $this->config->get('vaulter-ai-mcp.introspection_endpoint', '');
+        $endpoint = is_string($rawEndpoint) ? $rawEndpoint : '';
+        $rawResourceUri = $this->config->get('vaulter-ai-mcp.resource_uri', '');
+        $resourceUri = is_string($rawResourceUri) ? $rawResourceUri : '';
+        $rawExpectedIssuer = $this->config->get('vaulter-ai-mcp.issuer', '');
+        $expectedIssuer = is_string($rawExpectedIssuer) ? $rawExpectedIssuer : '';
+        $rawTimeout = $this->config->get('vaulter-ai-mcp.introspection_timeout_seconds', 3.0);
+        $timeout = is_int($rawTimeout) || is_float($rawTimeout) ? (float) $rawTimeout : (is_numeric($rawTimeout) ? (float) $rawTimeout : 3.0);
+        $rawClientId = $this->config->get('vaulter-ai-mcp.introspection_client_id', '');
+        $clientId = is_string($rawClientId) ? $rawClientId : '';
+        $rawClientSecret = $this->config->get('vaulter-ai-mcp.introspection_client_secret', '');
+        $clientSecret = is_string($rawClientSecret) ? $rawClientSecret : '';
 
         if ($endpoint === '' || $resourceUri === '' || $expectedIssuer === '') {
             throw new McpAuthException(503, 'MCP OAuth introspection is not configured.');
@@ -40,6 +46,7 @@ final readonly class IntrospectOfficeToken
 
         try {
             $pending = $this->http
+                ->createPendingRequest()
                 ->timeout($timeout > 0 ? $timeout : 3.0)
                 ->withoutRedirecting()
                 ->asForm();
@@ -96,8 +103,9 @@ final readonly class IntrospectOfficeToken
         }
 
         $rawScope = $claims['scope'] ?? '';
-        $scopes = is_string($rawScope) && trim($rawScope) !== ''
-            ? array_values(array_unique(array_filter(preg_split('/\s+/', trim($rawScope)) ?: [], static fn (string $s): bool => $s !== '')))
+        $parts = is_string($rawScope) && trim($rawScope) !== '' ? preg_split('/\s+/', trim($rawScope)) : [];
+        $scopes = is_array($parts)
+            ? array_values(array_unique(array_filter($parts, static fn (string $s): bool => $s !== '')))
             : [];
 
         return [

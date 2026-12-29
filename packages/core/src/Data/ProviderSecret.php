@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Data;
 
 use JsonSerializable;
+use Stringable;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 
 /**
  * Server-only provider credential record with redacted debug/JSON output to prevent accidental leakage.
  */
-final readonly class ProviderSecret implements JsonSerializable
+final readonly class ProviderSecret implements JsonSerializable, Stringable
 {
     /** @param array<string, string> $headers */
     public function __construct(

@@ -6,6 +6,7 @@ namespace Vaulter\Ai\Documents\Host;
 
 use Generator;
 use Illuminate\Contracts\Auth\Access\Authorizable;
+use Throwable;
 use Vaulter\Ai\Core\Contracts\PublicationDirectory;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -121,7 +122,6 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                     tenantKey: $scope['tenant_id'],
                     projectScope: $scope['project_scope'],
                     query: $trimmed,
-                    limit: null,
                 ) as $hit) {
                     if ($hit['node_id'] !== null) {
                         $provenanceByNode[(string) $hit['node_id']] = $hit;
@@ -292,7 +292,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                         '',
                         SearchOptions::make()->perPage(200)->cursor($cursor),
                     );
-                } catch (\Throwable) {
+                } catch (Throwable) {
                     break;
                 }
 
@@ -346,7 +346,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                     $query,
                     SearchOptions::make()->perPage(min(200, max(20, $maxCandidates)))->cursor($cursor),
                 );
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 break;
             }
 
@@ -392,7 +392,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                     '',
                     SearchOptions::make()->perPage(min(200, max(50, $maxCandidates)))->cursor($cursor),
                 );
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 break;
             }
 
@@ -492,7 +492,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
             }
             try {
                 $metadata = $this->documents->in($acting)->metadata($node->id);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 continue;
             }
             $docKey = (string) (Identity::key($metadata->documentId) ?? '');

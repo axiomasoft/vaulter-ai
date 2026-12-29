@@ -1,0 +1,301 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/resourceType/enum/-",
+    "value": "mail"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailFolderListSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"const": "mail_folder_list"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailThreadSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind", "thread_id"],
+      "properties": {
+        "kind": {"const": "mail_thread"},
+        "thread_id": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailMessageSelector",
+    "value": {
+      "type": "object",
+      "required": ["kind", "message_id"],
+      "properties": {
+        "kind": {"const": "mail_message"},
+        "message_id": {"type": "string", "minLength": 1, "maxLength": 255}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailFolderListData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "folders"],
+      "properties": {
+        "kind": {"const": "mail_folder_list"},
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["folder_id", "name", "unread_count", "message_count"],
+            "properties": {
+              "folder_id": {"$ref": "#/$defs/id"},
+              "name": {"type": "string"},
+              "unread_count": {"type": "integer", "minimum": 0},
+              "message_count": {"type": "integer", "minimum": 0}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailThreadData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "thread_id", "subject", "messages"],
+      "properties": {
+        "kind": {"const": "mail_thread"},
+        "thread_id": {"$ref": "#/$defs/id"},
+        "subject": {"type": "string"},
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["message_id", "from", "sent_at", "snippet"],
+            "properties": {
+              "message_id": {"$ref": "#/$defs/id"},
+              "from": {"type": "string"},
+              "sent_at": {"type": "string"},
+              "snippet": {"type": "string"}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailMessageData",
+    "value": {
+      "type": "object",
+      "required": ["kind", "message_id", "thread_id", "subject", "from", "to", "sent_at", "text_body"],
+      "properties": {
+        "kind": {"const": "mail_message"},
+        "message_id": {"$ref": "#/$defs/id"},
+        "thread_id": {"$ref": "#/$defs/id"},
+        "subject": {"type": "string"},
+        "from": {"type": "string"},
+        "to": {"type": "array", "items": {"type": "string"}},
+        "cc": {"type": "array", "items": {"type": "string"}},
+        "sent_at": {"type": "string"},
+        "text_body": {"type": "string"},
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["attachment_id", "filename", "mime_type", "size_bytes"],
+            "properties": {
+              "attachment_id": {"$ref": "#/$defs/id"},
+              "filename": {"type": "string"},
+              "mime_type": {"type": "string"},
+              "size_bytes": {"type": "integer", "minimum": 0}
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/mailFolderListSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/mailThreadSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/selector/oneOf/-",
+    "value": {"$ref": "#/$defs/mailMessageSelector"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/mailFolderListData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/mailThreadData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/readData/oneOf/-",
+    "value": {"$ref": "#/$defs/mailMessageData"}
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "mail.create_draft@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/command/enum/-",
+    "value": "mail.draft_reply@1"
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailCreateDraftArguments",
+    "value": {
+      "type": "object",
+      "required": ["to", "subject", "body"],
+      "properties": {
+        "to": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 3, "maxLength": 320},
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true
+        },
+        "cc": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 3, "maxLength": 320},
+          "maxItems": 50,
+          "uniqueItems": true
+        },
+        "subject": {"type": "string", "minLength": 1, "maxLength": 998},
+        "body": {"type": "string", "minLength": 1, "maxLength": 65536},
+        "folder_id": {"$ref": "#/$defs/id"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/mailDraftReplyArguments",
+    "value": {
+      "type": "object",
+      "required": ["message_id", "body"],
+      "properties": {
+        "message_id": {"$ref": "#/$defs/id"},
+        "body": {"type": "string", "minLength": 1, "maxLength": 65536},
+        "reply_all": {"type": "boolean"},
+        "subject": {"type": "string", "minLength": 1, "maxLength": 998}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "mail.create_draft@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/mailCreateDraftArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/prepareInput/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["resource_id", "command", "read_token", "arguments"],
+      "properties": {
+        "resource_id": {"$ref": "#/$defs/id"},
+        "command": {"const": "mail.draft_reply@1"},
+        "read_token": {"$ref": "#/$defs/id"},
+        "arguments": {"$ref": "#/$defs/mailDraftReplyArguments"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "mail.create_draft@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "mail_draft_persisted"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/describeResult/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["command", "effect", "input_schema", "verification"],
+      "properties": {
+        "command": {"const": "mail.draft_reply@1"},
+        "effect": {"const": "single_resource_write"},
+        "input_schema": {"type": "object"},
+        "verification": {"const": "mail_draft_persisted"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/check/oneOf/-",
+    "value": {
+      "type": "object",
+      "required": ["name", "passed", "actual"],
+      "properties": {
+        "name": {"enum": ["mail_draft_present"]},
+        "passed": {"type": "boolean"},
+        "actual": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/verifyResult/allOf/0/then/properties/checks/oneOf/-",
+    "value": {
+      "maxItems": 1,
+      "contains": {
+        "properties": {
+          "name": {"enum": ["mail_draft_present"]}
+        }
+      }
+    }
+  }
+]

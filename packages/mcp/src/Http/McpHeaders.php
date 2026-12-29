@@ -13,6 +13,9 @@ final class McpHeaders
 {
     public const string PROTOCOL_VERSION = '2026-07-28';
 
+    /**
+     * @param  array<mixed>  $allowedOrigins
+     */
     public static function isOriginAllowed(Request $request, array $allowedOrigins): bool
     {
         $origin = $request->headers->get('Origin');
@@ -24,13 +27,8 @@ final class McpHeaders
         if ($normalized === null) {
             return false;
         }
-        foreach ($allowedOrigins as $allowed) {
-            if (is_string($allowed) && self::normalizeOrigin($allowed) === $normalized) {
-                return true;
-            }
-        }
 
-        return false;
+        return array_any($allowedOrigins, fn ($allowed): bool => is_string($allowed) && self::normalizeOrigin($allowed) === $normalized);
     }
 
     public static function normalizeOrigin(string $origin): ?string

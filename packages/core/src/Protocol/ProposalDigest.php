@@ -112,7 +112,7 @@ final class ProposalDigest
             $members[(string) $key] = $item;
         }
 
-        $keys = array_map('strval', array_keys($members));
+        $keys = array_map(strval(...), array_keys($members));
         usort($keys, static fn (string $a, string $b): int => strcmp(
             mb_convert_encoding($a, 'UTF-16BE', 'UTF-8'),
             mb_convert_encoding($b, 'UTF-16BE', 'UTF-8'),

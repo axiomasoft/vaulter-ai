@@ -31,6 +31,7 @@ use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
+use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
 
@@ -58,6 +59,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
         private ?CommandWriteCapability $writeCapability = null,
         private ?ChannelChatBridge $channelChat = null,
         private ?RunAuthority $authority = null,
+        private ?WireValidator $validator = null,
     ) {}
 
     public function key(): string
@@ -184,6 +186,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                 writeCapability: $this->writeCapability,
                 scopedCommands: $commands,
                 scopedResourceIds: $scope,
+                validator: $this->validator,
             );
         }
 
@@ -295,7 +298,6 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                 tools: $this->toolsFor($context, $runId, $resourceId !== null ? [$resourceId] : []),
                 config: $this->config,
                 providerConnection: $this->policy->profile($context)->providerConnection,
-                modelName: null,
                 timeoutSeconds: $this->toolTimeout(),
                 priorSteps: $priorSteps,
             );
@@ -427,7 +429,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                 resourceId: $step->resourceId,
                 receiptId: $step->receiptId,
                 compactResult: $response->toArray(),
-                safeError: $passed ? null : ($response->errorCode !== null ? $response->errorCode->value : 'verification_failed'),
+                safeError: $passed ? null : ($response->errorCode->value ?? 'verification_failed'),
                 responseBytes: $response->wireBytes(),
                 latencyMs: max(0, (int) ((hrtime(true) - $startedAt) / 1_000_000)),
             );
@@ -475,13 +477,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             }
         }
 
-        foreach ($expectedResources as $resourceId) {
-            if (! isset($latestCommitByResource[$resourceId])) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any($expectedResources, fn (string $resourceId): bool => ! isset($latestCommitByResource[$resourceId]));
     }
 
     private function canEnqueueAsync(): bool

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Mcp;
 
 use stdClass;
-use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
@@ -36,7 +35,6 @@ final readonly class ToolCatalog
     public function __construct(
         private OfficeCapabilities $capabilities,
         private HostPolicy $policy,
-        private Clock $clock,
         private WireValidator $validator = new WireValidator,
     ) {
         // Early v1 core only exposes withFeatures(). Keep unscoped tools/list working during upgrades.
@@ -80,10 +78,10 @@ final readonly class ToolCatalog
      */
     public function availableToolNames(CallContext $context, array $scopes): array
     {
-        return array_values(array_map(
-            static fn (stdClass $tool): string => (string) ($tool->name ?? ''),
+        return array_map(
+            static fn (stdClass $tool): string => is_string($tool->name ?? null) ? $tool->name : '',
             $this->forContext($context, $scopes),
-        ));
+        );
     }
 
     /**

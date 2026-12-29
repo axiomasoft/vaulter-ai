@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Console;
 
 use Illuminate\Console\Command;
+use Override;
 use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;
 
 /**
@@ -12,12 +13,14 @@ use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;
  */
 final class RotateProviderSecrets extends Command
 {
+    #[Override]
     protected $signature = 'vaulter-ai:secrets:rotate
         {--tenant= : Optional tenant ID filter}
         {--connection= : Optional connection name filter}
         {--key-version= : Target key version to rotate to}
         {--force : Re-encrypt even if already on target key version}';
 
+    #[Override]
     protected $description = 'Rotate encrypted per-tenant AI provider secrets to the active or specified key_version.';
 
     public function handle(DatabaseProviderSecretStore $store): int

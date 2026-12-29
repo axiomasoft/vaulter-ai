@@ -1,0 +1,22 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/searchBoardMatch",
+    "value": {
+      "type": "object",
+      "required": ["kind", "node_id", "snippet"],
+      "properties": {
+        "kind": {"const": "board_node"},
+        "node_id": {"$ref": "#/$defs/id"},
+        "frame_id": {"$ref": "#/$defs/id"},
+        "snippet": {"type": "string", "maxLength": 1024}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchMatch/oneOf/-",
+    "value": {"$ref": "#/$defs/searchBoardMatch"}
+  }
+]

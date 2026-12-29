@@ -57,7 +57,7 @@ final readonly class Verify
             || ! $marker instanceof stdClass || ($marker->generation ?? null) !== $receiptMarker->generation
             || ! is_int($marker->position ?? null) || $marker->position < $receiptMarker->position
             || ($mode === 'at_commit' && $marker->position !== $receiptMarker->position)
-            || ! $this->validator->isValidMessage($response->toStdClass())) {
+            || ! $this->validator->forResourceType($resource->resourceType)->isValidMessage($response->toStdClass())) {
             throw OfficeException::temporarilyUnavailable();
         }
         if ($resource->resourceType === ResourceType::Text && ($result->outcome ?? null) === 'passed') {

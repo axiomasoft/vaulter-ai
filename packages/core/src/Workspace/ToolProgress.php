@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Workspace;
 
+use stdClass;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 
 /**
@@ -180,7 +181,7 @@ final class ToolProgress
      */
     private function normalizeArgs(mixed $arguments): array
     {
-        if ($arguments instanceof \stdClass) {
+        if ($arguments instanceof stdClass) {
             return get_object_vars($arguments);
         }
 
@@ -194,7 +195,7 @@ final class ToolProgress
     private function extractSelector(array $args): array
     {
         $selector = $args['selector'] ?? $args;
-        if ($selector instanceof \stdClass) {
+        if ($selector instanceof stdClass) {
             $selector = get_object_vars($selector);
         }
         if (! is_array($selector)) {
@@ -243,7 +244,7 @@ final class ToolProgress
     private function extractCursor(array $args): ?string
     {
         $selector = $args['selector'] ?? [];
-        if ($selector instanceof \stdClass) {
+        if ($selector instanceof stdClass) {
             $selector = get_object_vars($selector);
         }
         $sources = is_array($selector) ? [$args, $selector] : [$args];

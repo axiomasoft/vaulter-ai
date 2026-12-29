@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Http;
 
 use Generator;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Routing\ResponseFactory;
 use Illuminate\Http\JsonResponse;
@@ -18,6 +19,7 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
+use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
 
@@ -25,11 +27,16 @@ final readonly class ChatWorkspaceController
 {
     public function __construct(
         private WireErrorMapper $errors,
+        private ?ConfigRepository $config = null,
     ) {}
 
     public function open(Request $request, CallContextResolver $resolver, Container $container): JsonResponse
     {
         try {
+            $rawContent = $this->readBoundedBody($request);
+            if ($rawContent === null) {
+                return $this->payloadTooLarge();
+            }
             $context = $this->context($request, $resolver);
             $retention = 259200;
             $resourceId = null;
@@ -38,7 +45,6 @@ final readonly class ChatWorkspaceController
             $provider = null;
             $model = null;
             $consentedRecipient = null;
-            $rawContent = $request->getContent();
             if ($request->isJson() && trim($rawContent) !== '') {
                 $body = json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR);
                 if (! $body instanceof stdClass) {
@@ -126,8 +132,12 @@ final readonly class ChatWorkspaceController
     public function update(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
     {
         try {
+            $rawContent = $this->readBoundedBody($request);
+            if ($rawContent === null) {
+                return $this->payloadTooLarge();
+            }
             $context = $this->context($request, $resolver);
-            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            $body = json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR);
             if (! $body instanceof stdClass) {
                 throw OfficeException::invalidInput();
             }
@@ -193,8 +203,12 @@ final readonly class ChatWorkspaceController
     public function rulesStore(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
     {
         try {
+            $rawContent = $this->readBoundedBody($request);
+            if ($rawContent === null) {
+                return $this->payloadTooLarge();
+            }
             $context = $this->context($request, $resolver);
-            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            $body = json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR);
             if (! $body instanceof stdClass || ! isset($body->body) || ! is_string($body->body)) {
                 throw OfficeException::invalidInput();
             }
@@ -211,8 +225,12 @@ final readonly class ChatWorkspaceController
     public function rulesUpdate(Request $request, CallContextResolver $resolver, Container $container, string $id, string $ruleId): JsonResponse
     {
         try {
+            $rawContent = $this->readBoundedBody($request);
+            if ($rawContent === null) {
+                return $this->payloadTooLarge();
+            }
             $context = $this->context($request, $resolver);
-            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            $body = json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR);
             if (! $body instanceof stdClass) {
                 throw OfficeException::invalidInput();
             }
@@ -242,8 +260,12 @@ final readonly class ChatWorkspaceController
     public function confirmProposal(Request $request, CallContextResolver $resolver, Container $container, string $id, string $proposalId): JsonResponse
     {
         try {
+            $rawContent = $this->readBoundedBody($request);
+            if ($rawContent === null) {
+                return $this->payloadTooLarge();
+            }
             $context = $this->context($request, $resolver);
-            $body = json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR);
+            $body = json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR);
             if (! $body instanceof stdClass || ! isset($body->applied_revision_id) || ! is_string($body->applied_revision_id)) {
                 throw OfficeException::invalidInput();
             }
@@ -308,10 +330,14 @@ final readonly class ChatWorkspaceController
     public function post(Request $request, CallContextResolver $resolver, Container $container, string $id): JsonResponse
     {
         try {
+            $rawContent = $this->readBoundedBody($request);
+            if ($rawContent === null) {
+                return $this->payloadTooLarge();
+            }
             $context = $this->context($request, $resolver);
             // Workspace middleware normalizes the parsed copy of the request body.
             $body = $request->isJson()
-                ? json_decode($request->getContent(), false, 512, JSON_THROW_ON_ERROR)
+                ? json_decode($rawContent, false, 512, JSON_THROW_ON_ERROR)
                 : (object) $request->request->all();
             if (! $body instanceof stdClass) {
                 throw OfficeException::invalidInput();
@@ -360,7 +386,7 @@ final readonly class ChatWorkspaceController
             $chat = $container->make(ChatWorkspace::class);
             $page = $chat->events($context, $id, $cursor);
             if ($request->wantsJson()) {
-                $next = $page === [] ? $cursor : $page[array_key_last($page)]['seq'];
+                $next = $page === [] ? $cursor : array_last($page)['seq'];
 
                 return new JsonResponse(['data' => $page, 'next_cursor' => $next]);
             }
@@ -434,6 +460,58 @@ final readonly class ChatWorkspaceController
     {
         return $resolver->resolve($request)
             ?? throw new OfficeException(ErrorCode::AuthenticationRequired);
+    }
+
+    private function maxBodyBytes(): int
+    {
+        $configured = $this->config?->get('vaulter-ai.chat.max_body_bytes', WireValidator::MAX_HTTP_BODY_BYTES);
+
+        return is_int($configured) && $configured > 0 ? $configured : WireValidator::MAX_HTTP_BODY_BYTES;
+    }
+
+    private function readBoundedBody(Request $request): ?string
+    {
+        $maxBytes = $this->maxBodyBytes();
+        $declared = $request->headers->get('Content-Length');
+        if ($declared !== null && ctype_digit($declared) && (int) $declared > $maxBytes) {
+            return null;
+        }
+
+        if ($request->isJson()) {
+            $body = $request->getContent();
+        } else {
+            $stream = $request->getContent(asResource: true);
+            $body = stream_get_contents($stream, $maxBytes + 1);
+            if ($body === false) {
+                $body = $request->getContent();
+            }
+        }
+
+        if (strlen($body) > $maxBytes) {
+            return null;
+        }
+
+        return $body;
+    }
+
+    private function payloadTooLarge(): JsonResponse
+    {
+        return new JsonResponse([
+            'type' => 'https://vaulter.axiomasoft.dev/problems/payload-too-large',
+            'title' => 'Payload Too Large',
+            'status' => 413,
+            'code' => 'payload_too_large',
+            'detail' => 'Request body exceeds the maximum allowed byte size.',
+            'retryable' => false,
+            'error' => [
+                'code' => 'payload_too_large',
+                'retryable' => false,
+                'next_action' => 'narrow',
+            ],
+        ], 413, [
+            'Content-Type' => 'application/problem+json',
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
     private function error(OfficeException $exception): JsonResponse

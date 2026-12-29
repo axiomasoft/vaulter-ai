@@ -1,0 +1,39 @@
+{
+    "name": "axiomasoft/vaulter-ai-board",
+    "description": "Vaulter AI optional Board adapter: authorized whiteboard/canvas reader, search citations, and human-gated node/edge commands.",
+    "type": "library",
+    "license": "proprietary",
+    "homepage": "https://github.com/axiomasoft/vaulter-ai",
+    "authors": [
+        {
+            "name": "Dmitry Vostrikov",
+            "email": "dv.vostrikov@gmail.com"
+        }
+    ],
+    "require": {
+        "php": ">=8.5 <8.7",
+        "axiomasoft/vaulter-ai-core": "^1.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Vaulter\\Ai\\Board\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Vaulter\\Ai\\Board\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Vaulter\\Ai\\Board\\BoardAiServiceProvider"
+            ]
+        },
+        "branch-alias": {
+            "dev-main": "1.0.x-dev"
+        }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

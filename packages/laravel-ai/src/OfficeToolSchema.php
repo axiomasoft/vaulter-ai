@@ -8,14 +8,38 @@ use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
 
 /**
  * Shared typed JSON Schema definitions for the seven Office SDK v1 operations.
  */
 final class OfficeToolSchema
 {
+    /** @var list<string> */
+    private const array ALL_SELECTORS = [
+        'text_outline',
+        'text_block',
+        'sheet_catalog',
+        'sheet_table',
+        'sheet_range',
+        'pdf_page',
+        'html_section',
+        'slides_outline',
+        'slide_detail',
+        'slide_notes',
+        'board_outline',
+        'board_frame',
+        'mail_folder_list',
+        'mail_thread',
+        'mail_message',
+        'cloud_folder_tree',
+        'cloud_node_meta',
+    ];
+
     /**
      * @param  list<string>|null  $commands
+     * @param  list<string>|null  $resourceTypes
+     * @param  list<string>|null  $selectors
      * @return array<string, Type>
      */
     public static function forOperation(
@@ -24,6 +48,8 @@ final class OfficeToolSchema
         ?ContentProtectionPolicy $protection = null,
         string $modelToolSchema = 'native',
         ?array $commands = null,
+        ?array $resourceTypes = null,
+        ?array $selectors = null,
     ): array {
         $comments = $operation === OfficeOperation::Prepare
             && ($commands === null || in_array('text.add_comment@1', $commands, true));
@@ -37,18 +63,26 @@ final class OfficeToolSchema
             ];
         }
 
+        $allowedResourceTypes = $resourceTypes !== null && $resourceTypes !== []
+            ? array_values(array_unique($resourceTypes))
+            : array_map(static fn (ResourceType $type): string => $type->value, ResourceType::cases());
+
+        $allowedSelectors = $selectors !== null && $selectors !== []
+            ? array_values(array_unique($selectors))
+            : self::ALL_SELECTORS;
+
         $policy = $protection ?? ContentProtectionPolicy::resolve();
         $fields = match ($operation) {
             OfficeOperation::Search => [
                 'query' => $schema->string()->description('Search query string.')->required(),
-                'resource_type' => $schema->string()->enum(['text', 'sheet'])->description('Optional resource type filter.'),
+                'resource_type' => $schema->string()->enum($allowedResourceTypes)->description('Optional resource type filter.'),
                 'limit' => $schema->integer()->min(1)->description('Maximum number of items per page.'),
                 'cursor' => $schema->string()->description('Opaque pagination cursor from a previous search page.'),
             ],
             OfficeOperation::Read => [
                 'resource_id' => $schema->string()->min(1)->description('Target resource identifier.')->required(),
                 'selector' => $schema->object([
-                    'kind' => $schema->string()->enum(['text_outline', 'text_block', 'sheet_catalog', 'sheet_table', 'sheet_range'])->required(),
+                    'kind' => $schema->string()->enum($allowedSelectors)->required(),
                     'query' => $schema->string(),
                     'block_id' => $schema->string()->min(1),
                     'sheet_id' => $schema->string()->min(1),
@@ -57,6 +91,19 @@ final class OfficeToolSchema
                     'fields' => $schema->array()->items($schema->string()->min(1)),
                     'columns' => $schema->array()->items($schema->string()->min(1)),
                     'row_ids' => $schema->array()->items($schema->string()->min(1)),
+                    'page' => $schema->integer()->min(1),
+                    'section_id' => $schema->string()->min(1),
+                    'revision_id' => $schema->string()->min(1),
+                    'selection_id' => $schema->string()->min(1),
+                    'byte_start' => $schema->integer()->min(0),
+                    'byte_end' => $schema->integer()->min(0),
+                    'slide_id' => $schema->string()->min(1),
+                    'frame_id' => $schema->string()->min(1),
+                    'folder_id' => $schema->string()->min(1),
+                    'thread_id' => $schema->string()->min(1),
+                    'message_id' => $schema->string()->min(1),
+                    'node_id' => $schema->string()->min(1),
+                    'depth' => $schema->integer()->min(1)->max(5),
                 ])->description('Typed selector matching the target resource kind.')->required(),
                 'limit' => $schema->integer()->min(1),
                 'cursor' => $schema->string()->min(1),
@@ -86,10 +133,38 @@ final class OfficeToolSchema
                     'scope' => $schema->string()->enum(['fixed_members', 'current_rows']),
                     'destination_column_id' => $schema->string()->min(1),
                     'expression' => $schema->object([
-                        'op' => $schema->string()->enum(['subtract'])->required(),
+                        'op' => $schema->string()->enum(['subtract', 'add'])->required(),
                         'left_column_id' => $schema->string()->min(1)->required(),
                         'right_column_id' => $schema->string()->min(1)->required(),
                     ]),
+                    'slide_id' => $schema->string()->min(1),
+                    'shape_id' => $schema->string()->min(1),
+                    'notes' => $schema->string(),
+                    'title' => $schema->string(),
+                    'layout' => $schema->string(),
+                    'after_slide_id' => $schema->string()->min(1),
+                    'frame_id' => $schema->string()->min(1),
+                    'node_id' => $schema->string()->min(1),
+                    'node_type' => $schema->string()->enum(['sticky', 'shape', 'text', 'frame']),
+                    'label' => $schema->string(),
+                    'x' => $schema->integer(),
+                    'y' => $schema->integer(),
+                    'width' => $schema->integer(),
+                    'height' => $schema->integer(),
+                    'from_node_id' => $schema->string()->min(1),
+                    'to_node_id' => $schema->string()->min(1),
+                    'to' => $schema->array()->items($schema->string()->min(1)),
+                    'cc' => $schema->array()->items($schema->string()->min(1)),
+                    'subject' => $schema->string(),
+                    'folder_id' => $schema->string()->min(1),
+                    'message_id' => $schema->string()->min(1),
+                    'reply_all' => $schema->boolean(),
+                    'name' => $schema->string()->min(1),
+                    'new_name' => $schema->string()->min(1),
+                    ...(! $comments ? [
+                        'body' => $schema->string()->min(1)->max(65536),
+                        'parent_id' => $schema->string()->min(1),
+                    ] : []),
                 ])->description('Command arguments matching office_describe input_schema.'.$commentHint)->required(),
             ],
             OfficeOperation::Commit => [
@@ -150,7 +225,7 @@ final class OfficeToolSchema
     ): string {
         $base = match ($operation) {
             OfficeOperation::Search => 'Search authorized Office resources by query, optional resource_type, limit, and cursor.',
-            OfficeOperation::Read => 'Read an authorized Office resource outline, text block, sheet catalog, or sheet table slice.',
+            OfficeOperation::Read => 'Read an authorized Office resource outline, block, table slice, page, section, slide, frame, mail thread/message, or cloud node.',
             OfficeOperation::Describe => "Describe input schema and verification profile for an allowed command ({$commandsSummary}).",
             OfficeOperation::Prepare => "Prepare a validated mutation proposal for an allowed command ({$commandsSummary}) using a read_token.",
             OfficeOperation::Commit => 'Commit a prepared proposal by proposal_id and digest using the host-managed idempotency step key.',

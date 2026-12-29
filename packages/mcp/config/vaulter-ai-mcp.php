@@ -13,6 +13,6 @@ return [
     'allowed_origins' => [],
     'server_name' => env('VAULTER_AI_MCP_SERVER_NAME', 'vaulter-office'),
     'server_version' => env('VAULTER_AI_MCP_SERVER_VERSION', '0.1.0'),
-    'proposal_route_name' => 'vaulter-ai.office.proposals.show',
+    'proposal_route_name' => 'vaulter-ai.workspace.proposals.show',
     'max_body_bytes' => 1_048_576,
 ];

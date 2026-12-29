@@ -14,9 +14,9 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
-use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
+use Vaulter\Ai\Core\Protocol\SchemaPatchRegistry;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
 /**
@@ -32,6 +32,7 @@ final readonly class Read
         private ConfigRepository $config,
         private ?HostPolicy $policy = null,
         private ?ReadPhaseObserver $observer = null,
+        private ?SchemaPatchRegistry $patches = null,
     ) {}
 
     public function handle(CallContext $context, OfficeRequest $request): OfficeResponse
@@ -93,19 +94,16 @@ final readonly class Read
         }
 
         $kind = $selector->kind ?? null;
-        $additionalSelectorResourceType = match ($kind) {
-            'sheet_range' => ResourceType::Sheet,
-            'pdf_page' => ResourceType::Pdf,
-            'html_section' => ResourceType::Html,
-            default => null,
-        };
-        if ($additionalSelectorResourceType !== null && $entry->resourceType === $additionalSelectorResourceType) {
-            $profile = $this->policy?->profile($context);
-            $profileAllows = $profile === null || in_array($kind, $profile->additionalReadSelectors, true);
-            $readerAllows = $reader instanceof ListsAdditionalReadSelectors
-                && in_array($kind, $reader->additionalSelectors($context, $entry), true);
-            if (! $profileAllows || ! $readerAllows) {
-                throw OfficeException::unsupportedContent("{$kind} is not enabled for this profile or resource.");
+        if (is_string($kind)) {
+            $patches = $this->patches ?? SchemaPatchRegistry::withBuiltIns();
+            if ($patches->isOptInSelector($entry->resourceType, $kind)) {
+                $profile = $this->policy?->profile($context);
+                $profileAllows = $profile === null || in_array($kind, $profile->additionalReadSelectors, true);
+                $readerAllows = $reader instanceof ListsAdditionalReadSelectors
+                    && in_array($kind, $reader->additionalSelectors($context, $entry), true);
+                if (! $profileAllows || ! $readerAllows) {
+                    throw OfficeException::unsupportedContent("{$kind} is not enabled for this profile or resource.");
+                }
             }
         }
 

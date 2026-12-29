@@ -1,0 +1,22 @@
+[
+  {
+    "op": "add",
+    "path": "/$defs/searchSlidesMatch",
+    "value": {
+      "type": "object",
+      "required": ["kind", "slide_id", "snippet"],
+      "properties": {
+        "kind": {"const": "slides_slide"},
+        "slide_id": {"$ref": "#/$defs/id"},
+        "shape_id": {"$ref": "#/$defs/id"},
+        "snippet": {"type": "string", "maxLength": 1024}
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "op": "add",
+    "path": "/$defs/searchMatch/oneOf/-",
+    "value": {"$ref": "#/$defs/searchSlidesMatch"}
+  }
+]

@@ -11,6 +11,8 @@ use Laravel\Ai\Contracts\Tool;
 use Laravel\Ai\Tools\Request;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
+use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
+use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -20,6 +22,7 @@ use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\Runs;
@@ -63,6 +66,7 @@ final readonly class OfficeTool implements Tool
         private ?CommandWriteCapability $writeCapability = null,
         private ?array $scopedCommands = null,
         private ?array $scopedResourceIds = null,
+        private ?WireValidator $validator = null,
     ) {}
 
     public function name(): string
@@ -88,12 +92,16 @@ final readonly class OfficeTool implements Tool
      */
     public function schema(JsonSchema $schema): array
     {
+        [$resourceTypes, $selectors] = $this->activeResourceTypesAndSelectors();
+
         return OfficeToolSchema::forOperation(
             $this->operation,
             $schema,
             ContentProtectionPolicy::resolve($this->context),
             $this->profile->modelToolSchema,
             $this->scopedCommands ?? $this->profile->commands,
+            $resourceTypes,
+            $selectors,
         );
     }
 
@@ -105,12 +113,17 @@ final readonly class OfficeTool implements Tool
             && in_array($this->operation, [OfficeOperation::Read, OfficeOperation::Prepare], true)) {
             try {
                 $encoded = json_encode($rawArgs, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-                $features = [...$this->profile->additionalReadSelectors, ...$this->profile->commands];
+                [, $activeSelectors] = $this->activeResourceTypesAndSelectors();
+                $features = array_values(array_unique([
+                    ...($activeSelectors ?? []),
+                    ...$this->profile->additionalReadSelectors,
+                    ...$this->profile->commands,
+                ]));
                 $decodedJson = ModelToolArguments::decode(
                     $this->operation,
                     $this->profile->modelToolSchema,
                     $encoded,
-                    new WireValidator,
+                    $this->validator ?? new WireValidator,
                     $features,
                 );
                 $decoded = json_decode($decodedJson, true, 512, JSON_THROW_ON_ERROR);
@@ -279,6 +292,51 @@ final readonly class OfficeTool implements Tool
             responseBytes: $response->wireBytes(),
             latencyMs: max(0, (int) ((hrtime(true) - $startedAt) / 1_000_000)),
         );
+    }
+
+    /**
+     * @return array{0: list<string>|null, 1: list<string>|null}
+     */
+    private function activeResourceTypesAndSelectors(): array
+    {
+        if ($this->registry === null) {
+            return [null, null];
+        }
+
+        $resourceTypes = [];
+        $selectors = [];
+        foreach (ResourceType::cases() as $type) {
+            $reader = $this->registry->reader($type);
+            if ($reader === null) {
+                continue;
+            }
+            $typeSelectors = [];
+            if ($reader instanceof ListsReadSelectors) {
+                $typeSelectors = $reader->baseSelectors($this->context);
+            } elseif ($type === ResourceType::Text) {
+                $typeSelectors = ['text_outline', 'text_block'];
+            } elseif ($type === ResourceType::Sheet) {
+                $typeSelectors = ['sheet_catalog', 'sheet_table'];
+            }
+            if ($reader instanceof ListsAdditionalReadSelectors) {
+                foreach ($reader->additionalSelectors($this->context) as $additional) {
+                    if (in_array($additional, $this->profile->additionalReadSelectors, true)) {
+                        $typeSelectors[] = $additional;
+                    }
+                }
+            }
+            if ($typeSelectors !== []) {
+                $resourceTypes[] = $type->value;
+                foreach ($typeSelectors as $sel) {
+                    $selectors[] = $sel;
+                }
+            }
+        }
+
+        return [
+            $resourceTypes !== [] ? array_values(array_unique($resourceTypes)) : null,
+            $selectors !== [] ? array_values(array_unique($selectors)) : null,
+        ];
     }
 
     /**

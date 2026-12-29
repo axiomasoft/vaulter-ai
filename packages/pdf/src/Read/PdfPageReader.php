@@ -14,19 +14,22 @@ use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Pdf\Contracts\PdfPageSource;
 
 /**
  * Optional read-only ResourceReader for authorized PDF page selections.
- * Enforces page >= 1, revision_id, selection_id scope binding (resource, subject, page, revision),
- * and never triggers external OCR on empty text pages.
+ * Enforces page >= 1, revision_id, selection_id, tenant_id scope binding
+ * (resource, tenant, subject, page, revision, selection), and never triggers external OCR on empty text pages.
  */
 final readonly class PdfPageReader implements ListsAdditionalReadSelectors, ResourceReader
 {
     /**
-     * @param  (Closure(CallContext, ResourceEntry, int, string, string): ?array{
+     * @param  PdfPageSource|(Closure(CallContext, ResourceEntry, int, string, string): ?array{
      *     text?: string,
      *     revision_id?: string,
      *     page?: int,
+     *     selection_id?: string,
+     *     tenant_id?: string,
      *     subject?: string,
      *     resource_id?: string,
      *     truncated?: bool,
@@ -37,7 +40,7 @@ final readonly class PdfPageReader implements ListsAdditionalReadSelectors, Reso
      * })|null  $selectionResolver
      */
     public function __construct(
-        private ?Closure $selectionResolver = null,
+        private PdfPageSource|Closure|null $selectionResolver = null,
     ) {}
 
     public function resourceType(): ResourceType
@@ -50,7 +53,7 @@ final readonly class PdfPageReader implements ListsAdditionalReadSelectors, Reso
      */
     public function additionalSelectors(CallContext $context, ?ResourceEntry $resource = null): array
     {
-        return ['pdf_page'];
+        return $this->selectionResolver !== null ? ['pdf_page'] : [];
     }
 
     public function read(
@@ -92,7 +95,9 @@ final readonly class PdfPageReader implements ListsAdditionalReadSelectors, Reso
             throw OfficeException::unsupportedContent('No PDF selection resolver is configured.');
         }
 
-        $resolved = ($this->selectionResolver)($context, $resource, $page, $revisionId, $selectionId);
+        $resolved = $this->selectionResolver instanceof PdfPageSource
+            ? $this->selectionResolver->readPage($context, $resource, $page, $revisionId, $selectionId)
+            : ($this->selectionResolver)($context, $resource, $page, $revisionId, $selectionId);
         if ($resolved === null || ! isset($resolved['resource_id'], $resolved['subject'], $resolved['revision_id'], $resolved['text'], $resolved['page'])) {
             throw OfficeException::resourceUnavailable();
         }
@@ -102,6 +107,8 @@ final readonly class PdfPageReader implements ListsAdditionalReadSelectors, Reso
             || $resolved['subject'] !== $context->effectiveSubject
             || $resolved['page'] !== $page
             || $resolved['revision_id'] !== $revisionId
+            || (array_key_exists('selection_id', $resolved) && $resolved['selection_id'] !== $selectionId)
+            || (array_key_exists('tenant_id', $resolved) && $resolved['tenant_id'] !== $context->tenantId)
         ) {
             throw OfficeException::resourceUnavailable();
         }

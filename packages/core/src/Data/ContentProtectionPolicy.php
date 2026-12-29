@@ -172,13 +172,7 @@ final readonly class ContentProtectionPolicy implements JsonSerializable
             return true;
         }
 
-        foreach ([...$this->hiddenTypes, ...$this->readOnlyTypes] as $type) {
-            if (! in_array($type, ['paragraph', 'heading'], true)) {
-                return true;
-            }
-        }
-
-        return false;
+        return array_any([...$this->hiddenTypes, ...$this->readOnlyTypes], fn (string $type): bool => ! in_array($type, ['paragraph', 'heading'], true));
     }
 
     /**

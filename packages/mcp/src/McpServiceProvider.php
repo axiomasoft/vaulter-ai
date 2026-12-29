@@ -30,7 +30,6 @@ final class McpServiceProvider extends ServiceProvider
             __DIR__.'/../config/vaulter-ai-mcp.php' => $this->app->configPath('vaulter-ai-mcp.php'),
         ], 'vaulter-ai-mcp-config');
 
-        /** @var ConfigRepository $config */
         $config = $this->app->make(ConfigRepository::class);
         if ($config->get('vaulter-ai-mcp.enabled') === true) {
             $this->loadRoutesFrom(__DIR__.'/../routes/mcp.php');

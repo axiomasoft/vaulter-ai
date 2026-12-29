@@ -370,3 +370,17 @@ test('AI01 LaravelOfficeExecutor catalogVersion changes across policy revisions'
     $v2 = $executor->catalogVersion($fixture->context, resourceIds: [$fixture->node->id]);
     expect($v1)->not->toBe($v2);
 });
+
+test('OfficeToolSchema includes add alongside subtract and projects active selectors and resource types', function (): void {
+    $factory = new JsonSchemaTypeFactory;
+    $prepareSchema = (new ObjectSchema(OfficeToolSchema::forOperation(OfficeOperation::Prepare, $factory)))->toSchema();
+    $opEnum = $prepareSchema['properties']['arguments']['properties']['expression']['properties']['op']['enum'] ?? [];
+    expect($opEnum)->toEqualCanonicalizing(['subtract', 'add']);
+
+    $searchSchema = (new ObjectSchema(OfficeToolSchema::forOperation(OfficeOperation::Search, $factory)))->toSchema();
+    expect($searchSchema['properties']['resource_type']['enum'] ?? [])->toContain('text', 'sheet', 'pdf', 'html', 'slides', 'board', 'mail', 'cloud');
+
+    $readSchema = (new ObjectSchema(OfficeToolSchema::forOperation(OfficeOperation::Read, $factory)))->toSchema();
+    expect($readSchema['properties']['selector']['properties']['kind']['enum'] ?? [])
+        ->toContain('pdf_page', 'html_section', 'slides_outline', 'board_outline', 'mail_folder_list', 'cloud_folder_tree');
+});

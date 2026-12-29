@@ -30,12 +30,15 @@ use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Operations\Commit;
+use Vaulter\Ai\Core\Persistence\CompositeResourceDirectory;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatTools;
+use Vaulter\Ai\Html\Read\HtmlSectionReader;
+use Vaulter\Ai\Pdf\Read\PdfPageReader;
 use Vaulter\Ai\Tests\Support\InMemoryResourceDirectory;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -460,4 +463,104 @@ test('AI01 host-capabilities fixture keeps D1 and D2 isolated in both orders and
     $v1 = $caps->catalogVersion($caps->forResource($ctx, 'D1'), 'rev-1');
     $v2 = $caps->catalogVersion($caps->forResource($ctx, 'D1'), 'rev-2');
     expect($v1)->not->toBe($v2);
+});
+
+test('OfficeCapabilities only advertises pdf_page and html_section when enabled in profile and backed by an active reader', function (): void {
+    $directory = new InMemoryResourceDirectory;
+    $pdf = new ResourceEntry('pdf-1', ResourceType::Pdf, 'Spec.pdf', 'read_only');
+    $html = new ResourceEntry('html-1', ResourceType::Html, 'Terms.html', 'read_only');
+    $directory->put('61', 'default', 'user/1', $pdf, ['view']);
+    $directory->put('61', 'default', 'user/1', $html, ['view']);
+    app()->instance(ResourceDirectory::class, $directory);
+
+    $registry = $this->freshRegistry();
+    $registry->registerReader(new PdfPageReader(static fn (): array => [
+        'text' => 'Page 1',
+        'revision_id' => 'r1',
+        'page' => 1,
+        'subject' => 'user/1',
+        'resource_id' => 'pdf-1',
+    ]));
+    $registry->registerReader(new HtmlSectionReader(static fn (): array => [
+        'text' => 'Terms',
+        'revision_id' => 'r1',
+        'section_id' => 's1',
+        'subject' => 'user/1',
+        'resource_id' => 'html-1',
+    ]));
+
+    config()->set('vaulter-ai.profiles.no_optin', [
+        'executor' => 'laravel-ai',
+        'approval' => 'human',
+        'commands' => [],
+        'additional_read_selectors' => [],
+    ]);
+    config()->set('vaulter-ai.profiles.with_optin', [
+        'executor' => 'laravel-ai',
+        'approval' => 'human',
+        'commands' => [],
+        'additional_read_selectors' => ['pdf_page', 'html_section'],
+    ]);
+
+    $caps = $this->app->make(OfficeCapabilities::class);
+    $office = $this->app->make(Office::class);
+
+    $disabledCtx = new CallContext('61', 'default', 'user/1', 'no_optin', '1');
+    expect($caps->forResource($disabledCtx, 'pdf-1')['selectors'])->toBe([])
+        ->and($caps->forResource($disabledCtx, 'pdf-1')['operations'])->not->toContain('office.read')
+        ->and($caps->forResource($disabledCtx, 'html-1')['selectors'])->toBe([])
+        ->and($caps->forProfile($disabledCtx)['selectors'])->toBe([]);
+
+    // Matches Read.php: reading pdf_page when disabled in profile rejects with unsupported_content.
+    $deniedRead = $office->handle($disabledCtx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => 'pdf-1',
+        'selector' => (object) ['kind' => 'pdf_page', 'page' => 1, 'revision_id' => 'r1', 'selection_id' => 'sel-1'],
+    ]));
+    expect($deniedRead->ok)->toBeFalse()
+        ->and($deniedRead->errorCode)->toBe(ErrorCode::UnsupportedContent);
+
+    $enabledCtx = new CallContext('61', 'default', 'user/1', 'with_optin', '1');
+    expect($caps->forResource($enabledCtx, 'pdf-1')['selectors'])->toBe(['pdf_page'])
+        ->and($caps->forResource($enabledCtx, 'pdf-1')['operations'])->toContain('office.read')
+        ->and($caps->forResource($enabledCtx, 'html-1')['selectors'])->toBe(['html_section']);
+
+    $allowedRead = $office->handle($enabledCtx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => 'pdf-1',
+        'selector' => (object) ['kind' => 'pdf_page', 'page' => 1, 'revision_id' => 'r1', 'selection_id' => 'sel-1'],
+    ]));
+    expect($allowedRead->ok)->toBeTrue();
+});
+
+test('CompositeResourceDirectory merges candidates, deduplicates IDs, and short-circuits batch ACL lookups', function (): void {
+    $ctx = new CallContext('t1', 'p1', 'user/1');
+    $docs = new InMemoryResourceDirectory;
+    $mail = new InMemoryResourceDirectory;
+    $docs->put('t1', 'p1', 'user/1', new ResourceEntry('doc-1', ResourceType::Text, 'Contract'), ['view', 'edit']);
+    $mail->put('t1', 'p1', 'user/1', new ResourceEntry('mb-1', ResourceType::Mail, 'Contract Thread'), ['view']);
+    $mail->put('t1', 'p1', 'user/1', new ResourceEntry('doc-1', ResourceType::Mail, 'Duplicate Shadow'), ['view']);
+
+    $composite = new CompositeResourceDirectory([$docs, $mail]);
+    $candidates = $composite->searchCandidates($ctx, 'Contract', null, 10);
+    expect(array_map(static fn (ResourceEntry $e): string => $e->resourceId, $candidates))->toBe(['doc-1', 'mb-1'])
+        ->and($candidates[0]->resourceType)->toBe(ResourceType::Text)
+        ->and($composite->findAccessible($ctx, 'mb-1')?->resourceType)->toBe(ResourceType::Mail)
+        ->and(array_keys($composite->filterAccessible($ctx, ['doc-1', 'mb-1', 'missing'])))->toEqualCanonicalizing(['doc-1', 'mb-1']);
+});
+
+test('ChatWorkspaceController rejects oversized request bodies with HTTP 413 RFC 9457 problem+json', function (): void {
+    config()->set('vaulter-ai.chat.max_body_bytes', 256);
+    bindCapabilitiesDirectory($this);
+
+    $hugePayload = json_encode(['resource_ids' => ['doc-1'], 'padding' => str_repeat('x', 512)], JSON_THROW_ON_ERROR);
+    $res = $this->withHeaders([
+        'Authorization' => 'Bearer editor-token',
+        'Accept' => 'application/json',
+        'Content-Type' => 'application/json',
+    ])->call('POST', '/office/chat/sessions', [], [], [], [], $hugePayload);
+
+    $res->assertStatus(413)
+        ->assertHeader('Content-Type', 'application/problem+json')
+        ->assertJsonPath('status', 413)
+        ->assertJsonPath('code', 'payload_too_large');
+    expect($res->headers->get('Cache-Control'))->toContain('no-store');
 });

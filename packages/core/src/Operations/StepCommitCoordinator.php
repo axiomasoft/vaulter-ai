@@ -82,9 +82,7 @@ final readonly class StepCommitCoordinator
             ];
         }
 
-        $initialCommandId = $existingRoute !== null
-            ? $existingRoute->commandId
-            : ($preferredCommandId !== null && $preferredCommandId !== '' ? $preferredCommandId : 'cmd-'.Str::uuid7());
+        $initialCommandId = $existingRoute->commandId ?? ($preferredCommandId !== null && $preferredCommandId !== '' ? $preferredCommandId : 'cmd-'.Str::uuid7());
 
         if ($existingRoute === null) {
             $routeByCommand = $this->routes->find(new CommandScope($context, $resourceId, $initialCommandId));
@@ -112,7 +110,7 @@ final readonly class StepCommitCoordinator
         }
 
         $proposal = $this->proposals->find($context, $resourceId, $proposalId);
-        $ownerKey = $proposal !== null ? $proposal->plan->ownerKey : '';
+        $ownerKey = $proposal->plan->ownerKey ?? '';
 
         try {
             $step = $this->runs->beginCommitStep(
@@ -343,9 +341,9 @@ final readonly class StepCommitCoordinator
                     state: 'finished',
                     receiptId: $receiptId,
                     compactResult: $compact,
-                    clearSafeError: true,
                     responseBytes: $statusResponse->wireBytes(),
                     latencyMs: $this->elapsedMs($startedAt),
+                    clearSafeError: true,
                 );
 
                 return [
@@ -464,9 +462,9 @@ final readonly class StepCommitCoordinator
                 state: $stepState,
                 receiptId: $receiptId,
                 compactResult: $this->decodeResult($commitResponse),
-                clearSafeError: true,
                 responseBytes: $commitResponse->wireBytes(),
                 latencyMs: $this->elapsedMs($startedAt),
+                clearSafeError: true,
             );
 
             return ['step' => $updated, 'response' => $commitResponse];

@@ -35,6 +35,10 @@ final readonly class OfficeCoreSchema
 
     private const string RANGE_TOKEN_KINDS = self::LEGACY_TOKEN_KINDS.",'sheet_range'";
 
+    private const string LEGACY_RESOURCE_TYPES = "'text','sheet'";
+
+    private const string EXPANDED_RESOURCE_TYPES = "'text','sheet','pdf','html','slides','board','mail','cloud'";
+
     public function __construct(
         private OfficeDatabase $db,
     ) {}
@@ -476,6 +480,208 @@ final readonly class OfficeCoreSchema
             return;
         }
         $this->migrateRangeTokens(allow: false);
+    }
+
+    public function expandOfficeTypesAndSelectors(): void
+    {
+        $this->db->transaction(function (): void {
+            $conn = $this->db->connection();
+            $readTokens = $this->q(self::READ_TOKENS);
+            $searchItems = $this->q('ai_search_items');
+            $searchPages = $this->q('ai_search_pages');
+
+            if ($conn->getDriverName() === 'pgsql') {
+                $conn->statement("LOCK TABLE {$readTokens} IN ACCESS EXCLUSIVE MODE");
+                $conn->statement("LOCK TABLE {$searchItems} IN ACCESS EXCLUSIVE MODE");
+
+                $this->replacePostgresSingleColumnCheck(
+                    $conn,
+                    $readTokens,
+                    'selector_kind',
+                    'ALTER COLUMN selector_kind TYPE varchar(64)',
+                    'octet_length(selector_kind) BETWEEN 1 AND 64',
+                );
+                $this->replacePostgresSingleColumnCheck(
+                    $conn,
+                    $searchItems,
+                    'resource_type',
+                    'ALTER COLUMN resource_type TYPE varchar(32)',
+                    'resource_type IN ('.self::EXPANDED_RESOURCE_TYPES.')',
+                );
+
+                return;
+            }
+
+            if ($conn->getDriverName() !== 'sqlite') {
+                throw new RuntimeException('Office schema expansion requires PostgreSQL or SQLite.');
+            }
+
+            $this->rebuildSqliteExpandedReadTokens($conn, $readTokens, widened: true);
+            $this->rebuildSqliteSearchItems($conn, $searchItems, $searchPages, self::EXPANDED_RESOURCE_TYPES);
+        });
+    }
+
+    public function revertOfficeTypesAndSelectors(): void
+    {
+        $this->db->transaction(function (): void {
+            $conn = $this->db->connection();
+            $readTokens = $this->q(self::READ_TOKENS);
+            $searchItems = $this->q('ai_search_items');
+            $searchPages = $this->q('ai_search_pages');
+
+            if ($conn->getDriverName() === 'pgsql') {
+                $conn->statement("LOCK TABLE {$readTokens} IN ACCESS EXCLUSIVE MODE");
+                $conn->statement("LOCK TABLE {$searchItems} IN ACCESS EXCLUSIVE MODE");
+
+                if ($this->db->query(self::READ_TOKENS)->whereNotIn('selector_kind', ['text_outline', 'text_block', 'sheet_catalog', 'sheet_table', 'sheet_range'])->exists()) {
+                    throw new RuntimeException('Cannot downgrade selector_kind while extended read tokens exist.');
+                }
+                if ($this->db->query('ai_search_items')->whereNotIn('resource_type', ['text', 'sheet'])->exists()) {
+                    throw new RuntimeException('Cannot downgrade resource_type while extended search items exist.');
+                }
+
+                $this->replacePostgresSingleColumnCheck(
+                    $conn,
+                    $readTokens,
+                    'selector_kind',
+                    'ALTER COLUMN selector_kind TYPE varchar(16)',
+                    'selector_kind IN ('.self::RANGE_TOKEN_KINDS.')',
+                );
+                $this->replacePostgresSingleColumnCheck(
+                    $conn,
+                    $searchItems,
+                    'resource_type',
+                    'ALTER COLUMN resource_type TYPE varchar(8)',
+                    'resource_type IN ('.self::LEGACY_RESOURCE_TYPES.')',
+                );
+
+                return;
+            }
+
+            if ($conn->getDriverName() !== 'sqlite') {
+                throw new RuntimeException('Office schema downgrade requires PostgreSQL or SQLite.');
+            }
+
+            if ($conn->getSchemaBuilder()->hasTable($this->db->table(self::READ_TOKENS))) {
+                if ($this->db->query(self::READ_TOKENS)->whereNotIn('selector_kind', ['text_outline', 'text_block', 'sheet_catalog', 'sheet_table', 'sheet_range'])->exists()) {
+                    throw new RuntimeException('Cannot downgrade selector_kind while extended read tokens exist.');
+                }
+                $this->rebuildSqliteExpandedReadTokens($conn, $readTokens, widened: false);
+            }
+            if ($conn->getSchemaBuilder()->hasTable($this->db->table('ai_search_items'))) {
+                if ($this->db->query('ai_search_items')->whereNotIn('resource_type', ['text', 'sheet'])->exists()) {
+                    throw new RuntimeException('Cannot downgrade resource_type while extended search items exist.');
+                }
+                $this->rebuildSqliteSearchItems($conn, $searchItems, $searchPages, self::LEGACY_RESOURCE_TYPES);
+            }
+        });
+    }
+
+    private function replacePostgresSingleColumnCheck(
+        Connection $conn,
+        string $table,
+        string $column,
+        string $alterTypeSql,
+        string $checkSql,
+    ): void {
+        $checks = $conn->select(<<<'SQL'
+            SELECT pg_catalog.quote_ident(c.conname) AS name
+            FROM pg_catalog.pg_constraint c
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid
+            WHERE c.conrelid = pg_catalog.to_regclass(?)
+              AND c.contype = 'c'
+              AND a.attname = ? AND c.conkey = ARRAY[a.attnum]
+            SQL, [$table, $column], useReadPdo: false);
+
+        $dropClauses = [];
+        $constraintName = null;
+        foreach ($checks as $check) {
+            if (is_object($check) && is_string($check->name ?? null)) {
+                $constraintName ??= $check->name;
+                $dropClauses[] = "DROP CONSTRAINT {$check->name}";
+            }
+        }
+        $constraintName ??= $this->db->connection()->getQueryGrammar()->wrap($column.'_check');
+
+        $clauses = [...$dropClauses, $alterTypeSql, "ADD CONSTRAINT {$constraintName} CHECK ({$checkSql})"];
+        $conn->statement("ALTER TABLE {$table} ".implode(', ', $clauses));
+    }
+
+    private function rebuildSqliteExpandedReadTokens(Connection $conn, string $table, bool $widened): void
+    {
+        $physical = $conn->getTablePrefix().$this->db->table(self::READ_TOKENS);
+        $hasHostRev = $conn->getSchemaBuilder()->hasColumn($this->db->table(self::READ_TOKENS), 'host_policy_revision');
+        $schemaObjects = $conn->select(
+            "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name",
+            [$physical],
+            useReadPdo: false,
+        );
+
+        $temporary = $this->q('ai_read_tokens_expanded_upgrade');
+        $selectorCheck = $widened
+            ? 'length(CAST(selector_kind AS BLOB)) BETWEEN 1 AND 64'
+            : 'selector_kind IN ('.self::RANGE_TOKEN_KINDS.')';
+        $hostRevColumn = $hasHostRev ? ",\n            host_policy_revision text" : '';
+        $columns = 'token_hash, tenant_id, project_scope, effective_subject, resource_id, selector_kind, '
+            .'source_generation, source_position, schema_revision, complete_scope, issued_at, expires_at, '
+            .'key_id, encrypted_selector_dependencies'.($hasHostRev ? ', host_policy_revision' : '');
+
+        $conn->statement(<<<SQL
+        CREATE TABLE {$temporary} (
+            token_hash blob PRIMARY KEY CHECK (length(CAST(token_hash AS BLOB)) = 32),
+            tenant_id text NOT NULL CHECK (length(CAST(tenant_id AS BLOB)) BETWEEN 1 AND 255),
+            project_scope text NOT NULL CHECK (length(CAST(project_scope AS BLOB)) BETWEEN 1 AND 255),
+            effective_subject text NOT NULL CHECK (length(CAST(effective_subject AS BLOB)) BETWEEN 1 AND 255),
+            resource_id text NOT NULL CHECK (length(CAST(resource_id AS BLOB)) BETWEEN 1 AND 255),
+            selector_kind text NOT NULL CHECK ({$selectorCheck}),
+            source_generation integer NOT NULL CHECK (source_generation BETWEEN 0 AND 9007199254740991),
+            source_position integer NOT NULL CHECK (source_position BETWEEN 0 AND 9007199254740991),
+            schema_revision text NOT NULL CHECK (schema_revision <> ''),
+            complete_scope integer NOT NULL,
+            issued_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            expires_at text NOT NULL CHECK (expires_at > issued_at),
+            key_id text NOT NULL CHECK (key_id <> ''),
+            encrypted_selector_dependencies blob NOT NULL CHECK (length(CAST(encrypted_selector_dependencies AS BLOB)) > 0){$hostRevColumn}
+        )
+        SQL);
+        $conn->statement("INSERT INTO {$temporary} ({$columns}) SELECT {$columns} FROM {$table}");
+        $conn->statement("DROP TABLE {$table}");
+        $conn->statement("ALTER TABLE {$temporary} RENAME TO {$table}");
+        foreach ($schemaObjects as $object) {
+            if (is_object($object) && is_string($object->sql ?? null)) {
+                $conn->statement($object->sql);
+            }
+        }
+    }
+
+    private function rebuildSqliteSearchItems(Connection $conn, string $table, string $searchPages, string $resourceTypes): void
+    {
+        $physical = $conn->getTablePrefix().$this->db->table('ai_search_items');
+        $schemaObjects = $conn->select(
+            "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name",
+            [$physical],
+            useReadPdo: false,
+        );
+
+        $temporary = $this->q('ai_search_items_expanded_upgrade');
+        $conn->statement(<<<SQL
+        CREATE TABLE {$temporary} (
+            snapshot_id text NOT NULL REFERENCES {$searchPages}(snapshot_id) ON DELETE CASCADE,
+            ordinal integer NOT NULL CHECK (ordinal >= 0),
+            resource_id text NOT NULL CHECK (length(CAST(resource_id AS BLOB)) BETWEEN 1 AND 255),
+            resource_type text NOT NULL CHECK (resource_type IN ({$resourceTypes})),
+            PRIMARY KEY (snapshot_id, ordinal),
+            UNIQUE (snapshot_id, resource_id)
+        )
+        SQL);
+        $conn->statement("INSERT INTO {$temporary} (snapshot_id, ordinal, resource_id, resource_type) SELECT snapshot_id, ordinal, resource_id, resource_type FROM {$table}");
+        $conn->statement("DROP TABLE {$table}");
+        $conn->statement("ALTER TABLE {$temporary} RENAME TO {$table}");
+        foreach ($schemaObjects as $object) {
+            if (is_object($object) && is_string($object->sql ?? null)) {
+                $conn->statement($object->sql);
+            }
+        }
     }
 
     private function migrateRangeTokens(bool $allow): void

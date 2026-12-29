@@ -11,6 +11,7 @@ use Vaulter\Ai\Core\Contracts\SearchCitationProvider;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Html\Contracts\HtmlSectionSource;
 
 /**
  * Supplies normalized `html_section` search match citations for authorized HTML resources.
@@ -23,10 +24,10 @@ final readonly class HtmlCitations implements SearchCitationProvider
     public const int MAX_SNIPPET_LENGTH = 1024;
 
     /**
-     * @param  (Closure(CallContext, ResourceEntry, string): list<mixed>)|null  $resolver
+     * @param  HtmlSectionSource|(Closure(CallContext, ResourceEntry, string): list<mixed>)|null  $resolver
      */
     public function __construct(
-        private ?Closure $resolver = null,
+        private HtmlSectionSource|Closure|null $resolver = null,
     ) {}
 
     /**
@@ -48,7 +49,9 @@ final readonly class HtmlCitations implements SearchCitationProvider
             }
 
             try {
-                $rawMatches = ($this->resolver)($context, $entry, $trimmed);
+                $rawMatches = $this->resolver instanceof HtmlSectionSource
+                    ? $this->resolver->searchCitations($context, $entry, $trimmed)
+                    : ($this->resolver)($context, $entry, $trimmed);
             } catch (Throwable) {
                 continue;
             }

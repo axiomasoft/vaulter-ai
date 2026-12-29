@@ -1,12 +1,14 @@
 import type { ResourceCapabilities } from './types'
 
-const knownCommands = [
-  'text.replace_exact@1', 'text.insert_block@1', 'text.delete_block@1', 'text.add_comment@1',
-  'sheet.fill_formula@1', 'sheet.fill_formula@2',
-]
+const SUPPORTED_OFFICE_COMMAND_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*@(?:1|2)$/
 
-/** Only offer exact versions supported on both sides. Reading is independent of draft support. */
-export function availableCommands(caps: ResourceCapabilities, supported: readonly string[] = knownCommands): string[] {
+/**
+ * Resolve actionable commands from server capabilities.
+ * When `supported` is provided, only exact command versions present in `supported` are offered.
+ * Otherwise, any valid Office SDK v1/v2 versioned domain command (`domain.action@1` / `@2`)
+ * advertised by the server is accepted without hardcoding adapter command lists.
+ */
+export function availableCommands(caps: ResourceCapabilities, supported?: readonly string[]): string[] {
   if (
     caps.version !== 1 || caps.read_only || caps.unavailable_reason
     || (caps.write_mode !== undefined && !['snapshot', 'journal'].includes(caps.write_mode))
@@ -16,7 +18,10 @@ export function availableCommands(caps: ResourceCapabilities, supported: readonl
   ) {
     return []
   }
-  return caps.commands.filter((name) => supported.includes(name))
+  if (supported !== undefined) {
+    return caps.commands.filter((name) => supported.includes(name))
+  }
+  return caps.commands.filter((name) => typeof name === 'string' && SUPPORTED_OFFICE_COMMAND_RE.test(name))
 }
 
 /** Deterministic cache key bound to capability shape, resource type/mode, and sorted entries. */

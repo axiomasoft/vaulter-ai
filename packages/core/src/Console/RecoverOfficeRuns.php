@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Console;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Query\Builder;
+use Override;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
@@ -16,8 +17,10 @@ use Vaulter\Ai\Core\Persistence\QueryRecord;
 
 final class RecoverOfficeRuns extends Command
 {
+    #[Override]
     protected $signature = 'office:recover-runs {--limit=100 : Maximum expired leases per table}';
 
+    #[Override]
     protected $description = 'Release expired Office worker leases and queue recovery';
 
     public function handle(OfficeDatabase $db, Clock $clock, Dispatcher $bus): int

@@ -479,8 +479,12 @@ async function handleDecide(payload: { proposalId: string; digest: string; appro
           <span>{{ m.documentLabel }} <code>{{ visibleSelection.resource_id }}</code> · {{ m.blockLabel }} <code>{{ visibleSelection.block_id }}</code></span>
           <span v-if="visibleSelection.excerpt" data-testid="chat-selection-excerpt"> — «{{ visibleSelection.excerpt }}»</span>
         </template>
-        <template v-else>
+        <template v-else-if="visibleSelection.kind === 'sheet_range' || visibleSelection.kind === 'sheet_table'">
           <span>{{ m.sheetLabel }} <code>{{ visibleSelection.resource_id }}</code> · {{ m.tabLabel }} <code>{{ visibleSelection.sheet_id }}</code></span>
+        </template>
+        <template v-else>
+          <span><code>{{ visibleSelection.kind }}</code> · <code>{{ visibleSelection.resource_id }}</code></span>
+          <span v-if="visibleSelection.excerpt" data-testid="chat-selection-excerpt"> — «{{ visibleSelection.excerpt }}»</span>
         </template>
       </div>
     </slot>
@@ -513,8 +517,12 @@ async function handleDecide(payload: { proposalId: string; digest: string; appro
                   {{ m.blockLabel }} <code>{{ msg.selection.block_id }}</code>
                   <span v-if="msg.selection.excerpt"> («{{ msg.selection.excerpt }}»)</span>
                 </template>
-                <template v-else>
+                <template v-else-if="msg.selection.kind === 'sheet_range' || msg.selection.kind === 'sheet_table'">
                   {{ m.tabLabel }} <code>{{ msg.selection.sheet_id }}</code> / {{ m.tableLabel }} <code>{{ msg.selection.table_id }}</code>
+                </template>
+                <template v-else>
+                  <code>{{ msg.selection.kind }}</code> · <code>{{ msg.selection.resource_id }}</code>
+                  <span v-if="msg.selection.excerpt"> («{{ msg.selection.excerpt }}»)</span>
                 </template>
               </div>
             </template>

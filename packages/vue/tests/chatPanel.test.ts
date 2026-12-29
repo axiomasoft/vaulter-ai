@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ChatPanel,
   createOfficeWorkspaceClient,
+  normalizeChatSelection,
   useOfficeChat,
   type ConnectChatEventsOptions,
   type ChatSessionDetails,
@@ -973,5 +974,45 @@ describe('chat receipt recovery', () => {
     expect(chat.activeProposals.value).toEqual([])
     expect(client.postChatMessage).not.toHaveBeenCalled()
     expect(client.decideProposal).not.toHaveBeenCalled()
+  })
+
+  it('normalizes sheet_table and sheet_range chat selections to canonical sheet_range wire format preserving sheet_id and table_id', () => {
+    expect(normalizeChatSelection({
+      kind: 'sheet_table',
+      resource_id: 'sheet-1',
+      sheet_id: 'expenses',
+      table_id: 'costs',
+      row_ids: ['r-telecom', 'r-travel'],
+      columns: ['plan', 'actual', 'delta'],
+    })).toEqual({
+      kind: 'sheet_range',
+      resource_id: 'sheet-1',
+      sheet_id: 'expenses',
+      table_id: 'costs',
+      row_ids: ['r-telecom', 'r-travel'],
+      columns: ['plan', 'actual', 'delta'],
+    })
+
+    expect(normalizeChatSelection({
+      kind: 'sheet_table',
+      resource_id: 'sheet-1',
+      sheet_id: 'expenses',
+      table_id: 'costs',
+    })).toEqual({
+      kind: 'sheet_range',
+      resource_id: 'sheet-1',
+      sheet_id: 'expenses',
+      table_id: 'costs',
+    })
+
+    expect(normalizeChatSelection({
+      kind: 'slides_slide',
+      resource_id: 'deck-1',
+      excerpt: 'Q4 Forecast',
+    })).toEqual({
+      kind: 'slides_slide',
+      resource_id: 'deck-1',
+      excerpt: 'Q4 Forecast',
+    })
   })
 })

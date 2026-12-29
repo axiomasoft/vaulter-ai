@@ -6,10 +6,12 @@ namespace Vaulter\Ai\Documents\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Str;
+use Override;
 use Vaulter\Ai\Documents\Suggestions\ReviewReconciler;
 
 final class ReconcileOfficeReview extends Command
 {
+    #[Override]
     protected $signature = 'vaulter-ai:review-reconcile
         {--tenant= : Limit work to this tenant}
         {--backfill : Attach legacy suggestions and enqueue historical Office proposals}
@@ -17,6 +19,7 @@ final class ReconcileOfficeReview extends Command
         {--retry-failed : Resume deliveries that reached their retry limit}
         {--limit=100 : Delivery and settlement batch size}';
 
+    #[Override]
     protected $description = 'Recover Office owner settlements and deliver desired versions to Editor Pro Review';
 
     public function handle(ReviewReconciler $reconciler): int

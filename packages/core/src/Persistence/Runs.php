@@ -1699,7 +1699,7 @@ final readonly class Runs
             resourceId: $resourceId,
             proposalId: $proposalId,
             digest: $digest,
-            initialCommandId: 'cmd-'.(string) Str::uuid7(),
+            initialCommandId: 'cmd-'.Str::uuid7(),
             ownerKey: $ownerKey,
         );
 
