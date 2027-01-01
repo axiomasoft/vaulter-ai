@@ -18,6 +18,7 @@ use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Core\Persistence\ReadTokens;
 use Vaulter\Ai\Core\Protocol\OfficeCapabilities;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -34,9 +35,15 @@ use Vaulter\Ai\Tests\Support\OfficeAdaptersTestCase;
 
 uses(OfficeAdaptersTestCase::class);
 
-test('Mail adapter enforces human-gated draft-only commands, blocks header injection and automatic send, and keeps MCP office_commit disabled', function (): void {
+beforeEach(function (): void {
     $source = new class implements MailSource
     {
+        /** @var list<string> */
+        public array $to = ['ops@example.test'];
+
+        /** @var list<string> */
+        public array $cc = ['outsider@external.test'];
+
         public function readFolderList(CallContext $context, ResourceEntry $resource, ?int $limit, ?string $cursor): array
         {
             return [
@@ -86,7 +93,8 @@ test('Mail adapter enforces human-gated draft-only commands, blocks header injec
                 'thread_id' => 'th-1',
                 'mail_subject' => 'Contract Renewal',
                 'from' => 'legal@example.test',
-                'to' => ['ops@example.test'],
+                'to' => $this->to,
+                'cc' => $this->cc,
                 'sent_at' => '2026-12-20T10:00:00Z',
                 'text_body' => 'Please review clause 4 before Friday.',
                 'generation' => 1,
@@ -106,12 +114,15 @@ test('Mail adapter enforces human-gated draft-only commands, blocks header injec
     {
         public int $draftsSaved = 0;
 
+        public ?PreparedPlan $lastDraft = null;
+
         /** @var array<string, CommandOutcome> */
         private array $outcomes = [];
 
         public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome
         {
             expect($plan->preconditions['send'] ?? null)->toBeFalse();
+            $this->lastDraft = $plan;
             $this->draftsSaved++;
             $outcome = new CommandOutcome($scope->commandId, 'committed', 'rcpt-mail-'.$this->draftsSaved, new Marker(1, 2));
             $this->outcomes[$scope->commandId] = $outcome;
@@ -169,6 +180,14 @@ test('Mail adapter enforces human-gated draft-only commands, blocks header injec
             return $this->ctx->tenantId === $tenantId ? $this->ctx : null;
         }
     });
+    $this->ctx = $ctx;
+    $this->source = $source;
+    $this->executor = $executor;
+});
+
+test('Mail adapter enforces human-gated draft-only commands, blocks header injection and automatic send, and keeps MCP office_commit disabled', function (): void {
+    $ctx = $this->ctx;
+    $executor = $this->executor;
     $registry = $this->app->make(OfficeRegistry::class);
     expect($registry->reader(ResourceType::Mail))->not->toBeNull()
         ->and($registry->command('mail.send@1'))->toBeNull();
@@ -254,6 +273,8 @@ test('Mail adapter enforces human-gated draft-only commands, blocks header injec
     expect($this->app->make(ProposalDiffBuilder::class)->build($stored))->toMatchArray([
         'kind' => 'mail_draft_reply',
         'message_id' => 'msg-1',
+        'resolved_to' => ['legal@example.test'],
+        'resolved_cc' => [],
         'send' => false,
     ]);
 
@@ -274,3 +295,73 @@ test('Mail adapter enforces human-gated draft-only commands, blocks header injec
     expect($verify->ok)->toBeTrue()
         ->and($verify->result->outcome)->toBe('passed');
 });
+
+test('reply-all shows the exact draft recipients including an outside CC before approval', function (array $selector): void {
+    $this->source->to[] = 'LEGAL@example.test';
+    $this->source->cc[] = 'OPS@example.test';
+    $office = $this->app->make(Office::class);
+    $read = $office->handle($this->ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => 'mb-1',
+        'selector' => (object) $selector,
+    ]));
+    $reply = $office->handle($this->ctx, new OfficeRequest(1, OfficeOperation::Prepare, (object) [
+        'resource_id' => 'mb-1',
+        'command' => DraftMailReply::COMMAND,
+        'read_token' => $read->result->read_token,
+        'arguments' => (object) ['message_id' => 'msg-1', 'body' => 'Reviewed.', 'reply_all' => true],
+    ]));
+    expect($reply->ok)->toBeTrue();
+
+    $plan = $reply->result;
+    $stored = $this->app->make(Proposals::class)->find($this->ctx, 'mb-1', $plan->proposal_id);
+    $workspace = $this->app->make(OfficeWorkspaceService::class);
+    $diff = $workspace->showProposal($this->ctx, $plan->proposal_id)['diff'];
+    $expected = [
+        'message_id' => 'msg-1',
+        'thread_id' => 'th-1',
+        'reply_all' => true,
+        'resolved_to' => ['legal@example.test', 'ops@example.test'],
+        'resolved_cc' => ['outsider@external.test'],
+        'body' => 'Reviewed.',
+        'send' => false,
+    ];
+    expect($stored->plan->preconditions)->toMatchArray($expected)
+        ->and($diff)->toMatchArray(['kind' => 'mail_draft_reply'] + $expected)
+        ->and($diff)->not->toHaveKey('source_recipients')
+        ->and($this->executor->draftsSaved)->toBe(0);
+
+    $workspace->decideProposal($this->ctx, $plan->proposal_id, $plan->digest, true);
+    expect($this->executor->lastDraft->preconditions)->toBe($stored->plan->preconditions);
+})->with([
+    'message' => [['kind' => 'mail_message', 'message_id' => 'msg-1']],
+    'thread' => [['kind' => 'mail_thread', 'thread_id' => 'th-1']],
+]);
+
+test('a recipient change invalidates the message read and an already prepared reply even at the same marker', function (string $field): void {
+    $office = $this->app->make(Office::class);
+    $read = $office->handle($this->ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => 'mb-1',
+        'selector' => (object) ['kind' => 'mail_message', 'message_id' => 'msg-1'],
+    ]));
+    $token = $read->result->read_token;
+    expect($this->app->make(ReadTokens::class)->verify($this->ctx, $token, 'mb-1')->dependencies)
+        ->toMatchArray(['to' => $this->source->to, 'cc' => $this->source->cc]);
+
+    $prepare = new OfficeRequest(1, OfficeOperation::Prepare, (object) [
+        'resource_id' => 'mb-1',
+        'command' => DraftMailReply::COMMAND,
+        'read_token' => $token,
+        'arguments' => (object) ['message_id' => 'msg-1', 'body' => 'Reviewed.', 'reply_all' => true],
+    ]);
+    $reply = $office->handle($this->ctx, $prepare);
+    expect($reply->ok)->toBeTrue();
+
+    $this->source->{$field}[] = 'late@external.test';
+    expect($office->handle($this->ctx, $prepare)->errorCode)->toBe(ErrorCode::PreconditionFailed);
+
+    $plan = $reply->result;
+    $decision = $this->app->make(OfficeWorkspaceService::class)->decideProposal($this->ctx, $plan->proposal_id, $plan->digest, true);
+    expect($decision['proposal']['diff']['resolved_'.$field])->not->toContain('late@external.test')
+        ->and($decision['proposal']['execution']['owner_status'])->toBe('rejected')
+        ->and($this->executor->draftsSaved)->toBe(0);
+})->with(['to', 'cc']);

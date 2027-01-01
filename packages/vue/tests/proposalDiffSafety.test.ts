@@ -47,7 +47,7 @@ describe('AIDOC-01 / AIVUE-02 proposal diff rendering and fail-closed approval',
     ['text_insert', { kind: 'text_insert', anchor_block_id: 'p1', position: 'after', block_type: 'paragraph', text: '<script>alert(1)</script>New clause', anchor_excerpt: 'Prev' }, ['New clause', 'Prev', '<script>alert(1)</script>']],
     ['text_delete', { kind: 'text_delete', block_id: 'p2', section_path: ['S1'], before_segments: [{ text: 'Removed text', marks: [] }] }, ['Removed text', 'S1']],
     ['mail_create_draft', { kind: 'mail_create_draft', to: ['a@example.test'], cc: ['b@example.test'], subject: 'Quarterly update', body: 'Mail body text' }, ['a@example.test', 'b@example.test', 'Quarterly update', 'Mail body text']],
-    ['mail_draft_reply', { kind: 'mail_draft_reply', message_id: 'm-1', reply_all: true, subject: 'Re: Hi', body: 'Reply body' }, ['m-1', 'Re: Hi', 'Reply body']],
+    ['mail_draft_reply', { kind: 'mail_draft_reply', message_id: 'm-1', reply_all: true, resolved_to: ['a@example.test'], resolved_cc: ['outsider@external.test'], subject: 'Re: Hi', body: 'Reply body' }, ['m-1', 'a@example.test', 'outsider@external.test', 'Re: Hi', 'Reply body']],
     ['slides_replace_text', { kind: 'slides_replace_text', slide_id: 's1', shape_id: 'sh1', expected: 'Old slide', replacement: 'New slide' }, ['Old slide', 'New slide']],
     ['slides_update_notes', { kind: 'slides_update_notes', slide_id: 's2', previous_notes: 'Old note', notes: 'New note' }, ['Old note', 'New note']],
     ['slides_add_slide', { kind: 'slides_add_slide', title: 'Agenda', layout: 'title', notes: 'Welcome' }, ['Agenda', 'Welcome']],
@@ -64,6 +64,18 @@ describe('AIDOC-01 / AIVUE-02 proposal diff rendering and fail-closed approval',
       expect(wrapper.text()).toContain(needle)
     }
     expect(wrapper.find('script').exists()).toBe(false)
+  })
+
+  it('requires explicit recipients before enabling reply approval', async () => {
+    const reply = { kind: 'mail_draft_reply', message_id: 'm-1', body: 'Reply body' } as const
+    const wrapper = mount(ProposalCard, { props: { proposal: baseProposal(reply) } })
+    expect(wrapper.get('[data-action="approve"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.setProps({ proposal: baseProposal({ ...reply, resolved_to: [], resolved_cc: [] }) })
+    expect(wrapper.get('[data-action="approve"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.setProps({ proposal: baseProposal({ ...reply, resolved_to: ['a@example.test'], resolved_cc: [] }) })
+    expect(wrapper.get('[data-action="approve"]').attributes('disabled')).toBeUndefined()
   })
 
   it('disables Approve by default for unknown command diffs, shows fields safely, and still allows Reject', async () => {

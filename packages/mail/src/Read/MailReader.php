@@ -8,6 +8,7 @@ use stdClass;
 use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
@@ -35,6 +36,29 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
     public function baseSelectors(CallContext $context, ?ResourceEntry $resource = null): array
     {
         return $this->source !== null ? ['mail_folder_list', 'mail_thread', 'mail_message'] : [];
+    }
+
+    /**
+     * A thread read only identifies its messages. Bind the reply to the selected
+     * message's headers in the same mailbox snapshot, including an optional Cc.
+     *
+     * @return array{from: string, to: list<string>, cc: list<string>}
+     */
+    public function replyHeaders(CallContext $context, ResourceEntry $resource, string $messageId, string $threadId, Marker $base): array
+    {
+        $message = $this->source?->readMessage($context, $resource, $messageId);
+        if ($message === null || $message['message_id'] !== $messageId) {
+            throw OfficeException::resourceUnavailable();
+        }
+        if (! SourceScope::assert($message, $context, $resource)->equals($base) || $message['thread_id'] !== $threadId) {
+            throw OfficeException::preconditionFailed('The reply target changed since the read.');
+        }
+
+        return [
+            'from' => $message['from'],
+            'to' => $message['to'],
+            'cc' => $message['cc'] ?? [],
+        ];
     }
 
     public function read(
@@ -235,6 +259,8 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
                 'thread_id' => $resolved['thread_id'],
                 'mail_subject' => $resolved['mail_subject'],
                 'from' => $resolved['from'],
+                'to' => $resolved['to'],
+                'cc' => $resolved['cc'] ?? [],
             ],
         );
     }

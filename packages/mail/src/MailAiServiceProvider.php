@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Mail;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\ServiceProvider;
 use Override;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Protocol\SchemaPatch;
 use Vaulter\Ai\Core\Protocol\SchemaPatchRegistry;
@@ -38,6 +39,8 @@ final class MailAiServiceProvider extends ServiceProvider
         $this->app->scoped(DraftMailReply::class);
         $this->app->scoped(MailCommandOwner::class, static fn (Container $app): MailCommandOwner => new MailCommandOwner(
             $app->bound(MailCommandExecutor::class) ? $app->make(MailCommandExecutor::class) : null,
+            $app->make(MailReader::class),
+            $app->bound(ResourceDirectory::class) ? $app->make(ResourceDirectory::class) : null,
         ));
         $this->app->scoped(MailProposalDiffRenderer::class);
         $this->app->tag([MailProposalDiffRenderer::class], 'office.proposal_diff_renderer');

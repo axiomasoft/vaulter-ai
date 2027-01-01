@@ -206,6 +206,8 @@ export interface MailDraftReplyDiff {
   message_id: string
   thread_id?: string | null
   reply_all?: boolean
+  resolved_to?: string[]
+  resolved_cc?: string[]
   subject?: string | null
   body: string
   send?: boolean
@@ -329,6 +331,9 @@ export type SupportedProposalDiffKind = (typeof SUPPORTED_PROPOSAL_DIFF_KINDS)[n
 const SUPPORTED_DIFF_KIND_SET: ReadonlySet<string> = new Set(SUPPORTED_PROPOSAL_DIFF_KINDS)
 
 export function isSupportedProposalDiff(diff: ProposalDiff | null | undefined): boolean {
+  if (diff?.kind === 'mail_draft_reply') {
+    return Array.isArray(diff.resolved_to) && diff.resolved_to.length > 0 && Array.isArray(diff.resolved_cc)
+  }
   return diff !== null && diff !== undefined && typeof diff.kind === 'string' && SUPPORTED_DIFF_KIND_SET.has(diff.kind)
 }
 
