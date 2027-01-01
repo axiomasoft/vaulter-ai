@@ -71,6 +71,7 @@ The database name must end with `_test`.
 ## Vue
 
 ```bash
+(cd ../vaulter && npm ci && npm run build --workspace @vaulter/vue)
 npm ci
 npm run typecheck -w @vaulter/ai-vue
 npm test -w @vaulter/ai-vue

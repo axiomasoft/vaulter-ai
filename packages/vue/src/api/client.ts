@@ -1,3 +1,4 @@
+import { createTransport, VaulterApiError, type RequestInitLike } from '@vaulter/vue'
 import type {
   ArchiveChatSessionResult,
   CancelChatRunResult,
@@ -28,14 +29,16 @@ export interface WorkspaceWireErrorPayload {
   }
 }
 
+/** Compatibility adapter for v1. Office callers expect a boolean retryable flag. */
 export class OfficeWorkspaceApiError extends Error {
+  declare readonly cause?: VaulterApiError
   readonly code: string
   readonly status: number
   readonly retryable: boolean
   readonly nextAction: string
 
-  constructor(message: string, status: number, code: string, retryable = false, nextAction = 'fail') {
-    super(message)
+  constructor(message: string, status: number, code: string, retryable = false, nextAction = 'fail', cause?: VaulterApiError) {
+    super(message, { cause })
     this.name = 'OfficeWorkspaceApiError'
     this.status = status
     this.code = code
@@ -51,11 +54,11 @@ export interface OfficeWorkspaceClientOptions {
   capabilitiesEndpoint?: string
   headers?: () => Record<string, string> | Promise<Record<string, string>>
   credentials?: RequestCredentials
-  /** Cancels JSON requests. Chat streams are managed by their subscriptions. */
-  signal?: AbortSignal
-  /** Optional per-request timeout for JSON requests, including header preparation and response bodies. */
-  timeoutMs?: number
   fetchImpl?: typeof fetch
+  /** Cancel requests and close active chat subscriptions. */
+  signal?: AbortSignal
+  /** Deadline for JSON requests, including header preparation, retries and response bodies. */
+  timeoutMs?: number
 }
 
 export interface ListProposalsOptions {
@@ -247,7 +250,39 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
   const capabilitiesBase = (options.capabilitiesEndpoint ?? `${baseUrl}/${apiPrefix}/capabilities`).replace(/\/+$/, '')
   const rootPath = `${baseUrl}/${prefix}`
   const credentials = options.credentials ?? 'same-origin'
-  const fetchFn = options.fetchImpl ?? globalThis.fetch
+  const fetchFn = options.fetchImpl ?? globalThis.fetch?.bind(globalThis)
+
+  // The transport consumes JSON failures as problem documents. Keep the nested
+  // Office envelope available for the fallback http_<status> case.
+  const errorBodies = new WeakMap<Response, Response>()
+  const fetchOffice: typeof fetch = async (input, init) => {
+    if (typeof fetchFn !== 'function') {
+      throw new OfficeWorkspaceApiError('Fetch API is unavailable in this environment.', 0, 'temporarily_unavailable', true, 'retry')
+    }
+    const response = await fetchFn(input, { ...init, credentials })
+    if (!response.ok && /json/i.test(response.headers.get('Content-Type') ?? '')) {
+      errorBodies.set(response, response.clone())
+    }
+    return response
+  }
+  const transport = createTransport({ baseUrl: '', fetch: fetchOffice })
+
+  async function officeError(cause: VaulterApiError, context: string): Promise<OfficeWorkspaceApiError> {
+    const { response, status } = cause
+    const fallback = cause.code === `http_${status}`
+    let wire: WorkspaceWireErrorPayload['error']
+    if (fallback && response) {
+      const body = errorBodies.get(response) ?? response
+      const payload: WorkspaceWireErrorPayload | null = await body.json().catch(() => null)
+      wire = payload?.error
+    }
+    const code = typeof wire?.code === 'string' && wire.code !== '' ? wire.code : cause.code
+    const defaultRetryable = fallback ? status >= 500 : cause.retryable !== 'never'
+    const retryable = typeof wire?.retryable === 'boolean' ? wire.retryable : defaultRetryable
+    const nextAction = typeof wire?.next_action === 'string' ? wire.next_action : 'fail'
+    return new OfficeWorkspaceApiError(`${context} request failed (${code}).`, status, code, retryable, nextAction, cause)
+  }
+
   const decisionCommands = new Map<string, string>()
 
   function decisionCommand(proposalId: string, input: DecideProposalInput): string {
@@ -270,7 +305,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     return command
   }
 
-  type WorkspaceRequestInit = RequestInit & { allowNoContent?: boolean }
+  type WorkspaceRequestInit = RequestInitLike & { method: string; allowNoContent?: boolean }
 
   async function resolveJsonHeaders(signal?: AbortSignal): Promise<Record<string, string>> {
     if (!options.headers) return {}
@@ -289,11 +324,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     }
   }
 
-  async function requestAbsoluteJson<T>(fullUrl: string, { allowNoContent, ...init }: WorkspaceRequestInit = {}): Promise<T> {
-    if (typeof fetchFn !== 'function') {
-      throw new OfficeWorkspaceApiError('Fetch API is unavailable in this environment.', 0, 'temporarily_unavailable', true, 'retry')
-    }
-
+  async function requestJson<T>(path: string, { method, allowNoContent, ...init }: WorkspaceRequestInit, base = rootPath): Promise<T> {
     let signal = options.signal
     if (options.timeoutMs !== undefined) {
       const timeout = AbortSignal.timeout(options.timeoutMs)
@@ -301,14 +332,10 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     }
     const customHeaders = options.headers ? await resolveJsonHeaders(signal) : {}
     signal?.throwIfAborted()
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      ...customHeaders,
-    }
-    if (init.body !== undefined) {
+    const headers = { ...customHeaders, ...init.headers }
+    if (init.json !== undefined) {
       headers['Content-Type'] = 'application/json'
     }
-    const method = (init.method ?? 'GET').toUpperCase()
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       const csrf = globalThis.document?.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
       if (csrf && !Object.keys(headers).some(name => ['x-csrf-token', 'x-xsrf-token'].includes(name.toLowerCase()))) {
@@ -316,46 +343,25 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
       }
     }
 
-    const response = await fetchFn(fullUrl, {
-      signal,
+    // Keep the HTTP status for malformed Office envelopes, including empty 2xx responses.
+    const response = await transport.raw(method, `${base}${path}`, {
       ...init,
-      credentials,
-      headers: {
-        ...headers,
-        ...(init.headers as Record<string, string> | undefined),
-      },
+      headers,
+      signal,
+    }).catch(async (error: unknown) => {
+      if (error instanceof VaulterApiError) throw await officeError(error, 'Workspace')
+      throw error
     })
-
     if (allowNoContent && response.status === 204) return undefined as T
 
-    const rawText = await response.text()
-    let parsed: unknown = null
-    if (rawText !== '') {
-      try {
-        parsed = JSON.parse(rawText) as unknown
-      } catch {
-        parsed = null
-      }
-    }
-
-    if (!response.ok) {
-      const payload = (parsed ?? {}) as WorkspaceWireErrorPayload
-      const err = payload.error
-      const code = typeof err?.code === 'string' && err.code !== '' ? err.code : `http_${response.status}`
-      const retryable = typeof err?.retryable === 'boolean' ? err.retryable : response.status >= 500
-      const nextAction = typeof err?.next_action === 'string' ? err.next_action : 'fail'
-      throw new OfficeWorkspaceApiError(`Workspace request failed (${code}).`, response.status, code, retryable, nextAction)
-    }
-
+    const parsed: unknown = await response.json().catch((error: unknown) => {
+      if (error instanceof SyntaxError) return null
+      throw error
+    })
     if (typeof parsed !== 'object' || parsed === null || !('data' in parsed)) {
-      throw new OfficeWorkspaceApiError('Malformed workspace JSON envelope.', response.status, 'temporarily_unavailable', false, 'fail')
+      throw new OfficeWorkspaceApiError('Malformed workspace JSON envelope.', response.status, 'temporarily_unavailable')
     }
-
     return (parsed as { data: T }).data
-  }
-
-  async function requestJson<T>(path: string, init: WorkspaceRequestInit = {}): Promise<T> {
-    return requestAbsoluteJson<T>(`${rootPath}${path}`, init)
   }
 
   return {
@@ -379,11 +385,11 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
       return requestJson<ProposalDecisionResult>(`/proposals/${encodeURIComponent(proposalId)}/decision`, {
         method: 'POST',
         headers: { 'X-Vaulter-Decision-Replay': 'strict-v1' },
-        body: JSON.stringify({
+        json: {
           digest: input.digest,
           approved: input.approved,
           command_id: decisionCommand(proposalId, input),
-        }),
+        },
       })
     },
 
@@ -394,10 +400,10 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     async resumeRun(runId: string, resumeOptions: ResumeRunOptions = {}): Promise<RunDetails> {
       return requestJson<RunDetails>(`/runs/${encodeURIComponent(runId)}/resume`, {
         method: 'POST',
-        body: JSON.stringify({
+        json: {
           ...(resumeOptions.argumentsByResource ? { arguments_by_resource: resumeOptions.argumentsByResource } : {}),
           ...(resumeOptions.rereadOnly !== undefined ? { reread_only: resumeOptions.rereadOnly } : {}),
-        }),
+        },
       })
     },
 
@@ -406,13 +412,13 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
       if (capOptions.schemaFor) {
         search.set('schema_for', capOptions.schemaFor)
       }
-      return requestAbsoluteJson<ResourceCapabilities>(`${capabilitiesBase}?${search.toString()}`, { method: 'GET' })
+      return requestJson<ResourceCapabilities>(`?${search.toString()}`, { method: 'GET' }, capabilitiesBase)
     },
 
     async createChatSession(input: CreateChatSessionInput = {}): Promise<ChatSessionDetails> {
       return requestJson<ChatSessionDetails>('/chat/sessions', {
         method: 'POST',
-        body: JSON.stringify({
+        json: {
           ...(input.retentionSeconds !== undefined ? { retention_seconds: input.retentionSeconds } : {}),
           ...(input.resourceId ? { resource_id: input.resourceId } : {}),
           ...(input.title ? { title: input.title } : {}),
@@ -420,7 +426,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
           ...(input.provider ? { provider: input.provider } : {}),
           ...(input.model ? { model: input.model } : {}),
           ...(input.consentedRecipient ? { consented_recipient: input.consentedRecipient } : {}),
-        }),
+        },
       })
     },
 
@@ -450,13 +456,13 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     async updateChatSession(sessionId: string, input: UpdateChatSessionInput): Promise<ChatSessionDetails> {
       return requestJson<ChatSessionDetails>(`/chat/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'PATCH',
-        body: JSON.stringify({
+        json: {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.provider !== undefined ? { provider: input.provider } : {}),
           ...(input.model !== undefined ? { model: input.model } : {}),
           ...(input.recipient !== undefined ? { recipient: input.recipient } : {}),
           ...(input.consentedRecipient !== undefined ? { consented_recipient: input.consentedRecipient } : {}),
-        }),
+        },
       })
     },
 
@@ -485,14 +491,14 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     async addChatRule(sessionId: string, body: string, pinned = true): Promise<ChatRule> {
       return requestJson<ChatRule>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules`, {
         method: 'POST',
-        body: JSON.stringify({ body, pinned }),
+        json: { body, pinned },
       })
     },
 
     async updateChatRule(sessionId: string, ruleId: string, input: { body?: string; pinned?: boolean }): Promise<ChatRule> {
       return requestJson<ChatRule>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules/${encodeURIComponent(ruleId)}`, {
         method: 'PATCH',
-        body: JSON.stringify(input),
+        json: input,
       })
     },
 
@@ -506,7 +512,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     async confirmChatProposal(sessionId: string, proposalId: string, input: { applied_revision_id: string; applied_block_id?: string | null; command_id?: string | null }) {
       return requestJson<{ message_id: string; applied_revision_id: string; applied_block_id?: string | null; status: string }>(
         `/chat/sessions/${encodeURIComponent(sessionId)}/proposals/${encodeURIComponent(proposalId)}/confirm`,
-        { method: 'POST', body: JSON.stringify(input) },
+        { method: 'POST', json: input },
       )
     },
 
@@ -535,12 +541,12 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
       const normalizedSelection = normalizeChatSelection(input.selection)
       return requestJson<PostChatMessageResult>(`/chat/sessions/${encodeURIComponent(sessionId)}/messages`, {
         method: 'POST',
-        body: JSON.stringify({
+        json: {
           message_id: input.messageId,
           content: input.content,
           resource_ids: input.resourceIds ?? [],
           ...(normalizedSelection !== null ? { selection: normalizedSelection } : {}),
-        }),
+        },
       })
     },
 
@@ -566,31 +572,8 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
         }, delayMs)
       })
 
-      const parseError = async (response: Response): Promise<OfficeWorkspaceApiError> => {
-        const rawText = await response.text()
-        let parsed: unknown = null
-        if (rawText !== '') {
-          try {
-            parsed = JSON.parse(rawText) as unknown
-          } catch {
-            parsed = null
-          }
-        }
-        const payload = (parsed ?? {}) as WorkspaceWireErrorPayload
-        const err = payload.error
-        const code = typeof err?.code === 'string' && err.code !== '' ? err.code : `http_${response.status}`
-        const retryable = typeof err?.retryable === 'boolean' ? err.retryable : response.status >= 500
-        const nextAction = typeof err?.next_action === 'string' ? err.next_action : 'fail'
-        return new OfficeWorkspaceApiError(`Chat SSE request failed (${code}).`, response.status, code, retryable, nextAction)
-      }
-
+      // SSE owns its reconnect budget and must outlive the JSON request deadline.
       const pump = async (): Promise<void> => {
-        if (typeof fetchFn !== 'function') {
-          eventOptions.onError?.(new OfficeWorkspaceApiError('Fetch API is unavailable in this environment.', 0, 'temporarily_unavailable', true, 'retry'))
-          isClosed = true
-          return
-        }
-
         while (!isClosed) {
           activeAbort = new AbortController()
           let openedAt: number | undefined
@@ -602,6 +585,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
           }
           try {
             const customHeaders = options.headers ? await options.headers() : {}
+            if (isClosed) return
             currentSeq = Math.max(currentSeq, eventOptions.snapshotCursor?.() ?? 0)
             const headers: Record<string, string> = {
               Accept: 'text/event-stream',
@@ -610,9 +594,8 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
             }
 
             const streamUrl = `${rootPath}/chat/sessions/${encodeURIComponent(sessionId)}/events?cursor=${currentSeq}`
-            const response = await fetchFn(streamUrl, {
+            const response = await fetchOffice(streamUrl, {
               method: 'GET',
-              credentials,
               headers,
               signal: activeAbort.signal,
             })
@@ -622,7 +605,8 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
             }
 
             if (!response.ok) {
-              const apiError = await parseError(response)
+              const apiError = await officeError(await VaulterApiError.fromResponse(response), 'Chat SSE')
+              if (isClosed) return
               if (apiError.code === 'cursor_expired') {
                 eventOptions.onEvent({ seq: null, type: 'reset', data: {} })
                 await eventOptions.onReset?.()
@@ -735,7 +719,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
                 'retry',
               )
             eventOptions.onError?.(apiError)
-            if (!apiError.retryable || attempt >= maxAttempts) {
+            if (typeof fetchFn !== 'function' || !apiError.retryable || attempt >= maxAttempts) {
               isClosed = true
               return
             }
@@ -751,20 +735,26 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
         }
       }
 
-      void pump()
+      function close(): void {
+        if (isClosed) return
+        isClosed = true
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer)
+          retryTimer = null
+        }
+        activeAbort?.abort()
+        options.signal?.removeEventListener('abort', close)
+      }
+
+      if (options.signal?.aborted) {
+        close()
+      } else {
+        options.signal?.addEventListener('abort', close, { once: true })
+        void pump().finally(() => options.signal?.removeEventListener('abort', close))
+      }
 
       return {
-        close(): void {
-          if (isClosed) {
-            return
-          }
-          isClosed = true
-          if (retryTimer !== null) {
-            clearTimeout(retryTimer)
-            retryTimer = null
-          }
-          activeAbort?.abort()
-        },
+        close,
         get closed(): boolean {
           return isClosed
         },

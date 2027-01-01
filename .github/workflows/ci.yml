@@ -364,6 +364,7 @@ jobs:
         run: |
           set -euo pipefail
           workspace="$(dirname "$GITHUB_WORKSPACE")"
+          (cd "${workspace}/vaulter" && npm ci --no-audit --no-fund && npm run build --workspace @vaulter/vue)
           npm --prefix packages/vue run build
           (cd "${workspace}/vaulter-sheets" && npm ci --no-audit --no-fund && npm run build --workspace @vaulter/sheets-runtime)
 
@@ -382,11 +383,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Checkout sibling repositories
+        env:
+          VAULTER_READ_TOKEN: ${{ secrets.VAULTER_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: bash scripts/ci/checkout-ecosystem.sh
+
       - name: Install Node dependencies
         uses: $/.github/actions/setup-node
 
       - name: Vitest, vue-tsc and vite build
         run: |
+          (cd ../vaulter && npm ci --no-audit --no-fund && npm run build --workspace @vaulter/vue)
           npm --prefix packages/vue test
           npm --prefix packages/vue run build
 

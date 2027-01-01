@@ -11,7 +11,8 @@ streamed content.
 npm install @vaulter/ai-vue
 ```
 
-Peer dependencies: `vue` 3.5, `@tiptap/core` and `@tiptap/pm` 3, `yjs` 13.
+The client requires `@vaulter/vue` 1.x with the `createTransport` export,
+`vue` 3.5, and `@tiptap/core` and `@tiptap/pm` 3. The `yjs` 13 peer is optional.
 Node.js `>=26.13.1` is required to build.
 
 ```ts
@@ -24,6 +25,12 @@ const client = createOfficeWorkspaceClient({
   headers: () => ({ 'X-CSRF-TOKEN': csrfToken }),
 })
 ```
+
+Pass an `AbortSignal` as `signal` to cancel requests and close chat subscriptions.
+`timeoutMs` limits JSON requests including retries. Chat streams use their own
+reconnect settings. In v1, `OfficeWorkspaceApiError` keeps its boolean `retryable`
+and `nextAction` fields and exposes the underlying `VaulterApiError` as `cause`
+for transport errors.
 
 ```vue
 <ProposalReviewPanel :client="client" :run-id="runId" />
@@ -43,6 +50,9 @@ const client = createOfficeWorkspaceClient({
 All wire types are exported as TypeScript types.
 
 ## Development
+
+Build the sibling `@vaulter/vue` package first as described in
+[Contributing](../../CONTRIBUTING.md#vue).
 
 ```bash
 npm run typecheck -w @vaulter/ai-vue
