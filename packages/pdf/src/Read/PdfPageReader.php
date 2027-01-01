@@ -9,11 +9,11 @@ use stdClass;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
-use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Read\SourceScope;
 use Vaulter\Ai\Pdf\Contracts\PdfPageSource;
 
 /**
@@ -98,17 +98,15 @@ final readonly class PdfPageReader implements ListsAdditionalReadSelectors, Reso
         $resolved = $this->selectionResolver instanceof PdfPageSource
             ? $this->selectionResolver->readPage($context, $resource, $page, $revisionId, $selectionId)
             : ($this->selectionResolver)($context, $resource, $page, $revisionId, $selectionId);
-        if ($resolved === null || ! isset($resolved['resource_id'], $resolved['subject'], $resolved['revision_id'], $resolved['text'], $resolved['page'])) {
+        if ($resolved === null || ! isset($resolved['revision_id'], $resolved['text'], $resolved['page'])) {
             throw OfficeException::resourceUnavailable();
         }
 
+        $marker = SourceScope::assert($resolved, $context, $resource);
         if (
-            $resolved['resource_id'] !== $resource->resourceId
-            || $resolved['subject'] !== $context->effectiveSubject
-            || $resolved['page'] !== $page
+            $resolved['page'] !== $page
             || $resolved['revision_id'] !== $revisionId
             || (array_key_exists('selection_id', $resolved) && $resolved['selection_id'] !== $selectionId)
-            || (array_key_exists('tenant_id', $resolved) && $resolved['tenant_id'] !== $context->tenantId)
         ) {
             throw OfficeException::resourceUnavailable();
         }
@@ -120,10 +118,6 @@ final readonly class PdfPageReader implements ListsAdditionalReadSelectors, Reso
         $text = $resolved['text'];
         $truncated = $resolved['truncated'] ?? false;
         $lossReportRef = $resolved['loss_report_ref'] ?? null;
-        $generation = $resolved['generation'] ?? 1;
-        $position = $resolved['position'] ?? 1;
-
-        $marker = new Marker($generation, $position);
 
         $data = (object) [
             'kind' => 'pdf_page',

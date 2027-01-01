@@ -9,11 +9,11 @@ use stdClass;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
-use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Read\SourceScope;
 use Vaulter\Ai\Html\Contracts\HtmlSectionSource;
 
 /**
@@ -109,17 +109,15 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
         $resolved = $this->selectionResolver instanceof HtmlSectionSource
             ? $this->selectionResolver->readSection($context, $resource, $sectionId, $revisionId, $selectionId)
             : ($this->selectionResolver)($context, $resource, $sectionId, $revisionId, $selectionId);
-        if ($resolved === null || ! isset($resolved['resource_id'], $resolved['subject'], $resolved['revision_id'], $resolved['text'], $resolved['section_id'])) {
+        if ($resolved === null || ! isset($resolved['revision_id'], $resolved['text'], $resolved['section_id'])) {
             throw OfficeException::resourceUnavailable();
         }
 
+        $marker = SourceScope::assert($resolved, $context, $resource);
         if (
-            $resolved['resource_id'] !== $resource->resourceId
-            || $resolved['subject'] !== $context->effectiveSubject
-            || $resolved['section_id'] !== $sectionId
+            $resolved['section_id'] !== $sectionId
             || $resolved['revision_id'] !== $revisionId
             || (array_key_exists('selection_id', $resolved) && $resolved['selection_id'] !== $selectionId)
-            || (array_key_exists('tenant_id', $resolved) && $resolved['tenant_id'] !== $context->tenantId)
         ) {
             throw OfficeException::resourceUnavailable();
         }
@@ -144,10 +142,6 @@ final readonly class HtmlSectionReader implements ListsAdditionalReadSelectors, 
         }
 
         $lossReportRef = $resolved['loss_report_ref'] ?? null;
-        $generation = $resolved['generation'] ?? 1;
-        $position = $resolved['position'] ?? 1;
-
-        $marker = new Marker($generation, $position);
 
         $data = (object) [
             'kind' => 'html_section',
