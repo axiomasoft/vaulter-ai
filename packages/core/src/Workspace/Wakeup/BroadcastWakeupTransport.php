@@ -32,10 +32,9 @@ final class BroadcastWakeupTransport implements WakeupTransport
         $channel = WakeupChannel::forSession($this->db, $sessionId);
         $this->pending[$channel] = true;
 
-        $this->db->afterCommit(function () use ($channel, $sessionId): void {
+        $this->db->afterCommit(function () use ($channel): void {
             if ($this->container->bound(Dispatcher::class)) {
                 $this->container->make(Dispatcher::class)->dispatch('vaulter.ai.chat.wakeup', [[
-                    'session_id' => $sessionId,
                     'channel' => $channel,
                 ]]);
             }
@@ -44,8 +43,7 @@ final class BroadcastWakeupTransport implements WakeupTransport
                 try {
                     $broadcaster = $this->container->make(BroadcastFactory::class)->connection();
                     if ($broadcaster instanceof Broadcaster) {
-                        $broadcaster->broadcast([$channel], 'vaulter.ai.chat.wakeup', [
-                            'session_id' => $sessionId,
+                        $broadcaster->broadcast(['private-'.$channel], 'vaulter.ai.chat.wakeup', [
                             'channel' => $channel,
                         ]);
                     }

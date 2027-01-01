@@ -1470,6 +1470,17 @@ final readonly class ChatWorkspace
         ) : [];
     }
 
+    public function canSubscribeToWakeups(CallContext $context, string $sessionId): bool
+    {
+        try {
+            $this->db->transaction(fn () => $this->session($context, $sessionId), $context->tenantId);
+
+            return true;
+        } catch (OfficeException) {
+            return false;
+        }
+    }
+
     private function session(CallContext $context, string $sessionId, bool $lock = false): object
     {
         if (! Str::isUuid($sessionId) || strtolower($sessionId) !== $sessionId) {
