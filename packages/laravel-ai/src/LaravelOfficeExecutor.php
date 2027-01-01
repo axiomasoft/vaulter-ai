@@ -16,6 +16,7 @@ use Throwable;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\ResumableOfficeExecutor;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -54,6 +55,8 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
         private ConfigRepository $config,
         private Dispatcher $bus,
         private Container $container,
+        private ProviderSecretStore $secretStore,
+        private TenantProviderFactory $providers,
         private ?OfficeRegistry $registry = null,
         private ?ResourceDirectory $directory = null,
         private ?CommandWriteCapability $writeCapability = null,
@@ -292,16 +295,41 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             $resourceId = is_string($run->input['resource_id'] ?? null) && $run->input['resource_id'] !== ''
                 ? $run->input['resource_id']
                 : null;
-            $agent = new OfficeAgent(
-                context: $context,
-                profile: $this->policy->profile($context),
-                tools: $this->toolsFor($context, $runId, $resourceId !== null ? [$resourceId] : []),
-                config: $this->config,
-                providerConnection: $this->policy->profile($context)->providerConnection,
-                timeoutSeconds: $this->toolTimeout(),
-                priorSteps: $priorSteps,
-            );
-            $agent->prompt($prompt);
+            $profile = $this->policy->profile($context);
+            $connection = $profile->providerConnection ?? 'office_model';
+            $cleanup = null;
+            $model = null;
+            // Tenant rows report configured even if decryption will fail.
+            if ($this->secretStore->status($connection)['configured']) {
+                $secret = $this->secretStore->resolve($connection);
+                [$provider, , $model, $cleanup] = $this->providers->build($secret);
+                $providerName = $provider->name();
+            } else {
+                $providerName = $this->config->has('ai.providers.'.$connection)
+                    ? $connection
+                    : $this->config->get('vaulter-ai-laravel-ai.provider_connections.'.$connection);
+                if (! is_string($providerName) || $providerName === '' || ! is_array($this->config->get('ai.providers.'.$providerName))) {
+                    throw OfficeException::temporarilyUnavailable();
+                }
+            }
+            try {
+                // On-demand names live in AiManager, outside OfficeAgent's config mappings.
+                $agent = new OfficeAgent(
+                    context: $context,
+                    profile: $profile,
+                    tools: $this->toolsFor($context, $runId, $resourceId !== null ? [$resourceId] : []),
+                    config: $cleanup === null ? $this->config : null,
+                    providerConnection: $providerName,
+                    modelName: $model,
+                    timeoutSeconds: $this->toolTimeout(),
+                    priorSteps: $priorSteps,
+                );
+                $agent->prompt($prompt);
+            } finally {
+                if ($cleanup !== null) {
+                    $cleanup();
+                }
+            }
 
             $steps = $this->runs->listSteps($context, $runId);
             foreach ($steps as $step) {

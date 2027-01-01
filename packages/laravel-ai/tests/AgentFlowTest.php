@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Laravel\Ai\AiManager;
+use Laravel\Ai\Contracts\Providers\TextProvider;
 use Laravel\Ai\Responses\Data\ToolCall;
 use Symfony\Component\Process\Process;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
@@ -17,8 +20,10 @@ use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\ApprovedDispatches;
+use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\LaravelAi\ExecuteOfficeRun;
@@ -58,6 +63,68 @@ function configureDeterministicLaravelAi(
         }
     });
 }
+
+test('queued OfficeAgent uses tenant credentials and clears the on-demand provider', function (bool $throws): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    Config::set('vaulter-ai.profiles.documents.provider_connection', 'tenant_model');
+    Config::set('ai.providers.openai.store', false);
+    Config::set('ai.providers.openai.base_url', 'https://platform.example/v1');
+    $ai = $this->app->make(AiManager::class);
+    $host = $ai->build(['name' => 'host_provider', 'driver' => 'openai', 'key' => 'host-key']);
+    $this->app->make(DatabaseProviderSecretStore::class)->put(
+        $fixture->context->tenantId, 'tenant_model', 'openai', 'tenant-key', 'tenant-model',
+        'https://tenant.example/v1', ['X-Tenant' => 'example'],
+    );
+    Context::add('vaulter.ai.tenant_id', 'previous-tenant');
+    $run = $this->app->make(Runs::class)->createOrFind($fixture->context, 'laravel-ai', 'evt-tenant', 'rev-1', ['prompt' => 'review document']);
+    $name = null;
+    OfficeAgent::fake(function ($prompt, $attachments, TextProvider $provider, string $model) use (&$name, $throws): string {
+        $name = $provider->name();
+        expect($name)->not->toBe(Config::get('ai.default'))
+            ->and($provider->providerCredentials()['key'])->toBe('tenant-key')
+            ->and($provider->additionalConfiguration()['url'])->toBe('https://tenant.example/v1')
+            ->and($provider->additionalConfiguration()['headers'])->toBe(['X-Tenant' => 'example'])
+            ->and($provider->additionalConfiguration()['store'])->toBeFalse()
+            ->and($provider->additionalConfiguration())->not->toHaveKey('base_url')
+            ->and($model)->toBe('tenant-model');
+        if ($throws) {
+            throw new RuntimeException('tenant prompt failed');
+        }
+
+        return 'Reviewed.';
+    });
+
+    $job = new ExecuteOfficeRun($fixture->context->tenantId, $run->runId);
+    $execute = fn () => $job->handle($this->app->make(LaravelOfficeExecutor::class), $this->app->make(RunContextResolver::class));
+    if ($throws) {
+        expect($execute)->toThrow(RuntimeException::class, 'tenant prompt failed');
+    } else {
+        $execute();
+    }
+
+    expect($name)->toBeString()
+        ->and(Config::has('ai.providers.'.$name))->toBeFalse()
+        ->and($ai->textProvider('host_provider'))->toBe($host)
+        ->and(fn () => $ai->textProvider($name))->toThrow(InvalidArgumentException::class);
+})->with(['success' => false, 'prompt failure' => true]);
+
+test('queued OfficeAgent releases the lease without prompting when tenant decryption fails', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    $this->app->make(DatabaseProviderSecretStore::class)->put($fixture->context->tenantId, 'office_model', 'openai', 'tenant-key');
+    Config::set('vaulter-ai.secret_store.keys.1', str_repeat('x', 32));
+    $runs = $this->app->make(Runs::class);
+    $run = $runs->createOrFind($fixture->context, 'laravel-ai', 'evt-decrypt', 'rev-1', ['prompt' => 'private document']);
+    OfficeAgent::fake(['Unexpected platform prompt']);
+
+    $job = new ExecuteOfficeRun($fixture->context->tenantId, $run->runId);
+    expect(fn () => $job->handle($this->app->make(LaravelOfficeExecutor::class), $this->app->make(RunContextResolver::class)))
+        ->toThrow(OfficeException::class);
+    OfficeAgent::assertNeverPrompted();
+    $released = $runs->find($fixture->context, $run->runId);
+    expect($released->state)->toBe('reconcile')->and($released->leaseToken)->toBeNull();
+});
 
 test('deterministic OfficeAgent completes full search->read->describe->prepare->commit->verify flow without secrets', function (): void {
     $fixture = new TextCommandFixture($this->app, automatic: true);
