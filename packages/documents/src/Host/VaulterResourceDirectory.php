@@ -16,17 +16,14 @@ use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Projection\TextProjectionReader;
+use Vaulter\Ai\Drive\DriveResourceResolver;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Contracts\DriveHandle;
-use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\SearchOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Enums\NodeKind;
-use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
-use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Vaulter;
 use Vaulter\Support\Identity;
 
@@ -74,7 +71,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
             if ($resourceType !== null && $resourceType !== ResourceType::Text) {
                 return [];
             }
-            foreach ($this->candidateDrives($context, $actor) as $drive) {
+            foreach ($this->driveResolver()->candidateDrives($context, $actor) as $drive) {
                 foreach ($policy->publicationCandidates($context, $drive->snapshot()->id, $query) as $nodeId) {
                     $copy = $this->published->resolve($policy, $context, $drive, $nodeId, $query);
                     if ($copy !== null) {
@@ -113,7 +110,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
             if ($pendingNodeIds !== [] && count($pendingNodeIds) <= 8 && ! $needsUnicodeFallback) {
                 foreach ($pendingNodeIds as $nodeId => $hit) {
-                    $node = $this->findAuthorizedNode($acting, strval($nodeId));
+                    $node = DriveResourceResolver::findAuthorizedNode($acting, strval($nodeId));
                     if ($node === null || ! self::currentHit($node, $hit)) {
                         continue;
                     }
@@ -167,7 +164,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
     private function searchBatches(CallContext $context, Authorizable $actor, string $query, int $limit): Generator
     {
         $groups = [];
-        foreach ($this->candidateDrives($context, $actor) as $drive) {
+        foreach ($this->driveResolver()->candidateDrives($context, $actor) as $drive) {
             $scope = $this->scopes->forContext($context, $drive->snapshot()->id);
             $key = serialize([(string) $scope['tenant_id'], $scope['project_scope']]);
             $groups[$key]['scope'] = $scope;
@@ -219,7 +216,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                 : null;
         }
 
-        return $this->findIn($this->candidateDrives($context, $actor), $actor, $resourceId, $permission);
+        return $this->driveResolver()->findAccessible($context, $actor, $resourceId, $permission);
     }
 
     /**
@@ -240,21 +237,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
             return $permission === Ability::View->value ? $this->filterPublished($context, $resourceIds, '') : [];
         }
 
-        // Resolve the caller's drives once for the whole batch, not once per id.
-        $drives = $this->candidateDrives($context, $actor);
-        if ($permission === Ability::View->value && count($resourceIds) > 8) {
-            return $this->batchFindViewAccessible($drives, $actor, $resourceIds);
-        }
-
-        $result = [];
-        foreach ($resourceIds as $resourceId) {
-            $entry = $this->findIn($drives, $actor, $resourceId, $permission);
-            if ($entry !== null) {
-                $result[$resourceId] = $entry;
-            }
-        }
-
-        return $result;
+        return $this->driveResolver()->filterAccessible($context, $actor, $resourceIds, $permission);
     }
 
     /** @param list<string> $resourceIds */
@@ -266,7 +249,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
             return [];
         }
         $entries = [];
-        foreach ($this->candidateDrives($context, $actor) as $drive) {
+        foreach ($this->driveResolver()->candidateDrives($context, $actor) as $drive) {
             foreach ($resourceIds as $resourceId) {
                 $copy = $this->published->resolve($policy, $context, $drive, $resourceId, $query);
                 if ($copy !== null) {
@@ -276,57 +259,6 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         }
 
         return $entries;
-    }
-
-    /**
-     * @param  list<DriveHandle>  $drives
-     * @param  list<string>  $resourceIds
-     * @return array<string, ResourceEntry>
-     */
-    private function batchFindViewAccessible(array $drives, Authorizable $actor, array $resourceIds): array
-    {
-        $pending = array_flip($resourceIds);
-        $matchedById = [];
-
-        foreach ($drives as $drive) {
-            $acting = $drive->actingAs($actor);
-            $cursor = null;
-            do {
-                try {
-                    $page = $acting->nodes()->search(
-                        '',
-                        SearchOptions::make()->perPage(200)->cursor($cursor),
-                    );
-                } catch (Throwable) {
-                    break;
-                }
-
-                foreach ($page->items as $node) {
-                    /** @var NodeSnapshot $node */
-                    if (! isset($pending[$node->id])) {
-                        continue;
-                    }
-                    $entry = $this->toEntry($node);
-                    unset($pending[$node->id]);
-                    if ($entry !== null) {
-                        $matchedById[$entry->resourceId] = $entry;
-                    }
-                    if ($pending === []) {
-                        break 2;
-                    }
-                }
-                $cursor = $page->nextCursor;
-            } while ($cursor !== null);
-        }
-
-        $ordered = [];
-        foreach ($resourceIds as $resourceId) {
-            if (isset($matchedById[$resourceId])) {
-                $ordered[$resourceId] = $matchedById[$resourceId];
-            }
-        }
-
-        return $ordered;
     }
 
     /**
@@ -493,7 +425,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         array &$found,
     ): void {
         $remaining = $legacyByDoc;
-        foreach ($this->visibleDocuments($acting) as $node) {
+        foreach (DriveResourceResolver::visibleDocuments($acting) as $node) {
             $entry = $this->toEntry($node);
             if ($entry === null || $entry->resourceType !== ResourceType::Text || ($resourceType !== null && $resourceType !== ResourceType::Text)) {
                 continue;
@@ -529,15 +461,6 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
     {
         return $node->document !== null && $node->document->epoch === $hit['generation']
             && $node->document->stateVersion === $hit['position'];
-    }
-
-    private function findAuthorizedNode(DriveHandle $acting, string $nodeId): ?NodeSnapshot
-    {
-        try {
-            return $acting->nodes()->find($nodeId);
-        } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
-            return null;
-        }
     }
 
     private function allowsPublication(CallContext $context, ResourceEntry $entry, string $publicationState): bool
@@ -605,64 +528,14 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         );
     }
 
-    /** @param  list<DriveHandle>  $drives */
-    private function findIn(array $drives, Authorizable $actor, string $resourceId, string $permission): ?ResourceEntry
+    private function driveResolver(): DriveResourceResolver
     {
-        foreach ($drives as $drive) {
-            $acting = $drive->actingAs($actor);
-
-            try {
-                $node = $acting->nodes()->find($resourceId);
-            } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
-                continue;
-            }
-
-            $entry = $this->toEntry($node);
-            if ($entry === null) {
-                return null;
-            }
-
-            if ($permission !== Ability::View->value) {
-                $abilities = $acting->nodes()->abilities($node);
-                if (! ($abilities->flags[$permission] ?? false)) {
-                    return null;
-                }
-            }
-
-            return $entry;
-        }
-
-        return null;
-    }
-
-    /**
-     * @return list<DriveHandle>
-     */
-    private function candidateDrives(CallContext $context, Authorizable $actor): array
-    {
-        if ($context->driveId !== null && $context->driveId !== '') {
-            $drive = $this->vaulter->findDriveById($context->driveId);
-            if ($drive === null || ! $this->matchesScope($context, $drive)) {
-                return [];
-            }
-
-            return [$drive];
-        }
-
-        $drives = [];
-        $cursor = null;
-        do {
-            $page = $this->vaulter->drives($actor, ListOptions::make()->perPage(50)->cursor($cursor));
-            foreach ($page->items as $snapshot) {
-                $handle = $this->vaulter->findDriveById($snapshot->id);
-                if ($handle !== null && $this->matchesScope($context, $handle)) {
-                    $drives[] = $handle;
-                }
-            }
-            $cursor = $page->nextCursor;
-        } while ($cursor !== null);
-
-        return $drives;
+        return new DriveResourceResolver(
+            $this->vaulter,
+            $this->matchesScope(...),
+            $this->toEntry(...),
+            scanLargeViewBatches: true,
+        );
     }
 
     private function matchesScope(CallContext $context, DriveHandle $drive): bool
@@ -673,40 +546,6 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
         return (string) $driveScope['tenant_id'] === (string) $callerScope['tenant_id']
             && $driveScope['project_scope'] === $callerScope['project_scope'];
-    }
-
-    /**
-     * @return Generator<int, NodeSnapshot>
-     */
-    private function visibleDocuments(DriveHandle $actingDrive): Generator
-    {
-        $queue = [null];
-        while ($queue !== []) {
-            $folderId = array_shift($queue);
-            $cursor = null;
-            do {
-                try {
-                    $page = $actingDrive->nodes()->children(
-                        $folderId,
-                        ListOptions::make()->perPage(100)->cursor($cursor),
-                    );
-                } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
-                    break;
-                }
-                foreach ($page->items as $node) {
-                    /** @var NodeSnapshot $node */
-                    if ($node->kind === NodeKind::Folder) {
-                        $queue[] = $node->id;
-
-                        continue;
-                    }
-                    if ($node->kind === NodeKind::Document && $node->document !== null) {
-                        yield $node;
-                    }
-                }
-                $cursor = $page->nextCursor;
-            } while ($cursor !== null);
-        }
     }
 
     private function toEntry(NodeSnapshot $node): ?ResourceEntry

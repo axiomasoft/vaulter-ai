@@ -57,6 +57,7 @@
     <source>
         <include>
             <directory>packages/core/src</directory>
+            <directory>packages/drive/src</directory>
             <directory>packages/documents/src</directory>
             <directory>packages/collaboration/src</directory>
             <directory>packages/sheets/src</directory>

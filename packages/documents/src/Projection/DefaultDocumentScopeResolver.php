@@ -6,8 +6,8 @@ namespace Vaulter\Ai\Documents\Projection;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Vaulter\Ai\Core\Data\CallContext;
-use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
+use Vaulter\Ai\Drive\DriveResourceResolver;
 use Vaulter\Configuration\IdsOptions;
 
 /**
@@ -28,7 +28,7 @@ final class DefaultDocumentScopeResolver implements DocumentScopeResolver
     public function bindDriveScope(string $driveId, int|string $tenantId, string $projectScope): void
     {
         $this->driveScopes[$driveId] = [
-            'tenant_id' => $this->normalizeTenantKey((string) $tenantId),
+            'tenant_id' => DriveResourceResolver::normalizeTenantKey($this->ids, (string) $tenantId),
             'project_scope' => $projectScope,
         ];
     }
@@ -37,7 +37,7 @@ final class DefaultDocumentScopeResolver implements DocumentScopeResolver
     public function forContext(CallContext $context, ?string $driveId = null): array
     {
         return [
-            'tenant_id' => $this->normalizeTenantKey($context->tenantId),
+            'tenant_id' => DriveResourceResolver::normalizeTenantKey($this->ids, $context->tenantId),
             'project_scope' => $context->projectScope,
         ];
     }
@@ -54,22 +54,9 @@ final class DefaultDocumentScopeResolver implements DocumentScopeResolver
             : $this->defaultTenantString();
 
         return [
-            'tenant_id' => $this->normalizeTenantKey($tenantRaw),
+            'tenant_id' => DriveResourceResolver::normalizeTenantKey($this->ids, $tenantRaw),
             'project_scope' => $this->defaultProjectScope(),
         ];
-    }
-
-    private function normalizeTenantKey(string $raw): int|string
-    {
-        if ($this->ids->hostKeys === 'bigint') {
-            if (preg_match('/^[0-9]+$/', $raw) !== 1) {
-                throw OfficeException::resourceUnavailable();
-            }
-
-            return (int) $raw;
-        }
-
-        return $raw;
     }
 
     private function defaultTenantString(): string

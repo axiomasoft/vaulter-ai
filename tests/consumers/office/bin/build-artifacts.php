@@ -130,6 +130,7 @@ function copyTreeWithoutSymlinks(string $src, string $dst): void
 
 $packages = [
     ['axiomasoft/vaulter-ai-core', '1.0.0', $repoRoot.'/packages/core', []],
+    ['axiomasoft/vaulter-ai-drive', '1.0.0', $repoRoot.'/packages/drive', []],
     ['axiomasoft/vaulter-ai-documents', '1.0.0', $repoRoot.'/packages/documents', [
         'axiomasoft/vaulter-ai-core' => '^1.0',
         'axiomasoft/vaulter-core' => '^1.0',
