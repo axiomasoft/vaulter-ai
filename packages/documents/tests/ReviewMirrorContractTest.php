@@ -731,3 +731,47 @@ it('scopes an unqualified scheduled run before claiming any host-owned work', fu
         ->and(RestoreTenantContext::current())->toBeNull()
         ->and(app(TenantResolver::class))->toBe($host);
 });
+
+it('contains unexpected and non-retryable mirror failures without stalling later rows', function (): void {
+    $first = $this->fixture->prepare();
+    $second = $this->fixture->prepare();
+    $inner = $this->port;
+    $flaky = new class($inner, $first->proposal_id) implements ProposalMirrorPort
+    {
+        public function __construct(
+            private ProposalMirrorPort $inner,
+            private string $failingProposalId,
+        ) {}
+
+        public function contractVersion(): int
+        {
+            return $this->inner->contractVersion();
+        }
+
+        public function project(OfficeMirrorState $event, ?DriveContext $editContext): MirrorResult
+        {
+            if ($event->proposalId === $this->failingProposalId) {
+                throw new RuntimeException('boom');
+            }
+
+            return $this->inner->project($event, $editContext);
+        }
+
+        public function scanLegacyProposals(string $tenantId, ?string $cursor, int $limit): LegacyMirrorPage
+        {
+            return $this->inner->scanLegacyProposals($tenantId, $cursor, $limit);
+        }
+
+        public function attachLegacySuggestion(LegacyMirrorKey $key, OfficeMirrorState $authoritative): LegacyAttachResult
+        {
+            return $this->inner->attachLegacySuggestion($key, $authoritative);
+        }
+    };
+    app()->instance(ProposalMirrorPort::class, $flaky);
+    $reconciler = app(ReviewReconciler::class);
+    expect($reconciler->run('61', 2))->toBe(2);
+    $rows = $this->db->query(OfficeReviewNotifications::TABLE)->get()->keyBy('proposal_id');
+    expect((int) $rows[$first->proposal_id]->attempts)->toBe(1)
+        ->and($rows[$first->proposal_id]->last_error)->toBe('unexpected')
+        ->and((int) $rows[$second->proposal_id]->delivered_version)->toBeGreaterThan(0);
+});
