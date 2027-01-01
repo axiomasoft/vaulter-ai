@@ -10,6 +10,7 @@ export type {
   OfficeWorkspaceClientOptions,
   WorkspaceWireErrorPayload,
 } from './api/client'
+export { isSupportedProposalDiff, SUPPORTED_PROPOSAL_DIFF_KINDS } from './api/types'
 export type * from './api/types'
 export { useOfficeChat } from './composables/useOfficeChat'
 export type { ChatLiveFragment, DocumentChatClient, DocumentTurn, UseOfficeChatOptions } from './composables/useOfficeChat'

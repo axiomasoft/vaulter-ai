@@ -11,6 +11,8 @@ use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Documents\Commands\DeleteBlock;
+use Vaulter\Ai\Documents\Commands\InsertBlock;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
@@ -24,14 +26,19 @@ final readonly class TextProposalVisibility implements ProposalTargetVisibility
     public function canView(CallContext $viewer, ResourceEntry $resource, StoredProposal $proposal): bool
     {
         $plan = $proposal->plan;
-        if ($plan->command !== ReplaceExact::COMMAND) {
+        $blockKey = match ($plan->command) {
+            ReplaceExact::COMMAND, DeleteBlock::COMMAND => 'block_id',
+            InsertBlock::COMMAND => 'anchor_block_id',
+            default => null,
+        };
+        if ($blockKey === null) {
             return true;
         }
         if (! $proposal->hasPayload) {
             return false;
         }
 
-        $blockId = $plan->preconditions['block_id'] ?? null;
+        $blockId = $plan->preconditions[$blockKey] ?? null;
         $documentId = $plan->preconditions['document_id'] ?? null;
         if (! is_string($blockId) || $blockId === '' || ! is_string($documentId) || $documentId === '') {
             return false;
