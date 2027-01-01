@@ -32,6 +32,7 @@ use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HostExecutorCommandOwner;
 
 final readonly class Commit
 {
@@ -272,7 +273,8 @@ final readonly class Commit
                     throw OfficeException::resourceUnavailable();
                 }
             };
-            if ($owner instanceof GuardedCommandOwner) {
+            // Legacy host executors still need a separate tenant transaction for the guard.
+            if ($owner instanceof GuardedCommandOwner && (! $owner instanceof HostExecutorCommandOwner || $owner->supportsGuardedCommit())) {
                 $outcome = $owner->commitGuarded($scope, $proposal->plan, $assertCanCommit);
             } else {
                 $this->db->transaction($assertCanCommit, $scope->context->tenantId);
