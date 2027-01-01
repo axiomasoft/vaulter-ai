@@ -79,10 +79,11 @@ final readonly class UpdateSlideNotes implements OfficeCommand
             throw OfficeException::invalidInput('Invalid arguments for slides.update_notes@1.');
         }
 
-        if (! $token->completeScope
-            || ! in_array($token->selectorKind, ['slide_notes', 'slide_detail'], true)
-            || ($token->dependencies['slide_id'] ?? null) !== $slideId) {
-            throw OfficeException::preconditionFailed('Read slide_notes or slide_detail for the target slide first.');
+        $previousNotes = $token->dependencies['notes'] ?? null;
+        if (! $token->completeScope || $token->selectorKind !== 'slide_notes'
+            || ($token->dependencies['slide_id'] ?? null) !== $slideId
+            || ! is_string($previousNotes)) {
+            throw OfficeException::preconditionFailed('Read slide_notes for the target slide first.');
         }
 
         $writeMode = $resource->writeMode ?? 'snapshot';
@@ -106,7 +107,7 @@ final readonly class UpdateSlideNotes implements OfficeCommand
             ownerKey: $owner->key(),
             preconditions: [
                 'slide_id' => $slideId,
-                'previous_notes' => is_string($token->dependencies['notes'] ?? null) ? $token->dependencies['notes'] : null,
+                'previous_notes' => $previousNotes,
                 'notes' => $notes,
             ],
         );
