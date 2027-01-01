@@ -6,10 +6,12 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Config;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
@@ -19,9 +21,55 @@ use Vaulter\Documents\Facades\Documents;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Access\ValueObjects\Subject;
 use Vaulter\Drive\Data\Access\GrantInput;
+use Vaulter\Drive\Enums\Access\InheritanceRestriction;
 use Vaulter\Drive\Facades\Vaulter;
 
 uses(OfficeTestCase::class);
+
+test('body search shares bounded projection pages across drives and skips denied hits', function (int $denied, int $pages): void {
+    Config::set('vaulter-ai-documents.default_tenant_id', '61');
+    $actor = TestActor::query()->create(['name' => 'Reader', 'email' => 'shared-scope@example.test']);
+    $first = Vaulter::drive(TestOwner::query()->create(['name' => 'First']))->asSystem('seed');
+    $second = Vaulter::drive(TestOwner::query()->create(['name' => 'Second']))->asSystem('seed');
+    foreach ([$first, $second] as $drive) {
+        $drive->access()->grant($drive->root()->id, new GrantInput(Subject::ofModel($actor), RoleRegistry::READER));
+    }
+
+    $body = static fn (int $blocks): array => [
+        'type' => 'doc',
+        'content' => array_map(static fn (int $i): array => [
+            'type' => 'paragraph',
+            'attrs' => ['blockId' => "p{$i}"],
+            'content' => [['type' => 'text', 'text' => "Obsidian {$i}"]],
+        ], range(1, $blocks)),
+    ];
+    $hidden = $first->folders()->create('Restricted');
+    $first->access()->restrictInheritance($hidden->id, InheritanceRestriction::Empty);
+    for ($i = 1; $i <= $denied; $i++) {
+        Documents::in($first)->create("Secret {$i}", 'vaulter/rich-text', $body(1), $hidden->id);
+    }
+    $left = Documents::in($first)->create('Left', 'vaulter/rich-text', $body(4));
+    $right = Documents::in($second)->create('Right', 'vaulter/rich-text', $body(4));
+
+    $queries = [];
+    $this->app->make(VaulterDatabase::class)->connection()->listen(static function (QueryExecuted $query) use (&$queries): void {
+        if (str_contains($query->sql, 'ai_text_blocks')) {
+            $queries[] = $query->sql;
+        }
+    });
+
+    $context = new CallContext('61', 'default', 'user/'.$actor->getKey(), 'documents', '1', null, $actor);
+    $found = $this->app->make(ResourceDirectory::class)->searchCandidates($context, 'obsidian', ResourceType::Text, 2);
+
+    expect(array_column($found, 'resourceId'))->toEqualCanonicalizing([$left->id, $right->id])
+        ->and($queries)->toHaveCount($pages);
+    foreach ($queries as $sql) {
+        expect($sql)->toMatch('/\blimit 24\b/i');
+    }
+    foreach ($found as $entry) {
+        expect(array_column($entry->metadata['search_matches'], 'block_id'))->toBe(['p1', 'p2', 'p3']);
+    }
+})->with(['one shared page' => [2, 1], 'full page denied' => [8, 2]]);
 
 test('body-text search maps projection hits to nodes without loading any document state', function (): void {
     Config::set('vaulter-ai-documents.default_tenant_id', '61');

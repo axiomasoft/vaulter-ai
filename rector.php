@@ -23,6 +23,7 @@ use Rector\TypeDeclaration\Rector\ClassMethod\NarrowObjectReturnTypeRector;
 return static function (RectorConfig $rectorConfig): void {
     $rectorConfig->paths([
         __DIR__.'/packages/core/src',
+        __DIR__.'/packages/drive/src',
         __DIR__.'/packages/documents/src',
         __DIR__.'/packages/html/src',
         __DIR__.'/packages/pdf/src',

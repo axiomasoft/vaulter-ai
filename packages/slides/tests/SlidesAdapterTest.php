@@ -191,6 +191,25 @@ function bindSlidesFixtures(object $test): array
     ];
 }
 
+test('Updating speaker notes rejects a slide_detail read of the same slide', function (): void {
+    [$editor] = bindSlidesFixtures($this);
+    $office = $this->app->make(Office::class);
+    $detail = $office->handle($editor, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => 'deck-1',
+        'selector' => (object) ['kind' => 'slide_detail', 'slide_id' => 's1'],
+    ]));
+    expect($detail->ok)->toBeTrue();
+
+    $prep = $office->handle($editor, new OfficeRequest(1, OfficeOperation::Prepare, (object) [
+        'resource_id' => 'deck-1',
+        'command' => UpdateSlideNotes::COMMAND,
+        'read_token' => $detail->result->read_token,
+        'arguments' => (object) ['slide_id' => 's1', 'notes' => 'Updated talking points'],
+    ]));
+    expect($prep->ok)->toBeFalse()
+        ->and($prep->errorCode)->toBe(ErrorCode::PreconditionFailed);
+});
+
 test('Slides adapter survives Octane scoped flushes, reads all selectors, cites search, and executes human-gated mutations end to end', function (): void {
     [$editor, $reader, $source, $executor] = bindSlidesFixtures($this);
 
@@ -327,4 +346,10 @@ test('Slides adapter survives Octane scoped flushes, reads all selectors, cites 
     ]));
     expect($notesPrep->ok)->toBeTrue()
         ->and($addPrep->ok)->toBeTrue();
+
+    $notesProposal = $this->app->make(Proposals::class)->find($editor, 'deck-1', (string) $notesPrep->result->proposal_id);
+    expect($this->app->make(ProposalDiffBuilder::class)->build($notesProposal))->toMatchArray([
+        'previous_notes' => 'Initial speaker notes',
+        'notes' => 'Updated talking points',
+    ]);
 });

@@ -14,6 +14,7 @@
         "php": ">=8.5 <8.7",
         "axiomasoft/packman-plugins": "^0.1",
         "axiomasoft/vaulter-ai-core": "^1.0",
+        "axiomasoft/vaulter-ai-drive": "^1.0",
         "axiomasoft/vaulter-core": "^1.0",
         "axiomasoft/vaulter-documents": "^1.0",
         "axiomasoft/vaulter-drive": "^1.0",

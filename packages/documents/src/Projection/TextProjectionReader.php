@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents\Projection;
 
+use Generator;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\JoinClause;
 use JsonException;
 use Vaulter\Ai\Core\Contracts\Clock;
@@ -19,6 +21,16 @@ use Vaulter\Database\VaulterDatabase;
 /**
  * Snapshot-consistent reader of published AI text projections using single-query JOINs
  * against v_ai_text_projection_heads and v_ai_text_blocks.
+ *
+ * @phpstan-type SearchHit array{
+ *   document_id: string|int,
+ *   node_id: string|int|null,
+ *   revision_id: string|int|null,
+ *   generation: int,
+ *   position: int,
+ *   publication_state: string,
+ *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
+ * }
  */
 final readonly class TextProjectionReader
 {
@@ -358,15 +370,7 @@ final readonly class TextProjectionReader
     /**
      * Search projection blocks matching the query within scope and return provenance + top block citations.
      *
-     * @return list<array{
-     *   document_id: string|int,
-     *   node_id: string|int|null,
-     *   revision_id: string|int|null,
-     *   generation: int,
-     *   position: int,
-     *   publication_state: string,
-     *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
-     * }>
+     * @return list<SearchHit>
      */
     public function searchMatchingProvenance(
         int|string $tenantKey,
@@ -375,9 +379,10 @@ final readonly class TextProjectionReader
         ?int $limit = null,
         int $maxMatchesPerDoc = 3,
         bool $includeMatches = true,
+        int|string|null $afterDocumentId = null,
     ): array {
         $trimmed = trim($query);
-        if ($trimmed === '') {
+        if ($trimmed === '' || ($limit !== null && $limit < 1)) {
             return [];
         }
 
@@ -399,9 +404,10 @@ final readonly class TextProjectionReader
                     ->on('b.build_id', '=', 'h.build_id');
             })
             ->where('h.tenant_id', $tenantKey)
-            ->where('h.project_scope', $projectScope)
-            ->orderBy('h.document_id')
-            ->orderBy('b.ordinal');
+            ->where('h.project_scope', $projectScope);
+        if ($afterDocumentId !== null) {
+            $builder->where('h.document_id', '>', $afterDocumentId);
+        }
 
         $columns = [
             'h.document_id',
@@ -410,52 +416,60 @@ final readonly class TextProjectionReader
             'h.source_generation',
             'h.source_position',
             'h.publication_state',
-            'b.block_id',
             'b.ordinal',
-            'b.heading_path',
-            'b.formatted_node',
-            'b.search_text',
         ];
-
+        $cap = $includeMatches ? max(1, $maxMatchesPerDoc) : 1;
         $isPgsql = $this->database->driver() === 'pgsql';
         if ($isPgsql) {
-            $builder->whereRaw(self::PG_MATCH, [$trimmed]);
+            // Bound both documents and citations before joining the formatted payload.
+            $ranked = $builder->whereRaw(self::PG_MATCH, [$trimmed])
+                ->select([...$columns, 'h.tenant_id', 'h.project_scope', 'h.build_id'])
+                ->selectRaw('row_number() over (partition by h.document_id order by b.ordinal) as block_rank')
+                ->selectRaw('dense_rank() over (order by h.document_id) as document_rank');
+            $page = $this->database->connection()->query()->fromSub($ranked, 'ranked')
+                ->where('block_rank', '<=', $cap)
+                ->orderBy('document_id')->orderBy('ordinal');
             if ($limit !== null) {
-                $builder->limit(max(1, $limit) * max(1, $maxMatchesPerDoc) * 4);
+                $page->where('document_rank', '<=', $limit)->limit($limit * $cap);
             }
+            if ($includeMatches) {
+                $page = $this->database->connection()->query()->fromSub($page, 'm')
+                    ->join($blocksTable.' as b', static function (JoinClause $join): void {
+                        $join->on('b.tenant_id', '=', 'm.tenant_id')
+                            ->on('b.project_scope', '=', 'm.project_scope')
+                            ->on('b.document_id', '=', 'm.document_id')
+                            ->on('b.source_generation', '=', 'm.source_generation')
+                            ->on('b.build_id', '=', 'm.build_id')
+                            ->on('b.ordinal', '=', 'm.ordinal');
+                    })
+                    ->select(['m.*', 'b.block_id', 'b.heading_path', 'b.formatted_node'])
+                    ->orderBy('m.document_id')->orderBy('m.ordinal');
+            }
+            $rows = $page->get();
+        } else {
+            $builder->select([...$columns, 'b.search_text'])->orderBy('h.document_id')->orderBy('b.ordinal');
+            if ($includeMatches) {
+                $builder->addSelect(['b.block_id', 'b.heading_path', 'b.formatted_node']);
+            }
+            $rows = $this->fallbackSearchRows($builder, $limit === null ? null : $limit * $cap);
         }
 
-        $rows = $builder->get($columns);
-
-        /**
-         * @var array<string, array{
-         *   document_id: string|int,
-         *   node_id: string|int|null,
-         *   revision_id: string|int|null,
-         *   generation: int,
-         *   position: int,
-         *   publication_state: string,
-         *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
-         * }> $grouped
-         */
+        /** @var array<string, SearchHit> $grouped */
         $grouped = [];
-        $cap = max(1, $maxMatchesPerDoc);
-
         foreach ($rows as $row) {
-            if (! $isPgsql && ! $this->matchesSearchTerms(QueryRecord::str($row, 'search_text'), $terms)) {
-                continue;
-            }
-
             $docRaw = QueryRecord::raw($row, 'document_id');
             if (! is_int($docRaw) && ! is_string($docRaw)) {
                 continue;
             }
             $docKey = (string) $docRaw;
+            if ($limit !== null && count($grouped) >= $limit && ! isset($grouped[$docKey])) {
+                break;
+            }
+            if (! $isPgsql && ! $this->matchesSearchTerms(QueryRecord::str($row, 'search_text'), $terms)) {
+                continue;
+            }
 
             if (! isset($grouped[$docKey])) {
-                if ($limit !== null && count($grouped) >= $limit) {
-                    continue;
-                }
                 $nodeRaw = QueryRecord::raw($row, 'node_id');
                 $revRaw = QueryRecord::raw($row, 'revision_id');
                 $pubState = QueryRecord::str($row, 'publication_state', 'published');
@@ -489,6 +503,33 @@ final readonly class TextProjectionReader
         }
 
         return array_values($grouped);
+    }
+
+    /**
+     * PHP tokenization may reject an entire batch or split a document across batches.
+     *
+     * @return Generator<int, object>
+     */
+    private function fallbackSearchRows(Builder $builder, ?int $rowLimit): Generator
+    {
+        if ($rowLimit === null) {
+            yield from $builder->get();
+
+            return;
+        }
+
+        $page = $builder->limit($rowLimit);
+        do {
+            $rows = $page->get();
+            yield from $rows;
+            $last = $rows->last();
+            if ($last === null || $rows->count() < $rowLimit) {
+                return;
+            }
+            $page = (clone $builder)->whereRowValues(
+                ['h.document_id', 'b.ordinal'], '>', [QueryRecord::raw($last, 'document_id'), QueryRecord::int($last, 'ordinal')],
+            );
+        } while (true);
     }
 
     /**

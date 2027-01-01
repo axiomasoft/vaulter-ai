@@ -26,6 +26,7 @@ use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
+use Vaulter\Documents\Data\Documents\DocumentMetadata;
 use Vaulter\Sheets\Contracts\WorkbookRangeReader;
 
 /**
@@ -94,6 +95,16 @@ final readonly class SheetReader implements CurrentResourceMarker, ListsAddition
 
     public function currentMarker(CallContext $context, ResourceEntry $resource): Marker
     {
+        // Read the version counters without loading the workbook during approval.
+        $meta = WorkbookProblemMapper::call(fn (): ?DocumentMetadata => $this->access->metadata($context, $resource));
+        if ($meta !== null) {
+            if ($meta->type !== 'vaulter/spreadsheet') {
+                throw OfficeException::resourceUnavailable();
+            }
+
+            return new Marker($meta->generation, $meta->stateVersion);
+        }
+
         $workbooks = $this->access->workbooks($context, $resource);
         $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($resource->resourceId));
 

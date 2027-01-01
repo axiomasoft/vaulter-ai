@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Sheets\Host;
 
-use Generator;
 use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Throwable;
@@ -12,18 +11,13 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
-use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Drive\DriveResourceResolver;
 use Vaulter\Configuration\IdsOptions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Drive\Contracts\DriveHandle;
-use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\SearchOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
-use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Enums\NodeKind;
-use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
-use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Vaulter;
 
 /**
@@ -71,7 +65,7 @@ final class SheetResourceDirectory implements ResourceDirectory
         $trimmed = trim($query);
         $isPgsql = $this->vaulterDb->driver() === 'pgsql';
 
-        foreach ($this->candidateDrives($context, $actor) as $drive) {
+        foreach ($this->driveResolver()->candidateDrives($context, $actor) as $drive) {
             $acting = $drive->actingAs($actor);
 
             $cursor = null;
@@ -100,7 +94,7 @@ final class SheetResourceDirectory implements ResourceDirectory
 
             if ($trimmed !== '' && ! $isPgsql) {
                 $queryLower = mb_strtolower($trimmed);
-                foreach ($this->visibleDocuments($acting) as $node) {
+                foreach (DriveResourceResolver::visibleDocuments($acting) as $node) {
                     if (isset($found[$node->id])) {
                         continue;
                     }
@@ -131,7 +125,7 @@ final class SheetResourceDirectory implements ResourceDirectory
             return null;
         }
 
-        return $this->findIn($this->candidateDrives($context, $actor), $actor, $resourceId, $permission);
+        return $this->driveResolver()->findAccessible($context, $actor, $resourceId, $permission);
     }
 
     /**
@@ -148,75 +142,17 @@ final class SheetResourceDirectory implements ResourceDirectory
             return [];
         }
 
-        // Resolve the caller's drives once for the whole batch, not once per id.
-        $drives = $this->candidateDrives($context, $actor);
-        $result = [];
-        foreach ($resourceIds as $resourceId) {
-            $entry = $this->findIn($drives, $actor, $resourceId, $permission);
-            if ($entry !== null) {
-                $result[$resourceId] = $entry;
-            }
-        }
-
-        return $result;
+        return $this->driveResolver()->filterAccessible($context, $actor, $resourceIds, $permission);
     }
 
-    /** @param  list<DriveHandle>  $drives */
-    private function findIn(array $drives, Authorizable $actor, string $resourceId, string $permission): ?ResourceEntry
+    private function driveResolver(): DriveResourceResolver
     {
-        foreach ($drives as $drive) {
-            $acting = $drive->actingAs($actor);
-
-            try {
-                $node = $acting->nodes()->find($resourceId);
-            } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
-                continue;
-            }
-
-            $entry = $this->toEntry($node);
-            if ($entry === null) {
-                return null;
-            }
-
-            if ($permission !== Ability::View->value) {
-                $abilities = $acting->nodes()->abilities($node);
-                if (! ($abilities->flags[$permission] ?? false)) {
-                    return null;
-                }
-            }
-
-            return $entry;
-        }
-
-        return null;
-    }
-
-    /** @return list<DriveHandle> */
-    private function candidateDrives(CallContext $context, Authorizable $actor): array
-    {
-        if ($context->driveId !== null && $context->driveId !== '') {
-            $drive = $this->vaulter->findDriveById($context->driveId);
-            if ($drive === null || ! $this->matchesScope($context, $drive)) {
-                return [];
-            }
-
-            return [$drive];
-        }
-
-        $drives = [];
-        $cursor = null;
-        do {
-            $page = $this->vaulter->drives($actor, ListOptions::make()->perPage(50)->cursor($cursor));
-            foreach ($page->items as $snapshot) {
-                $handle = $this->vaulter->findDriveById($snapshot->id);
-                if ($handle !== null && $this->matchesScope($context, $handle)) {
-                    $drives[] = $handle;
-                }
-            }
-            $cursor = $page->nextCursor;
-        } while ($cursor !== null);
-
-        return $drives;
+        return new DriveResourceResolver(
+            $this->vaulter,
+            $this->matchesScope(...),
+            $this->toEntry(...),
+            scanLargeViewBatches: false,
+        );
     }
 
     private function matchesScope(CallContext $context, DriveHandle $drive): bool
@@ -238,11 +174,7 @@ final class SheetResourceDirectory implements ResourceDirectory
 
     private function normalizeTenantString(string $raw): string
     {
-        if ($this->ids->hostKeys === 'bigint' && preg_match('/^[0-9]+$/', $raw) !== 1) {
-            throw OfficeException::resourceUnavailable();
-        }
-
-        return $raw;
+        return DriveResourceResolver::normalizeTenantKey($this->ids, $raw, preserveString: true);
     }
 
     private function defaultTenantString(): string
@@ -262,38 +194,6 @@ final class SheetResourceDirectory implements ResourceDirectory
             ?? $this->config->get('vaulter-ai-documents.default_project_scope', 'default');
 
         return is_string($configured) && $configured !== '' ? $configured : 'default';
-    }
-
-    /** @return Generator<int, NodeSnapshot> */
-    private function visibleDocuments(DriveHandle $actingDrive): Generator
-    {
-        $queue = [null];
-        while ($queue !== []) {
-            $folderId = array_shift($queue);
-            $cursor = null;
-            do {
-                try {
-                    $page = $actingDrive->nodes()->children(
-                        $folderId,
-                        ListOptions::make()->perPage(100)->cursor($cursor),
-                    );
-                } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
-                    break;
-                }
-                foreach ($page->items as $node) {
-                    /** @var NodeSnapshot $node */
-                    if ($node->kind === NodeKind::Folder) {
-                        $queue[] = $node->id;
-
-                        continue;
-                    }
-                    if ($node->kind === NodeKind::Document && $node->document !== null) {
-                        yield $node;
-                    }
-                }
-                $cursor = $page->nextCursor;
-            } while ($cursor !== null);
-        }
     }
 
     private function toEntry(NodeSnapshot $node): ?ResourceEntry

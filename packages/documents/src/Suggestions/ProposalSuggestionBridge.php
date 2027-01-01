@@ -19,13 +19,14 @@ use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Documents\Host\TextDocumentAccess;
 use Vaulter\Ai\Documents\Writing\TextReplacement;
+use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Support\Identity;
 
 /**
- * Optional bridge synchronizing v_ai_proposals lifecycle with v_document_suggestions
- * when vaulter-editor-pro/packages/review is installed (no hard dependency in Core).
+ * @deprecated The review_mirror.legacy bridge will be removed in the next major release.
+ * Enable review_mirror.enabled to use Editor Pro's ProposalMirrorPort.
  */
 final readonly class ProposalSuggestionBridge implements ProposalSuggestionPort
 {
@@ -50,14 +51,14 @@ final readonly class ProposalSuggestionBridge implements ProposalSuggestionPort
         if (! is_string($blockId) || $blockId === '' || ! is_string($expected) || ! is_string($replacement)) {
             return;
         }
-        if (! $this->isSuggestionsTableAvailable()) {
+        $table = $this->suggestionsTable();
+        if ($table === null) {
             return;
         }
 
         $startUtf16 = is_int($pre['start_utf16'] ?? null) ? max(0, $pre['start_utf16']) : 0;
         $toUtf16 = $expected === '' ? $startUtf16 : ($startUtf16 + TextReplacement::length($expected));
 
-        $table = 'v_document_suggestions';
         if ($this->vaulterDb->connection()->table($table)->where('proposal_id', $plan->proposalId)->exists()) {
             return;
         }
@@ -169,11 +170,14 @@ final readonly class ProposalSuggestionBridge implements ProposalSuggestionPort
 
     public function onProposalDecided(CallContext $context, StoredProposal $proposal, string $decision): void
     {
-        if ($decision !== 'rejected' || ! $this->isSuggestionsTableAvailable()) {
+        if ($decision !== 'rejected') {
+            return;
+        }
+        $table = $this->suggestionsTable();
+        if ($table === null) {
             return;
         }
 
-        $table = 'v_document_suggestions';
         $stamp = $this->clock->now()->format('Y-m-d H:i:s');
         $subject = $proposal->approverSubject ?? $context->effectiveSubject;
 
@@ -194,11 +198,11 @@ final readonly class ProposalSuggestionBridge implements ProposalSuggestionPort
 
     public function onProposalCommitted(CommandScope $scope, StoredProposal $proposal, CommandOutcome $outcome): void
     {
-        if (! $this->isSuggestionsTableAvailable()) {
+        $table = $this->suggestionsTable();
+        if ($table === null) {
             return;
         }
 
-        $table = 'v_document_suggestions';
         $stamp = $this->clock->now()->format('Y-m-d H:i:s');
 
         if ($outcome->state === 'committed' && $outcome->receiptId !== null) {
@@ -239,11 +243,11 @@ final readonly class ProposalSuggestionBridge implements ProposalSuggestionPort
         }
     }
 
-    private function isSuggestionsTableAvailable(): bool
+    private function suggestionsTable(): ?string
     {
-        return $this->vaulterDb->connection()
-            ->getSchemaBuilder()
-            ->hasTable('v_document_suggestions');
+        $table = $this->container->make(DatabaseOptions::class)->table('document_suggestions');
+
+        return $this->vaulterDb->connection()->getSchemaBuilder()->hasTable($table) ? $table : null;
     }
 
     private function canUseSuggestionOperations(CallContext $context, string $docType): bool

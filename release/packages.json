@@ -8,6 +8,12 @@
             "repo": "axiomasoft/vaulter-ai-core"
         },
         {
+            "name": "axiomasoft/vaulter-ai-drive",
+            "path": "packages/drive",
+            "ecosystem": "composer",
+            "repo": "axiomasoft/vaulter-ai-drive"
+        },
+        {
             "name": "axiomasoft/vaulter-ai-documents",
             "path": "packages/documents",
             "ecosystem": "composer",

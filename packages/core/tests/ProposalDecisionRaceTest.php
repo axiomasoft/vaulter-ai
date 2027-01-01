@@ -7,8 +7,13 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
+use Vaulter\Ai\Core\Contracts\CommandOwner;
+use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\CommandOutcome;
 use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Data\Marker;
+use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -16,6 +21,8 @@ use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Persistence\ApprovedDispatches;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
@@ -25,6 +32,82 @@ use Vaulter\Drive\Access\ValueObjects\Subject;
 use Vaulter\Drive\Data\Access\GrantInput;
 
 uses(OfficeTestCase::class);
+
+test('listProposals reads compatibility and owner evidence outside the batch transaction without settling receipts', function (): void {
+    Bus::fake([DispatchApprovedCommand::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $pending = $fixture->prepare();
+    $approved = $fixture->prepare('Human', 'Updated', 'p71');
+    $scope = new CommandScope($fixture->context, $fixture->node->id, 'edit-1');
+    app(ResolveProposal::class)->resolve($scope, $approved->proposal_id, $approved->digest, $fixture->context, true);
+    $db = app(OfficeDatabase::class);
+
+    $compatibility = $this->mock(ProposalTargetCompatibility::class);
+    $compatibility->shouldReceive('incompatibility')->once()->andReturnUsing(function (CallContext $context, StoredProposal $proposal) use ($db, $pending): ErrorCode {
+        expect($db->connection()->transactionLevel())->toBe(0)
+            ->and($proposal->plan->proposalId)->toBe($pending->proposal_id);
+
+        return ErrorCode::PreconditionFailed;
+    });
+    $owner = $this->mock(CommandOwner::class);
+    $owner->shouldReceive('key')->andReturn(SingleTextOwner::KEY);
+    $owner->shouldReceive('status')->once()->andReturnUsing(function (CommandScope $scope) use ($db): CommandOutcome {
+        expect($db->connection()->transactionLevel())->toBe(0);
+
+        return new CommandOutcome($scope->commandId, 'committed', 'receipt-1', new Marker(1, 2));
+    });
+    $owner->shouldReceive('verify')->once()->andReturnUsing(function () use ($db): stdClass {
+        expect($db->connection()->transactionLevel())->toBe(0);
+
+        return (object) ['outcome' => 'passed'];
+    });
+    $registry = new OfficeRegistry;
+    $registry->registerOwner('text.replace_exact@1', 'snapshot', $owner);
+    $workspace = $this->app->makeWith(OfficeWorkspaceService::class, ['registry' => $registry]);
+
+    $rows = array_column($workspace->listProposals($fixture->context), null, 'proposal_id');
+    expect($rows[$pending->proposal_id]['approval']['can_approve'])->toBeFalse()
+        ->and($rows[$approved->proposal_id]['execution']['receipt_id'])->toBe('receipt-1')
+        ->and($rows[$approved->proposal_id]['verification']['status'])->toBe('passed')
+        ->and($db->query('ai_owner_routes')->value('receipt_id'))->toBeNull();
+});
+
+test('a concurrent rejection takes precedence over an unlocked compatibility failure', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $proposal = $fixture->prepare();
+    $scope = new CommandScope($fixture->context, $fixture->node->id, 'edit-1');
+    $db = app(OfficeDatabase::class);
+    $compatibility = $this->mock(ProposalTargetCompatibility::class);
+    $compatibility->shouldReceive('incompatibility')->once()->andReturnUsing(function () use ($db, $scope, $proposal): ErrorCode {
+        expect($db->connection()->transactionLevel())->toBe(0);
+        expect(app(ResolveProposal::class)->resolve($scope, $proposal->proposal_id, $proposal->digest, $scope->context, false))->toBeTrue();
+
+        return ErrorCode::PreconditionFailed;
+    });
+    $resolver = $this->app->makeWith(ResolveProposal::class, ['compatibility' => $compatibility]);
+    expect($resolver->resolve($scope, $proposal->proposal_id, $proposal->digest, $fixture->context, true, workspace: true))->toBeFalse()
+        ->and($db->query('ai_proposals')->value('decision'))->toBe('rejected')
+        ->and($db->query('ai_dispatches')->count())->toBe(0);
+});
+
+test('approval cannot reuse a comparison for a different proposal base', function (string $column): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $proposal = $fixture->prepare();
+    $scope = new CommandScope($fixture->context, $fixture->node->id, 'edit-1');
+    $db = app(OfficeDatabase::class);
+    $compatibility = $this->mock(ProposalTargetCompatibility::class);
+    $compatibility->shouldReceive('incompatibility')->once()->andReturnUsing(function () use ($db, $column, $proposal): null {
+        $db->query('ai_proposals')->where('proposal_id', $proposal->proposal_id)->increment($column);
+
+        return null;
+    });
+    $resolver = $this->app->makeWith(ResolveProposal::class, ['compatibility' => $compatibility]);
+    expect(fn () => $resolver->resolve($scope, $proposal->proposal_id, $proposal->digest, $fixture->context, true, workspace: true))
+        ->toThrow(OfficeException::class, 'Precondition failed.');
+    expect($db->query('ai_proposals')->value('decision'))->toBe('pending')
+        ->and($db->query('ai_owner_routes')->count())->toBe(0)
+        ->and($db->query('ai_dispatches')->count())->toBe(0);
+})->with(['base_generation', 'base_position']);
 
 test('only one decision binds the human proposal, the queue receives only its reference, and a stale lease cannot settle', function (): void {
     Bus::fake([DispatchApprovedCommand::class]);

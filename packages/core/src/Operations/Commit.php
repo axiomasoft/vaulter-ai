@@ -32,6 +32,7 @@ use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HostExecutorCommandOwner;
 
 final readonly class Commit
 {
@@ -108,6 +109,12 @@ final readonly class Commit
         $this->authorizePending($scope, $proposal, $this->editableResource($scope, $proposal), requireCurrent: true);
     }
 
+    /** Recheck permissions and live markers under lock after comparing pinned revisions. */
+    public function recheckApproval(CommandScope $scope, StoredProposal $proposal): void
+    {
+        $this->authorizePending($scope, $proposal, $this->editableResource($scope, $proposal), requireCurrent: true, compareRevisions: false);
+    }
+
     /** A reviewer can dismiss stale evidence while they can still see the source. */
     public function authorizeRejection(CommandScope $scope, StoredProposal $proposal): void
     {
@@ -128,7 +135,7 @@ final readonly class Commit
         return $entry;
     }
 
-    private function authorizePending(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry, bool $requireCurrent): void
+    private function authorizePending(CommandScope $scope, StoredProposal $proposal, ResourceEntry $entry, bool $requireCurrent, bool $compareRevisions = true): void
     {
         if (isset($proposal->plan->preconditions[RunAuthority::BINDING]) && $this->authority === null) {
             throw OfficeException::resourceUnavailable();
@@ -144,7 +151,7 @@ final readonly class Commit
             throw OfficeException::resourceUnavailable();
         }
         if ($requireCurrent && is_array($citation) && isset($citation['revision_marker'])
-            && $this->authority?->citationCurrent($scope->context, $citation) !== true) {
+            && $this->authority?->citationCurrent($scope->context, $citation, $compareRevisions) !== true) {
             throw OfficeException::scopeChanged();
         }
         // A later lock must still allow replay of an already recorded receipt.
@@ -266,7 +273,8 @@ final readonly class Commit
                     throw OfficeException::resourceUnavailable();
                 }
             };
-            if ($owner instanceof GuardedCommandOwner) {
+            // Legacy host executors still need a separate tenant transaction for the guard.
+            if ($owner instanceof GuardedCommandOwner && (! $owner instanceof HostExecutorCommandOwner || $owner->supportsGuardedCommit())) {
                 $outcome = $owner->commitGuarded($scope, $proposal->plan, $assertCanCommit);
             } else {
                 $this->db->transaction($assertCanCommit, $scope->context->tenantId);

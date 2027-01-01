@@ -248,7 +248,7 @@ final readonly class RunAuthority
     /**
      * @param  array<array-key,mixed>  $citation
      */
-    public function citationCurrent(CallContext $context, array $citation): bool
+    public function citationCurrent(CallContext $context, array $citation, bool $compareRevisions = true): bool
     {
         $id = $citation['resource_id'] ?? null;
         $expected = $citation['revision_marker'] ?? null;
@@ -271,7 +271,7 @@ final readonly class RunAuthority
         if ($actual->generation !== $expected['generation'] || $actual->position !== $expected['position']) {
             return false;
         }
-        if (! isset($citation['comparison'])) {
+        if (! $compareRevisions || ! isset($citation['comparison'])) {
             return true;
         }
         $comparison = $citation['comparison'];

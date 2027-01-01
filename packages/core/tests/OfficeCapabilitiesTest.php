@@ -536,13 +536,15 @@ test('CompositeResourceDirectory merges candidates, deduplicates IDs, and short-
     $docs = new InMemoryResourceDirectory;
     $mail = new InMemoryResourceDirectory;
     $docs->put('t1', 'p1', 'user/1', new ResourceEntry('doc-1', ResourceType::Text, 'Contract'), ['view', 'edit']);
+    $mail->put('t1', 'p1', 'user/1', new ResourceEntry('doc-1', ResourceType::Mail, 'Contract Shadow'), ['view']);
     $mail->put('t1', 'p1', 'user/1', new ResourceEntry('mb-1', ResourceType::Mail, 'Contract Thread'), ['view']);
-    $mail->put('t1', 'p1', 'user/1', new ResourceEntry('doc-1', ResourceType::Mail, 'Duplicate Shadow'), ['view']);
 
     $composite = new CompositeResourceDirectory([$docs, $mail]);
-    $candidates = $composite->searchCandidates($ctx, 'Contract', null, 10);
+    $candidates = $composite->searchCandidates($ctx, 'Contract', null, 2);
     expect(array_map(static fn (ResourceEntry $e): string => $e->resourceId, $candidates))->toBe(['doc-1', 'mb-1'])
         ->and($candidates[0]->resourceType)->toBe(ResourceType::Text)
+        ->and($composite->supportsPublishedCopies())->toBeFalse()
+        ->and($composite->filterPublished($ctx, ['doc-1'], 'Contract'))->toBe([])
         ->and($composite->findAccessible($ctx, 'mb-1')?->resourceType)->toBe(ResourceType::Mail)
         ->and(array_keys($composite->filterAccessible($ctx, ['doc-1', 'mb-1', 'missing'])))->toEqualCanonicalizing(['doc-1', 'mb-1']);
 });

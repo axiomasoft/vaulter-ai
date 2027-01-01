@@ -1292,6 +1292,63 @@ final readonly class OfficeCoreSchema
         $connection->statement("DROP INDEX IF EXISTS {$this->idx('ai_chat_events_dedupe')}");
     }
 
+    public function allowOpaqueChatResourceIds(): void
+    {
+        $connection = $this->db->connection();
+        $driver = $connection->getDriverName();
+        $table = $this->db->table('ai_chat_sessions');
+        $schema = $connection->getSchemaBuilder();
+        if (! in_array($driver, ['pgsql', 'sqlite'], true) || ! $schema->hasColumn($table, 'resource_id')) {
+            return;
+        }
+
+        if ($driver === 'sqlite') {
+            $this->ensureSqliteChatResourceLength($table);
+        } elseif ($schema->getColumnType($table, 'resource_id') === 'uuid') {
+            // PostgreSQL rebuilds dependent indexes with the new type and collation.
+            $connection->statement(<<<SQL
+                ALTER TABLE {$this->q('ai_chat_sessions')}
+                    ALTER COLUMN resource_id TYPE varchar(255) COLLATE "C" USING resource_id::text,
+                    ADD CHECK (octet_length(resource_id) BETWEEN 1 AND 255)
+                SQL);
+        }
+        if (! $schema->hasIndex($table, $this->db->table('ai_chat_sessions_resource_scope'))) {
+            $this->ensureChatResourceIndex();
+        }
+    }
+
+    private function ensureSqliteChatResourceLength(string $table): void
+    {
+        $connection = $this->db->connection();
+        $ddl = $connection->scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+            [$connection->getTablePrefix().$table],
+            useReadPdo: false,
+        );
+        if (is_string($ddl) && str_contains($ddl, 'CHECK (length(CAST(resource_id AS blob)) BETWEEN 1 AND 255)')) {
+            return;
+        }
+
+        // Guard older tables in place to preserve indexes and cascading child rows.
+        foreach (['insert' => 'INSERT', 'update' => 'UPDATE OF resource_id'] as $name => $event) {
+            $trigger = $this->idx("ai_chat_sessions_resource_id_{$name}_guard");
+            $connection->statement(<<<SQL
+                CREATE TRIGGER IF NOT EXISTS {$trigger}
+                BEFORE {$event} ON {$this->q('ai_chat_sessions')}
+                WHEN length(CAST(NEW.resource_id AS blob)) NOT BETWEEN 1 AND 255
+                BEGIN
+                    SELECT RAISE(ABORT, 'Chat resource_id must be 1 to 255 bytes');
+                END
+                SQL);
+        }
+    }
+
+    private function ensureChatResourceIndex(): void
+    {
+        $sessions = $this->q('ai_chat_sessions');
+        $this->db->connection()->statement("CREATE INDEX IF NOT EXISTS {$this->idx('ai_chat_sessions_resource_scope')} ON {$sessions} (tenant_id, project_scope, owner_subject, resource_id, state, last_activity_at DESC, session_id DESC)");
+    }
+
     /**
      * Expand chat tables for personal doc-scoped threads, pinned rules, deterministic summaries,
      * provider/model preferences, consent binding, proposal apply links, and usage metadata.
@@ -1327,7 +1384,7 @@ final readonly class OfficeCoreSchema
             : "length(CAST({$column} AS blob)) BETWEEN 1 AND 255";
 
         $sessionColumns = [
-            'resource_id' => $uuid.' NULL',
+            'resource_id' => "{$opaque} NULL CHECK ({$opaqueLength('resource_id')})",
             'title' => ($pgsql ? 'varchar(160)' : 'text').' NULL',
             'client_request_id' => ($pgsql ? 'varchar(128)' : 'text').' NULL',
             'selected_provider' => ($pgsql ? 'varchar(64)' : 'text').' NULL',
@@ -1366,7 +1423,7 @@ final readonly class OfficeCoreSchema
                 END $$;
                 SQL);
         }
-        $connection->statement("CREATE INDEX IF NOT EXISTS {$this->idx('ai_chat_sessions_resource_scope')} ON {$sessions} (tenant_id, project_scope, owner_subject, resource_id, state, last_activity_at DESC, session_id DESC)");
+        $this->ensureChatResourceIndex();
         $connection->statement("CREATE UNIQUE INDEX IF NOT EXISTS {$this->idx('ai_chat_sessions_client_req')} ON {$sessions} (tenant_id, project_scope, owner_subject, client_request_id) WHERE client_request_id IS NOT NULL");
 
         $messageColumns = [

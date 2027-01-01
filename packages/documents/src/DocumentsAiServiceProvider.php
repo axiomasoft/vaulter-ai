@@ -4,18 +4,21 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents;
 
+use Illuminate\Cache\NullStore;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\ServiceProvider;
 use Override;
+use Psr\Log\LoggerInterface;
+use Throwable;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\ProposalCommitGuard;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ProposalTargetVisibility;
-use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -80,6 +83,12 @@ final class DocumentsAiServiceProvider extends ServiceProvider
             $config = $app->make(Repository::class);
             if ($config->get('vaulter-ai-documents.review_mirror.legacy') === true
                 && $config->get('vaulter-ai-documents.review_mirror.enabled') !== true) {
+                static $legacyWarningChecked = false;
+                if ($legacyWarningChecked === false) {
+                    $legacyWarningChecked = true;
+                    self::warnAboutLegacyMirror($app);
+                }
+
                 return $app->make(ProposalSuggestionBridge::class);
             }
 
@@ -109,12 +118,13 @@ final class DocumentsAiServiceProvider extends ServiceProvider
 
         $this->app->scoped(VaulterResourceDirectory::class);
         $this->app->tag([VaulterResourceDirectory::class], 'office.resource_directory');
-        $this->app->scopedIf(ResourceDirectory::class, VaulterResourceDirectory::class);
+        // The Drive directory already covers spreadsheets under the same project scope.
+        $this->app->bind('vaulter-ai.default.sheet_directory', static fn (Container $app): VaulterResourceDirectory => $app->make(VaulterResourceDirectory::class));
         $this->app->scoped(DocumentsCommandWriteCapability::class, static fn (Container $app): DocumentsCommandWriteCapability => new DocumentsCommandWriteCapability(
             registry: $app->make(OfficeRegistry::class),
             access: $app->make(TextDocumentAccess::class),
             fallback: $app->make(RegistryCommandWriteCapability::class),
-            directory: $app->make(ResourceDirectory::class),
+            directory: $app->make(VaulterResourceDirectory::class),
         ));
         $this->app->bind('vaulter-ai.default.command_write_capability', static fn (Container $app): CommandWriteCapability => $app->make(DocumentsCommandWriteCapability::class));
         $this->app->scopedIf(CommandWriteCapability::class, static fn (Container $app): CommandWriteCapability => $app->make(DocumentsCommandWriteCapability::class));
@@ -161,6 +171,24 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         });
 
         $this->registerProjectionListeners();
+    }
+
+    private static function warnAboutLegacyMirror(Container $app): void
+    {
+        try {
+            $cache = $app->make(CacheRepository::class);
+            if (! $cache->getStore() instanceof NullStore
+                && ! $cache->add('vaulter-ai-documents:review_mirror.legacy:deprecated', true)) {
+                return;
+            }
+        } catch (Throwable) {
+            // Without a shared cache, warn once per worker and keep the bridge available.
+        }
+
+        $app->make(LoggerInterface::class)->warning(
+            'vaulter-ai-documents.review_mirror.legacy is deprecated and will be removed in the next major release. '
+            .'Set VAULTER_AI_REVIEW_MIRROR=true to use ProposalMirrorPort and run vaulter-ai:review-reconcile --tenant=<id> --backfill.',
+        );
     }
 
     private function registerProjectionListeners(): void

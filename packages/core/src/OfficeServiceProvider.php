@@ -119,7 +119,7 @@ final class OfficeServiceProvider extends ServiceProvider
                 }
             }
 
-            return new CompositeResourceDirectory($directories);
+            return new CompositeResourceDirectory($directories, $app->make(PublicationProfiles::class));
         });
         $this->app->scoped(SkillCatalog::class);
 
@@ -205,6 +205,19 @@ final class OfficeServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // All providers have registered their tags. Resolve the members only within the request scope.
+        if ($this->app->tagged('office.resource_directory') !== []) {
+            $this->app->scopedIf(ResourceDirectory::class, static function (Container $app): ResourceDirectory {
+                $composite = $app->make(CompositeResourceDirectory::class);
+                // Multiple providers may share one scoped directory (Documents and Sheets).
+                $tagged = $app->tagged('office.resource_directory');
+
+                return is_countable($tagged) && count($tagged) === 1
+                    ? ($composite->directories()[0] ?? $composite)
+                    : $composite;
+            });
+        }
+
         $this->publishes([
             __DIR__.'/../config/vaulter-ai.php' => $this->app->configPath('vaulter-ai.php'),
         ], 'vaulter-ai-config');

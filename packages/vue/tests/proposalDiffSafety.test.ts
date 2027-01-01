@@ -54,8 +54,8 @@ describe('AIDOC-01 / AIVUE-02 proposal diff rendering and fail-closed approval',
     ['board_add_node', { kind: 'board_add_node', node_type: 'sticky', label: 'Action item', x: 10, y: 20 }, ['sticky', 'Action item']],
     ['board_update_node', { kind: 'board_update_node', node_id: 'n1', label: 'Updated item' }, ['n1', 'Updated item']],
     ['board_connect_nodes', { kind: 'board_connect_nodes', from_node_id: 'n1', to_node_id: 'n2', label: 'blocks' }, ['n1', 'n2', 'blocks']],
-    ['cloud_create_folder', { kind: 'cloud_create_folder', parent_id: 'f1', name: 'Invoices' }, ['f1', 'Invoices']],
-    ['cloud_rename_node', { kind: 'cloud_rename_node', node_id: 'f2', previous_name: 'Old', new_name: 'New' }, ['Old', 'New']],
+    ['cloud_create_folder', { kind: 'cloud_create_folder', parent_id: 'f1', parent_name: 'Contracts', name: 'Invoices' }, ['f1', 'Contracts', 'Invoices']],
+    ['cloud_rename_node', { kind: 'cloud_rename_node', node_id: 'f2', node_kind: 'file', parent_name: 'Contracts', previous_name: 'Old', new_name: 'New' }, ['Contracts', 'Old', 'New']],
   ]
 
   it.each(cases)('renders content safely for %s without raw HTML injection', (_name, diff, expected) => {
@@ -64,6 +64,19 @@ describe('AIDOC-01 / AIVUE-02 proposal diff rendering and fail-closed approval',
       expect(wrapper.text()).toContain(needle)
     }
     expect(wrapper.find('script').exists()).toBe(false)
+  })
+
+  it('blocks approval of legacy Cloud diffs without a readable target name', async () => {
+    const create = { kind: 'cloud_create_folder', parent_id: 'f1', name: 'Invoices' } as const
+    const rename = { kind: 'cloud_rename_node', node_id: 'f2', new_name: 'New' } as const
+    const wrapper = mount(ProposalCard, { props: { proposal: baseProposal(create) } })
+    expect(wrapper.get('[data-action="approve"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ proposal: baseProposal({ ...create, parent_name: 'Contracts' }) })
+    expect(wrapper.get('[data-action="approve"]').attributes('disabled')).toBeUndefined()
+    await wrapper.setProps({ proposal: baseProposal({ ...rename, previous_name: null }) })
+    expect(wrapper.get('[data-action="approve"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ proposal: baseProposal({ ...rename, previous_name: 'Old' }) })
+    expect(wrapper.get('[data-action="approve"]').attributes('disabled')).toBeUndefined()
   })
 
   it('requires explicit recipients before enabling reply approval', async () => {

@@ -1,0 +1,31 @@
+{
+    "name": "axiomasoft/vaulter-ai-drive",
+    "description": "Internal Drive resource resolution shared by the Vaulter AI Documents and Sheets adapters.",
+    "type": "library",
+    "license": "proprietary",
+    "homepage": "https://github.com/axiomasoft/vaulter-ai",
+    "authors": [
+        {
+            "name": "Dmitry Vostrikov",
+            "email": "dv.vostrikov@gmail.com"
+        }
+    ],
+    "require": {
+        "php": ">=8.5 <8.7",
+        "axiomasoft/vaulter-ai-core": "^1.0",
+        "axiomasoft/vaulter-core": "^1.0",
+        "axiomasoft/vaulter-drive": "^1.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Vaulter\\Ai\\Drive\\": "src/"
+        }
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "1.0.x-dev"
+        }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

@@ -8,7 +8,13 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 
 /**
- * Typed SPI implemented by hosts providing authorized Cloud folder tree & node metadata reads and citations.
+ * Hosts provide authorized Cloud reads and citations. Both tree and node reads
+ * must include the resource's integer generation and position for the returned
+ * snapshot. Advance the marker when nodes change, including renames and moves.
+ * SourceScope rejects missing or invalid markers with invalid_input.
+ *
+ * Include parent_id for every non-root node. To target the tree root, include
+ * it in nodes or read its metadata. Supply parent_name only when authorized.
  */
 interface CloudSource
 {
@@ -26,7 +32,7 @@ interface CloudSource
      *         node_id: string,
      *         parent_id?: ?string,
      *         name: string,
-     *         kind: string,
+     *         kind: 'folder'|'file',
      *         mime_type?: ?string,
      *         size_bytes?: int
      *     }>
@@ -48,8 +54,9 @@ interface CloudSource
      *     subject: string,
      *     node_id: string,
      *     parent_id?: ?string,
+     *     parent_name?: ?string,
      *     name: string,
-     *     node_kind: string,
+     *     node_kind: 'folder'|'file',
      *     mime_type?: ?string,
      *     size_bytes?: int,
      *     updated_at?: ?string,

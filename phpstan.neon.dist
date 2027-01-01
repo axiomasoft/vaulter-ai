@@ -12,6 +12,7 @@ parameters:
     paths:
         - packages/core/src
         - packages/core/database
+        - packages/drive/src
         - packages/documents/src
         - packages/documents/database
         - packages/collaboration/src

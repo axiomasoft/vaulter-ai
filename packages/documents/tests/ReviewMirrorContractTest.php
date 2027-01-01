@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Psr\Log\LoggerInterface;
 use Vaulter\Ai\Collaboration\Tests\Support\LiveJournalTestCase;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
+use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Enums\ErrorCode;
@@ -24,6 +25,7 @@ use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
+use Vaulter\Ai\Documents\Suggestions\ProposalSuggestionBridge;
 use Vaulter\Ai\Documents\Suggestions\ReviewReconciler;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Ai\Tests\Support\TestActor;
@@ -565,6 +567,31 @@ it('reconciles a settled live-journal command after public access is revoked', f
     expect($row->phase)->toBe('committed')->and($row->receipt_id)->toBe($receipt)
         ->and($mirror->state)->toBe('accepted')->and($mirror->receipt_id)->toBe($receipt);
 });
+
+it('uses the Vaulter prefix for legacy suggestions and warns only once across scopes', function (bool $approve): void {
+    $logger = $this->spy(LoggerInterface::class);
+    config(['vaulter-ai-documents.review_mirror.legacy' => true]);
+    expect(app(ProposalSuggestionPort::class))->toBeInstanceOf(OfficeReviewNotifications::class);
+    $logger->shouldNotHaveReceived('warning');
+
+    config(['vaulter-ai-documents.review_mirror.enabled' => false]);
+    $this->app->forgetScopedInstances();
+    $proposal = $this->fixture->prepare();
+    $suggestion = $this->reviewDb->connection()->table($this->reviewDb->table('document_suggestions'))
+        ->where('proposal_id', $proposal->proposal_id);
+    expect($suggestion->value('state'))->toBe('open');
+    $logger->shouldHaveReceived('warning')->with(Mockery::pattern('/review_mirror\.legacy.*deprecated/'));
+
+    $this->app->forgetScopedInstances();
+    expect(app(ProposalSuggestionPort::class))->toBeInstanceOf(ProposalSuggestionBridge::class);
+    app(OfficeWorkspaceService::class)->decideProposal($this->fixture->context, $proposal->proposal_id, $proposal->digest, $approve, 'edit-1');
+    if ($approve) {
+        $commit = $this->fixture->call(OfficeOperation::Commit, $this->fixture->commitInput($proposal));
+        expect($commit->ok)->toBeTrue();
+    }
+    expect($suggestion->value('state'))->toBe($approve ? 'accepted' : 'rejected');
+    $logger->shouldHaveReceived('warning')->once();
+})->with([true, false]);
 
 it('backfills a real legacy suggestion without replacing its UUID', function (): void {
     $fixture = $this->fixture;
