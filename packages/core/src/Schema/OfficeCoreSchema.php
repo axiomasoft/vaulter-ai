@@ -61,6 +61,10 @@ final readonly class OfficeCoreSchema
         $connection = $this->db->connection();
         $schema = $connection->getSchemaBuilder();
         $dispatches = $this->db->table('ai_dispatches');
+        $runs = $this->db->table('ai_runs');
+        if (! $schema->hasTable($dispatches) || ! $schema->hasTable($runs)) {
+            return;
+        }
         if ($schema->hasColumn($dispatches, 'last_error') !== $enabled) {
             $schema->table($dispatches, static function (Blueprint $table) use ($enabled): void {
                 if ($enabled) {
@@ -70,7 +74,6 @@ final readonly class OfficeCoreSchema
                 }
             });
         }
-        $runs = $this->db->table('ai_runs');
         if ($schema->hasColumn($runs, 'worker_managed') !== $enabled) {
             $schema->table($runs, static function (Blueprint $table) use ($enabled): void {
                 if ($enabled) {
