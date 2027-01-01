@@ -235,7 +235,7 @@ Rebuild projections with
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `channel` | `VAULTER_AI_AGENTOOLS_CHANNEL` | `agentools` | Run channel when the dispatch payload names none |
-| `lease_seconds` | `VAULTER_AI_AGENTOOLS_LEASE_SECONDS` | 90 | How long a worker owns a claimed run; must exceed the slowest scenario |
+| `lease_seconds` | `VAULTER_AI_AGENTOOLS_LEASE_SECONDS` | 90 | Renewed before each tool call. Allow time for the slowest step and its persistence. |
 | `chat.*` | same variables, defaults and bounds as laravel-ai | — | Chat limits for this executor |
 | `chat.max_tokens` | — | 4096 (not in the published file) | Output token cap per model call, clamped to 1–65536 |
 | `providers.<connection>.format` | — | inferred | Wire format of a provider connection: `responses`, `chat_completions` or `anthropic`. Without it the format is inferred from the connection URL, then defaults to `responses` |

@@ -1025,6 +1025,7 @@ final readonly class Runs
     /**
      * @param  'pending'|'dispatched'|'waiting'|'verified'|'failed'|'finished'  $state
      * @param  array<string, mixed>|null  $compactResult
+     * @param  array<string, mixed>|null  $resumeInput
      */
     public function updateStep(
         CallContext $context,
@@ -1037,6 +1038,8 @@ final readonly class Runs
         ?int $responseBytes = null,
         ?int $latencyMs = null,
         bool $clearSafeError = false,
+        ?string $proposalId = null,
+        ?array $resumeInput = null,
     ): OfficeRunStep {
         if (! $this->isLowerUuid($runId)) {
             throw OfficeException::invalidInput('run_id must be a valid UUID.');
@@ -1053,6 +1056,8 @@ final readonly class Runs
             $responseBytes,
             $latencyMs,
             $clearSafeError,
+            $proposalId,
+            $resumeInput,
         ): OfficeRunStep {
             if ($this->scopedRunQuery($context)->where('run_id', $runId)->first(['run_id']) === null) {
                 throw OfficeException::resourceUnavailable();
@@ -1067,6 +1072,16 @@ final readonly class Runs
             $row = $query->first();
             if ($row === null) {
                 throw OfficeException::resourceUnavailable();
+            }
+
+            // Recheck the failed prepare under the step lock before replacing its replay data.
+            if ($proposalId !== null || $resumeInput !== null) {
+                if (QueryRecord::str($row, 'operation') !== OfficeOperation::Prepare->value) {
+                    throw new OfficeException(ErrorCode::IdempotencyConflict);
+                }
+                if (QueryRecord::str($row, 'state') !== 'failed') {
+                    return $this->hydrateStep($row);
+                }
             }
 
             // A late timeout or duplicate worker must not erase a durable owner receipt.
@@ -1085,6 +1100,10 @@ final readonly class Runs
                 'state' => $state,
                 'updated_at' => $this->db->utcTimestamp($this->clock->now()),
             ];
+            if ($proposalId !== null) {
+                $this->lockStepProposal($proposalId);
+                $updates['proposal_id'] = $proposalId;
+            }
             if ($receiptId !== null) {
                 $updates['receipt_id'] = $receiptId;
             }
@@ -1108,37 +1127,33 @@ final readonly class Runs
                 $updates['latency_ms'] = $latencyMs;
             }
 
-            if ($compactResult !== null) {
+            if ($compactResult !== null || $resumeInput !== null) {
+                $aad = $this->stepAad($runId, $stepId);
                 $existingKeyId = QueryRecord::raw($row, 'key_id');
-                $existingCompactEnc = QueryRecord::raw($row, 'encrypted_compact_result');
-                if (is_string($existingKeyId) && $existingKeyId !== '' && $existingCompactEnc !== null && ! array_key_exists('mcp_binding_v1', $compactResult)) {
-                    $existingCompact = $this->cipher->decrypt(
-                        $existingKeyId,
-                        $this->db->decodeBinary($existingCompactEnc),
-                        $this->stepAad($runId, $stepId),
-                    );
-                    if (array_key_exists('mcp_binding_v1', $existingCompact)) {
-                        $compactResult['mcp_binding_v1'] = $existingCompact['mcp_binding_v1'];
+                if (is_string($existingKeyId) && $existingKeyId !== '') {
+                    $existingCompactEnc = QueryRecord::raw($row, 'encrypted_compact_result');
+                    if ($existingCompactEnc !== null && ($compactResult === null || ! array_key_exists('mcp_binding_v1', $compactResult))) {
+                        $existingCompact = $this->cipher->decrypt($existingKeyId, $this->db->decodeBinary($existingCompactEnc), $aad);
+                        if ($compactResult === null) {
+                            $compactResult = $existingCompact;
+                        } elseif (array_key_exists('mcp_binding_v1', $existingCompact)) {
+                            $compactResult['mcp_binding_v1'] = $existingCompact['mcp_binding_v1'];
+                        }
                     }
-                }
-                $enc = $this->cipher->encrypt($compactResult, $this->stepAad($runId, $stepId));
-                if (! is_string($existingKeyId) || $existingKeyId === '') {
-                    $updates['key_id'] = $enc['key_id'];
-                } else {
-                    // Re-encrypt compactResult under existing key_id so both blobs share the row's key_id.
-                    $updates['key_id'] = $enc['key_id'];
                     $existingResume = QueryRecord::raw($row, 'encrypted_resume_input');
-                    if ($existingResume !== null) {
-                        $decodedResume = $this->cipher->decrypt(
-                            $existingKeyId,
-                            $this->db->decodeBinary($existingResume),
-                            $this->stepAad($runId, $stepId),
-                        );
-                        $reEnc = $this->cipher->encrypt($decodedResume, $this->stepAad($runId, $stepId));
-                        $updates['encrypted_resume_input'] = $this->db->binaryLiteral($reEnc['ciphertext']);
+                    if ($resumeInput === null && $existingResume !== null) {
+                        $resumeInput = $this->cipher->decrypt($existingKeyId, $this->db->decodeBinary($existingResume), $aad);
                     }
                 }
-                $updates['encrypted_compact_result'] = $this->db->binaryLiteral($enc['ciphertext']);
+
+                // Both encrypted payloads share the row's key_id, including after key rotation.
+                foreach (['encrypted_resume_input' => $resumeInput, 'encrypted_compact_result' => $compactResult] as $column => $payload) {
+                    if ($payload !== null) {
+                        $enc = $this->cipher->encrypt($payload, $aad);
+                        $updates['key_id'] = $enc['key_id'];
+                        $updates[$column] = $this->db->binaryLiteral($enc['ciphertext']);
+                    }
+                }
             }
 
             $this->db->query('ai_run_steps')

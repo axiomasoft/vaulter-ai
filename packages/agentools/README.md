@@ -20,8 +20,8 @@ php artisan vendor:publish --tag=vaulter-ai-agentools-config
 
 - Registered as executor `agentools`; select it per profile with
   `vaulter-ai.profiles.<name>.executor`.
-- `lease_seconds` must outlast the slowest scenario, otherwise another worker
-  may claim the run.
+- The worker renews its lease before each tool call. Set `lease_seconds` high
+  enough to finish the slowest step and persist its result.
 
 ## Documentation
 
