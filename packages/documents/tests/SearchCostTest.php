@@ -16,6 +16,7 @@ use Vaulter\Ai\Core\Protocol\WireValidator;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TestOwner;
+use Vaulter\Ai\Tests\Support\TextCommandFixture;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
@@ -174,6 +175,31 @@ test('office.search executes O(1) bounded queries across 50+ documents with sear
         ->and($headRow->node_id)->toBe($target->id)
         ->and($headRow->revision_id)->not->toBeNull()
         ->and($headRow->publication_state)->toBe('published');
+});
+
+test('published-only title search excludes text without a projection head', function (): void {
+    $policy = new class implements PublicationVisibilityPolicy
+    {
+        public ?string $state = null;
+
+        public function allows(CallContext $context, ResourceEntry $resource, string $publicationState): bool
+        {
+            $this->state = $publicationState;
+
+            return $publicationState === 'published';
+        }
+    };
+    $this->app->instance(PublicationVisibilityPolicy::class, $policy);
+    $fixture = new TextCommandFixture($this->app);
+    $directory = $this->app->make(ResourceDirectory::class);
+    $search = fn () => $directory->searchCandidates($fixture->context, 'Договор', ResourceType::Text, 10);
+
+    expect($search())->toHaveCount(1);
+    $this->app->make(VaulterDatabase::class)->connection()
+        ->table('v_ai_text_projection_heads')->where('node_id', $fixture->node->id)->delete();
+
+    expect($search())->toBe([])
+        ->and($policy->state)->toBe('unknown');
 });
 
 test('PublicationVisibilityPolicy filters working drafts out of office.search until checkpointed', function (): void {
