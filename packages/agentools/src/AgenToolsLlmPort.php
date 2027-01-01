@@ -15,6 +15,7 @@ use stdClass;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\LlmPort;
 use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
+use Vaulter\Ai\Core\Contracts\ReportsModelConfiguration;
 use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\ProviderSecret;
 use Vaulter\Ai\Core\Enums\ErrorCode;
@@ -31,7 +32,7 @@ use Vaulter\Ai\Core\Registry\OfficeRegistry;
  *
  * @phpstan-import-type LlmEvent from LlmPort
  */
-final readonly class AgenToolsLlmPort implements LlmPort
+final readonly class AgenToolsLlmPort implements LlmPort, ReportsModelConfiguration
 {
     public function __construct(
         private Container $container,
@@ -232,7 +233,8 @@ final readonly class AgenToolsLlmPort implements LlmPort
         $secret = $this->secretStore->resolve($connection);
         $format = $this->resolveWireFormat($connection, $secret);
         $endpointUrl = $this->resolveEndpointUrl($format, $secret);
-        $model = $secret->model ?? ($format === 'anthropic' ? 'claude-3-5-sonnet-latest' : 'gpt-4o-mini');
+        $model = $this->resolveModel($connection, $secret->model)
+            ?? throw OfficeException::preconditionFailed('No chat model configured. Set VAULTER_AI_MODEL or specify a provider model.');
         $body = $this->buildHttpPayload($format, $model, $messages, $tools, $profile);
 
         $http = $this->http ?? $this->container->make(HttpFactory::class);
@@ -370,6 +372,32 @@ final readonly class AgenToolsLlmPort implements LlmPort
         }
 
         return [is_int($reportedInput) ? $reportedInput : $input, is_int($reportedOutput) ? $reportedOutput : $output];
+    }
+
+    public function modelConfigured(HostProfile $profile): ?bool
+    {
+        if ($this->container->bound(AgenToolsSdkLlmPort::class)) {
+            return null;
+        }
+
+        $connection = $profile->providerConnection ?? 'office_model';
+
+        return $this->resolveModel($connection, $this->secretStore->status($connection)['model']) !== null;
+    }
+
+    private function resolveModel(string $connection, ?string $model): ?string
+    {
+        foreach ([
+            $model,
+            $this->config->get('vaulter-ai.secret_store.connections.'.$connection.'.model'),
+            $this->config->get('vaulter-ai.secret_store.default_model'),
+        ] as $candidate) {
+            if (is_string($candidate) && trim($candidate) !== '') {
+                return trim($candidate);
+            }
+        }
+
+        return null;
     }
 
     private function resolveWireFormat(string $connection, ProviderSecret $secret): string
