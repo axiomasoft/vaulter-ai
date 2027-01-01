@@ -203,9 +203,14 @@ test('ChatWorkspace checks each chat schema feature once per scope and table pre
     app(ChatWorkspace::class)->show($context, $session);
     expect($checks)->toBe([...$tables, ...$tables]);
 
-    Config::set('vaulter-ai.database.table_prefix', 'missing_');
-    foreach (range(1, 2) as $i) {
-        expect(fn () => $chat->open($context, clientRequestId: 'new-'.$i))->toThrow(OfficeException::class);
+    $previousPrefix = Config::get('vaulter-ai.database.table_prefix');
+    try {
+        Config::set('vaulter-ai.database.table_prefix', 'missing_');
+        foreach (range(1, 2) as $i) {
+            expect(fn () => $chat->open($context, clientRequestId: 'new-'.$i))->toThrow(OfficeException::class);
+        }
+    } finally {
+        Config::set('vaulter-ai.database.table_prefix', $previousPrefix);
     }
     expect($checks)->toBe([...$tables, ...$tables, 'missing_ai_chat_sessions']);
 });
