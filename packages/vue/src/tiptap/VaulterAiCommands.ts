@@ -370,6 +370,7 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
           from,
           to,
           format,
+          allowedImageOrigins: this.options.allowedImageOrigins,
           marks: internal.initialMarks,
           addToHistory: false,
           extraMeta: { [PREVIEW_META]: true },

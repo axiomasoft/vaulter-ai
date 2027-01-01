@@ -161,6 +161,8 @@ export interface VaulterAiCommandsOptions {
   contentProtectionPolicy?:
     | ContentProtectionPolicyConfig
     | (() => ContentProtectionPolicyConfig | null | undefined)
+  /** Exact HTTP(S) origins for streamed images. Defaults to none, including same-origin. */
+  allowedImageOrigins?: string[]
   defaultFormat?: VaulterAiFormat
   defaultInsert?: boolean
   autoAccept?: boolean

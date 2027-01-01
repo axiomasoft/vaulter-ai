@@ -114,7 +114,7 @@ const ALLOWED_CSS_PROPERTIES = new Set([
 const SAFE_CSS_VALUE_RE = /^[a-zA-Z0-9\s.,#%+\-/'"]+$/
 const SAFE_CSS_COLOR_FN_RE = /^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/]+\)$/i
 
-function isSafeUrl(rawValue: string, allowMailto: boolean): boolean {
+function isSafeUrl(rawValue: string): boolean {
   const trimmed = rawValue.trim()
   if (trimmed === '') {
     return false
@@ -132,7 +132,7 @@ function isSafeUrl(rawValue: string, allowMailto: boolean): boolean {
   if (scheme === 'https' || scheme === 'http') {
     return true
   }
-  if (allowMailto && scheme === 'mailto') {
+  if (scheme === 'mailto') {
     return true
   }
   return false
@@ -194,7 +194,20 @@ function sanitizeStyleValue(rawStyle: string): string {
   return safeDeclarations.join('; ')
 }
 
-function sanitizeElementTree(root: Element): void {
+function allowedImageUrl(src: string | null, origins: readonly string[]): string | null {
+  if (!src?.trim() || origins.length === 0) return null
+  try {
+    const url = new URL(src, document.baseURI)
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && origins.includes(url.origin)) {
+      return url.href
+    }
+  } catch {
+    // Invalid image URLs fall back to alt text.
+  }
+  return null
+}
+
+function sanitizeElementTree(root: Element | DocumentFragment, allowedImageOrigins: readonly string[]): void {
   const nodes = Array.from(root.childNodes)
   for (const node of nodes) {
     if (node.nodeType === 8) {
@@ -214,12 +227,23 @@ function sanitizeElementTree(root: Element): void {
     }
 
     if (!ALLOWED_TAGS.has(tag)) {
-      sanitizeElementTree(child)
+      sanitizeElementTree(child, allowedImageOrigins)
       while (child.firstChild) {
         root.insertBefore(child.firstChild, child)
       }
       child.remove()
       continue
+    }
+
+    if (tag === 'IMG') {
+      const src = allowedImageUrl(child.getAttribute('src'), allowedImageOrigins)
+      if (!src) {
+        const alt = child.getAttribute('alt')
+        if (alt) child.replaceWith(child.ownerDocument.createTextNode(alt))
+        else child.remove()
+        continue
+      }
+      child.setAttribute('src', src)
     }
 
     const tagAttrs = TAG_ALLOWED_ATTRS[tag]
@@ -232,13 +256,7 @@ function sanitizeElementTree(root: Element): void {
         continue
       }
       if (name === 'href') {
-        if (!isSafeUrl(attr.value, true)) {
-          child.removeAttribute(attr.name)
-        }
-        continue
-      }
-      if (name === 'src') {
-        if (!isSafeUrl(attr.value, false)) {
+        if (!isSafeUrl(attr.value)) {
           child.removeAttribute(attr.name)
         }
         continue
@@ -270,14 +288,21 @@ function sanitizeElementTree(root: Element): void {
       child.setAttribute('rel', 'noopener noreferrer')
     }
 
-    sanitizeElementTree(child)
+    sanitizeElementTree(child, allowedImageOrigins)
   }
 }
 
-export function sanitizeHtmlFragment(html: string): HTMLElement {
-  const doc = new DOMParser().parseFromString(html, 'text/html')
-  sanitizeElementTree(doc.body)
-  return doc.body
+export function sanitizeHtmlFragment(
+  html: string,
+  { allowedImageOrigins = [] }: Pick<StreamContentOptions, 'allowedImageOrigins'> = {},
+): HTMLElement {
+  // Template contents stay inert while untrusted image sources are filtered.
+  const template = document.createElement('template')
+  template.innerHTML = html
+  sanitizeElementTree(template.content, allowedImageOrigins)
+  const body = template.content.ownerDocument.createElement('body')
+  body.appendChild(template.content)
+  return body
 }
 
 function escapeTrailingLessThan(text: string): string {
@@ -397,6 +422,7 @@ export interface StreamContentOptions {
   from: number
   to: number
   format?: VaulterAiFormat
+  allowedImageOrigins?: string[]
   marks?: readonly Mark[]
   addToHistory?: boolean
   extraMeta?: Record<string, unknown>
@@ -408,6 +434,7 @@ export class StreamContent {
   private readonly editor: Editor
   private readonly streamId: string
   private readonly format: VaulterAiFormat
+  private readonly allowedImageOrigins: string[]
   private readonly marks: readonly Mark[]
   private readonly addToHistory: boolean
   private readonly extraMeta: Record<string, unknown>
@@ -436,6 +463,7 @@ export class StreamContent {
     this.editor = editor
     this.streamId = `stream-${StreamContent.nextId++}`
     this.format = options.format ?? 'rich-text'
+    this.allowedImageOrigins = options.allowedImageOrigins ?? []
     this.marks = options.marks ?? []
     this.addToHistory = options.addToHistory ?? false
     this.extraMeta = options.extraMeta ?? {}
@@ -532,7 +560,7 @@ export class StreamContent {
       return new Slice(Fragment.fromArray(blocks), 1, 1)
     }
 
-    const sanitized = sanitizeHtmlFragment(content)
+    const sanitized = sanitizeHtmlFragment(content, { allowedImageOrigins: this.allowedImageOrigins })
     const parsed = PMDOMParser.fromSchema(schema).parseSlice(sanitized, { preserveWhitespace: true })
     if (parsed.size === 0 && content.trim() !== '') {
       return null

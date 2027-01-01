@@ -50,6 +50,35 @@ describe('StreamContent & HtmlStreamBuffer', () => {
     expect(literalBuf.finish()).toBe('value &lt;')
   })
 
+  it('replaces images with literal alt text by default, including same-origin images', () => {
+    const sanitized = sanitizeHtmlFragment(
+      '<img src="https://evil.test/p?q=SECRET" alt="Diagram">'
+      + '<img src="/api/search?q=SECRET" alt="&lt;b&gt;caption&lt;/b&gt;">',
+    )
+    expect(sanitized.querySelector('img')).toBeNull()
+    expect(sanitized.children.length).toBe(0)
+    expect(sanitized.textContent).toBe('Diagram<b>caption</b>')
+  })
+
+  it('keeps only images from explicitly listed origins and strips alternate sources', () => {
+    const sanitized = sanitizeHtmlFragment(
+      '<p><img src="https://cdn.example.com/a.png" srcset="https://evil.test/b.png">'
+      + '<img src="https://evil.test/p?q=SECRET">'
+      + '<img src="https://cdn.example.com.evil.test/a.png" alt=""></p>',
+      { allowedImageOrigins: ['https://cdn.example.com'] },
+    )
+    expect(sanitized.innerHTML).toBe('<p><img src="https://cdn.example.com/a.png"></p>')
+  })
+
+  it('rejects non-HTTP image schemes even with an allowed origin', () => {
+    const sanitized = sanitizeHtmlFragment(
+      '<img src="javascript:alert(1)"><img src="data:image/svg+xml,%3Csvg%3E">'
+      + '<img src="blob:https://cdn.example.com/id">',
+      { allowedImageOrigins: ['https://cdn.example.com', 'null'] },
+    )
+    expect(sanitized.querySelector('img')).toBeNull()
+  })
+
   it('strips XSS tags, event handlers, javascript: URLs, and dangerous styles', () => {
     const sanitized = sanitizeHtmlFragment(
       '<p onclick="alert(1)">Safe</p>'
