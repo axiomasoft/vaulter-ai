@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import '../style.css'
 import type { NavigateRefPayload, ProposalCardMessages, ProposalDetails } from '../api/types'
+import { isSupportedProposalDiff } from '../api/types'
 import ProposalDiffView from './ProposalDiffView.vue'
 
 const DEFAULT_MESSAGES: ProposalCardMessages = {
@@ -43,9 +44,11 @@ const DEFAULT_MESSAGES: ProposalCardMessages = {
 const props = withDefaults(defineProps<{
   proposal: ProposalDetails
   submitting?: boolean
+  allowUnknownDiff?: boolean
   messages?: Partial<ProposalCardMessages>
 }>(), {
   submitting: false,
+  allowUnknownDiff: false,
   messages: () => ({}),
 })
 
@@ -73,8 +76,11 @@ const receiptMarkerLabel = computed(() => {
 const navTarget = computed<NavigateRefPayload | null>(() => {
   const diff = props.proposal.diff
   const resourceId = props.proposal.resource.resource_id
-  if (diff?.kind === 'text_replace' || diff?.kind === 'text_comment') {
+  if (diff?.kind === 'text_replace' || diff?.kind === 'text_comment' || diff?.kind === 'text_delete') {
     return { resource_id: resourceId, block_id: diff.block_id }
+  }
+  if (diff?.kind === 'text_insert') {
+    return { resource_id: resourceId, block_id: diff.anchor_block_id }
   }
   if (diff?.kind === 'sheet_fill_formula') {
     return {
@@ -162,12 +168,24 @@ const verificationStatusLabel = computed(() => {
   }
 })
 
+const approveBlockedByUnknownDiff = computed(() => (
+  !props.allowUnknownDiff && !isSupportedProposalDiff(props.proposal.diff)
+))
+
+const canApprove = computed(() => (
+  !props.submitting && props.proposal.approval.can_approve && !approveBlockedByUnknownDiff.value
+))
+
+const canReject = computed(() => (
+  !props.submitting && props.proposal.approval.can_reject
+))
+
 const canDecide = computed(() => (
-  !props.submitting && (props.proposal.approval.can_approve || props.proposal.approval.can_reject)
+  canApprove.value || canReject.value
 ))
 
 function submitDecision(approved: boolean): void {
-  if (!canDecide.value || !(approved ? props.proposal.approval.can_approve : props.proposal.approval.can_reject)) {
+  if (approved ? !canApprove.value : !canReject.value) {
     return
   }
   emit('decide', {
@@ -314,13 +332,13 @@ function submitDecision(approved: boolean): void {
 
     <footer class="vai-proposal-card__actions vaulter-ai-proposal-card__actions">
       <slot name="actions" :proposal="proposal" :can-decide="canDecide" :submitting="submitting" :decide="submitDecision" :messages="m">
-        <template v-if="canDecide">
+        <template v-if="proposal.approval.can_approve || proposal.approval.can_reject">
           <button
             v-if="proposal.approval.can_approve"
             type="button"
             class="vai-btn vai-btn--approve vaulter-ai-btn vaulter-ai-btn--primary"
             data-action="approve"
-            :disabled="submitting"
+            :disabled="submitting || approveBlockedByUnknownDiff"
             @click="submitDecision(true)"
           >
             {{ submitting ? m.approvingButton : m.acceptButton }}
@@ -335,6 +353,13 @@ function submitDecision(approved: boolean): void {
           >
             {{ submitting ? m.rejectingButton : m.rejectButton }}
           </button>
+          <span
+            v-if="proposal.approval.can_approve && approveBlockedByUnknownDiff"
+            role="status"
+            data-testid="proposal-unsupported-diff-note"
+          >
+            Согласование недоступно: клиент не поддерживает отображение деталей этой команды.
+          </span>
         </template>
         <span v-else-if="proposal.approval.decision === 'pending' && proposal.approval.expired" data-testid="proposal-expired-note">
           {{ m.expiredNote }}

@@ -19,6 +19,7 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Registry\ProposalDiffRendererRegistry;
 use Vaulter\Ai\Documents\Commands\AddComment;
 use Vaulter\Ai\Documents\Commands\DeleteBlock;
 use Vaulter\Ai\Documents\Commands\InsertBlock;
@@ -41,6 +42,7 @@ use Vaulter\Ai\Documents\Read\TextReader;
 use Vaulter\Ai\Documents\Schema\AiDocumentsSchema;
 use Vaulter\Ai\Documents\Suggestions\OfficeReviewNotifications;
 use Vaulter\Ai\Documents\Suggestions\ProposalSuggestionBridge;
+use Vaulter\Ai\Documents\Workspace\TextProposalDiffRenderer;
 use Vaulter\Ai\Documents\Writing\DocumentCommentOwner;
 use Vaulter\Ai\Documents\Writing\SingleTextOwner;
 use Vaulter\Ai\Documents\Writing\TextProposalCompatibility;
@@ -102,6 +104,8 @@ final class DocumentsAiServiceProvider extends ServiceProvider
         $this->app->scoped(ReplaceExact::class);
         $this->app->scoped(InsertBlock::class);
         $this->app->scoped(DeleteBlock::class);
+        $this->app->scoped(TextProposalDiffRenderer::class);
+        $this->app->tag([TextProposalDiffRenderer::class], 'office.proposal_diff_renderer');
 
         $this->app->scoped(VaulterResourceDirectory::class);
         $this->app->tag([VaulterResourceDirectory::class], 'office.resource_directory');
@@ -150,6 +154,10 @@ final class DocumentsAiServiceProvider extends ServiceProvider
             $registry->registerOwner(DeleteBlock::COMMAND, 'snapshot', $singleTextOwner);
             $registry->registerOwner(AddComment::COMMAND, 'snapshot', $commentOwner);
             $registry->registerOwner(AddComment::COMMAND, 'journal', $commentOwner);
+        });
+
+        $this->callAfterResolving(ProposalDiffRendererRegistry::class, static function (ProposalDiffRendererRegistry $renderers, Container $app): void {
+            $renderers->register($app->make(TextProposalDiffRenderer::class));
         });
 
         $this->registerProjectionListeners();

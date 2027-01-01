@@ -161,34 +161,185 @@ export interface CommandFallbackDiff {
   command: string
   targets: string[]
   summary: string
+  [key: string]: unknown
 }
 
-export type StructuredProposalDiffKind =
-  | 'slides_replace_text'
-  | 'slides_update_notes'
-  | 'slides_add_slide'
-  | 'board_add_node'
-  | 'board_update_node'
-  | 'board_connect_nodes'
-  | 'mail_create_draft'
-  | 'mail_draft_reply'
-  | 'cloud_create_folder'
-  | 'cloud_rename_node'
-
-export interface StructuredProposalDiff {
-  kind: StructuredProposalDiffKind
+export interface TextInsertDiff {
+  kind: 'text_insert'
   command?: string
-  targets?: string[]
+  anchor_block_id: string
+  new_block_id?: string | null
+  position: string
+  block_type: string
+  level?: number | null
+  text: string
+  marks?: string[]
+  anchor_excerpt?: string | null
+  section_path?: string[]
   summary?: string
-  [key: string]: unknown
+}
+
+export interface TextDeleteDiff {
+  kind: 'text_delete'
+  command?: string
+  block_id: string
+  section_path?: string[]
+  before_segments: TextSegment[]
+  summary?: string
+}
+
+export interface MailCreateDraftDiff {
+  kind: 'mail_create_draft'
+  command?: string
+  to: string[]
+  cc?: string[]
+  subject: string
+  body: string
+  folder_id?: string | null
+  send?: boolean
+  summary?: string
+}
+
+export interface MailDraftReplyDiff {
+  kind: 'mail_draft_reply'
+  command?: string
+  message_id: string
+  thread_id?: string | null
+  reply_all?: boolean
+  subject?: string | null
+  body: string
+  send?: boolean
+  summary?: string
+}
+
+export interface SlidesReplaceTextDiff {
+  kind: 'slides_replace_text'
+  command?: string
+  slide_id: string
+  shape_id: string
+  expected: string
+  replacement: string
+  summary?: string
+}
+
+export interface SlidesUpdateNotesDiff {
+  kind: 'slides_update_notes'
+  command?: string
+  slide_id: string
+  previous_notes?: string | null
+  notes: string
+  summary?: string
+}
+
+export interface SlidesAddSlideDiff {
+  kind: 'slides_add_slide'
+  command?: string
+  title: string
+  layout?: string | null
+  after_slide_id?: string | null
+  notes?: string | null
+  summary?: string
+}
+
+export interface BoardAddNodeDiff {
+  kind: 'board_add_node'
+  command?: string
+  node_type: string
+  label: string
+  frame_id?: string | null
+  x?: number | null
+  y?: number | null
+  width?: number | null
+  height?: number | null
+  summary?: string
+}
+
+export interface BoardUpdateNodeDiff {
+  kind: 'board_update_node'
+  command?: string
+  node_id: string
+  label?: string | null
+  x?: number | null
+  y?: number | null
+  width?: number | null
+  height?: number | null
+  summary?: string
+}
+
+export interface BoardConnectNodesDiff {
+  kind: 'board_connect_nodes'
+  command?: string
+  from_node_id: string
+  to_node_id: string
+  label?: string | null
+  summary?: string
+}
+
+export interface CloudCreateFolderDiff {
+  kind: 'cloud_create_folder'
+  command?: string
+  parent_id: string
+  name: string
+  summary?: string
+}
+
+export interface CloudRenameNodeDiff {
+  kind: 'cloud_rename_node'
+  command?: string
+  node_id: string
+  previous_name?: string | null
+  new_name: string
+  summary?: string
+}
+
+export type StructuredProposalDiff =
+  | MailCreateDraftDiff
+  | MailDraftReplyDiff
+  | SlidesReplaceTextDiff
+  | SlidesUpdateNotesDiff
+  | SlidesAddSlideDiff
+  | BoardAddNodeDiff
+  | BoardUpdateNodeDiff
+  | BoardConnectNodesDiff
+  | CloudCreateFolderDiff
+  | CloudRenameNodeDiff
+
+export type StructuredProposalDiffKind = StructuredProposalDiff['kind']
+
+export const SUPPORTED_PROPOSAL_DIFF_KINDS = [
+  'text_replace',
+  'text_comment',
+  'text_insert',
+  'text_delete',
+  'sheet_fill_formula',
+  'mail_create_draft',
+  'mail_draft_reply',
+  'slides_replace_text',
+  'slides_update_notes',
+  'slides_add_slide',
+  'board_add_node',
+  'board_update_node',
+  'board_connect_nodes',
+  'cloud_create_folder',
+  'cloud_rename_node',
+] as const
+
+export type SupportedProposalDiffKind = (typeof SUPPORTED_PROPOSAL_DIFF_KINDS)[number]
+
+const SUPPORTED_DIFF_KIND_SET: ReadonlySet<string> = new Set(SUPPORTED_PROPOSAL_DIFF_KINDS)
+
+export function isSupportedProposalDiff(diff: ProposalDiff | null | undefined): boolean {
+  return diff !== null && diff !== undefined && typeof diff.kind === 'string' && SUPPORTED_DIFF_KIND_SET.has(diff.kind)
 }
 
 export type ProposalDiff =
   | TextReplaceDiff
   | TextCommentDiff
+  | TextInsertDiff
+  | TextDeleteDiff
   | SheetFillFormulaDiff
-  | CommandFallbackDiff
   | StructuredProposalDiff
+  | CommandFallbackDiff
 
 export type HumanStatus = 'pending' | 'approved' | 'rejected' | 'automatic'
 

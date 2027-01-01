@@ -1,16 +1,56 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { ProposalDiff, TextSegment, TextSegmentMark } from '../api/types'
+import { isSupportedProposalDiff } from '../api/types'
 
 const props = defineProps<{
   diff: ProposalDiff | null
   summary?: string
 }>()
 
-const hasSectionPath = computed(() => (
-  (props.diff?.kind === 'text_replace' || props.diff?.kind === 'text_comment')
-  && props.diff.section_path.length > 0
-))
+const hasSectionPath = computed(() => {
+  const diff = props.diff
+  if (!diff) {
+    return false
+  }
+  return (
+    (diff.kind === 'text_replace' || diff.kind === 'text_comment' || diff.kind === 'text_insert' || diff.kind === 'text_delete')
+    && Array.isArray(diff.section_path)
+    && diff.section_path.length > 0
+  )
+})
+
+const unknownHeader = computed<{ title: string; summary: string }>(() => {
+  const diff = props.diff as (Record<string, unknown> | null)
+  if (!diff) {
+    return { title: '', summary: props.summary || '' }
+  }
+  const command = typeof diff.command === 'string' && diff.command !== '' ? diff.command : ''
+  const kind = typeof diff.kind === 'string' ? diff.kind : ''
+  const summary = typeof diff.summary === 'string' && diff.summary !== '' ? diff.summary : (props.summary || '')
+  return { title: command || kind, summary }
+})
+
+const unknownFields = computed<Array<{ key: string; value: string }>>(() => {
+  const diff = props.diff
+  if (!diff || isSupportedProposalDiff(diff)) {
+    return []
+  }
+  const entries: Array<{ key: string; value: string }> = []
+  for (const [key, raw] of Object.entries(diff)) {
+    if (key === 'kind' || key === 'command' || key === 'summary' || raw === null || raw === undefined || raw === '') {
+      continue
+    }
+    if (Array.isArray(raw) && raw.length === 0) {
+      continue
+    }
+    entries.push({
+      key,
+      value: typeof raw === 'string' ? raw : JSON.stringify(raw),
+    })
+  }
+  return entries
+})
 
 function segmentStyle(marks: TextSegmentMark[]): Record<string, string> {
   const style: Record<string, string> = {}
@@ -191,8 +231,143 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
       </template>
     </div>
 
-    <div v-else class="vai-diff__command">
-      <code>{{ diff.command || diff.kind }}</code> · {{ diff.summary || summary || '' }}
+    <div v-else-if="diff.kind === 'text_insert'" class="vai-diff__text-insert" data-testid="diff-text-insert">
+      <div class="vai-diff__location">
+        <span v-if="hasSectionPath" class="vai-diff__section" data-testid="diff-section">
+          {{ diff.section_path?.join(' / ') }}
+        </span>
+        <span class="vai-diff__block" data-testid="diff-block-id">
+          {{ diff.position }} {{ diff.anchor_block_id }}
+        </span>
+        <span>
+          {{ diff.block_type }}<template v-if="diff.level"> H{{ diff.level }}</template>
+        </span>
+      </div>
+      <div v-if="diff.anchor_excerpt" class="vai-diff__row vai-diff__row--before" data-testid="diff-insert-anchor">
+        <span class="vai-diff__label">Якорь:</span>
+        <span>{{ diff.anchor_excerpt }}</span>
+      </div>
+      <div class="vai-diff__row vai-diff__row--after" data-testid="diff-insert-text">
+        <span class="vai-diff__label">Вставка:</span>
+        <span>{{ diff.text }}</span>
+      </div>
+      <div v-if="diff.marks && diff.marks.length > 0" class="vai-diff__location" data-testid="diff-insert-marks">
+        Стиль: {{ diff.marks.join(', ') }}
+      </div>
+    </div>
+
+    <div v-else-if="diff.kind === 'text_delete'" class="vai-diff__text-delete" data-testid="diff-text-delete">
+      <div class="vai-diff__location">
+        <span v-if="hasSectionPath" class="vai-diff__section" data-testid="diff-section">
+          {{ diff.section_path?.join(' / ') }}
+        </span>
+        <span class="vai-diff__block" data-testid="diff-block-id">блок {{ diff.block_id }}</span>
+      </div>
+      <div class="vai-diff__row vai-diff__row--before" data-testid="diff-delete-before">
+        <span class="vai-diff__label">Удаляется:</span>
+        <span class="vai-diff__segments">
+          <span
+            v-for="(seg, idx) in normalizedSegments(diff.before_segments)"
+            :key="`d-${idx}`"
+            class="vai-diff__segment"
+            :style="segmentStyle(seg.marks)"
+            :data-marks="markBadge(seg.marks) || undefined"
+          >{{ seg.text }}</span>
+        </span>
+      </div>
+    </div>
+
+    <div v-else-if="diff.kind === 'mail_create_draft'" class="vai-diff__mail" data-testid="diff-mail-create-draft">
+      <div class="vai-diff__row"><span class="vai-diff__label">Кому:</span><span>{{ diff.to.join(', ') }}</span></div>
+      <div v-if="diff.cc && diff.cc.length > 0" class="vai-diff__row"><span class="vai-diff__label">Копия:</span><span>{{ diff.cc.join(', ') }}</span></div>
+      <div class="vai-diff__row"><span class="vai-diff__label">Тема:</span><span>{{ diff.subject }}</span></div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Текст:</span><span>{{ diff.body }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'mail_draft_reply'" class="vai-diff__mail" data-testid="diff-mail-draft-reply">
+      <div class="vai-diff__location">
+        Ответ на <code>{{ diff.message_id }}</code>
+        <template v-if="diff.thread_id"> · тред <code>{{ diff.thread_id }}</code></template>
+        <template v-if="diff.reply_all"> · ответить всем</template>
+      </div>
+      <div v-if="diff.subject" class="vai-diff__row"><span class="vai-diff__label">Тема:</span><span>{{ diff.subject }}</span></div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Текст:</span><span>{{ diff.body }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'slides_replace_text'" class="vai-diff__slides" data-testid="diff-slides-replace-text">
+      <div class="vai-diff__location">Слайд <code>{{ diff.slide_id }}</code> · фигура <code>{{ diff.shape_id }}</code></div>
+      <div class="vai-diff__row vai-diff__row--before"><span class="vai-diff__label">Было:</span><span>{{ diff.expected }}</span></div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Станет:</span><span>{{ diff.replacement }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'slides_update_notes'" class="vai-diff__slides" data-testid="diff-slides-update-notes">
+      <div class="vai-diff__location">Слайд <code>{{ diff.slide_id }}</code></div>
+      <div v-if="diff.previous_notes !== null && diff.previous_notes !== undefined" class="vai-diff__row vai-diff__row--before">
+        <span class="vai-diff__label">Было:</span><span>{{ diff.previous_notes }}</span>
+      </div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Заметки:</span><span>{{ diff.notes }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'slides_add_slide'" class="vai-diff__slides" data-testid="diff-slides-add-slide">
+      <div class="vai-diff__location">
+        Новый слайд
+        <template v-if="diff.after_slide_id"> после <code>{{ diff.after_slide_id }}</code></template>
+        <template v-if="diff.layout"> · макет <code>{{ diff.layout }}</code></template>
+      </div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Заголовок:</span><span>{{ diff.title }}</span></div>
+      <div v-if="diff.notes" class="vai-diff__row"><span class="vai-diff__label">Заметки:</span><span>{{ diff.notes }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'board_add_node'" class="vai-diff__board" data-testid="diff-board-add-node">
+      <div class="vai-diff__location">
+        Узел <code>{{ diff.node_type }}</code>
+        <template v-if="diff.frame_id"> · фрейм <code>{{ diff.frame_id }}</code></template>
+        <template v-if="diff.x !== null && diff.x !== undefined && diff.y !== null && diff.y !== undefined"> · ({{ diff.x }}, {{ diff.y }})</template>
+      </div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Текст:</span><span>{{ diff.label }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'board_update_node'" class="vai-diff__board" data-testid="diff-board-update-node">
+      <div class="vai-diff__location">
+        Узел <code>{{ diff.node_id }}</code>
+        <template v-if="diff.x !== null && diff.x !== undefined && diff.y !== null && diff.y !== undefined"> · ({{ diff.x }}, {{ diff.y }})</template>
+      </div>
+      <div v-if="diff.label !== null && diff.label !== undefined" class="vai-diff__row vai-diff__row--after">
+        <span class="vai-diff__label">Текст:</span><span>{{ diff.label }}</span>
+      </div>
+    </div>
+
+    <div v-else-if="diff.kind === 'board_connect_nodes'" class="vai-diff__board" data-testid="diff-board-connect-nodes">
+      <div class="vai-diff__location">
+        Связь <code>{{ diff.from_node_id }}</code> → <code>{{ diff.to_node_id }}</code>
+      </div>
+      <div v-if="diff.label" class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Подпись:</span><span>{{ diff.label }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'cloud_create_folder'" class="vai-diff__cloud" data-testid="diff-cloud-create-folder">
+      <div class="vai-diff__location">Папка-родитель <code>{{ diff.parent_id }}</code></div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Новая папка:</span><span>{{ diff.name }}</span></div>
+    </div>
+
+    <div v-else-if="diff.kind === 'cloud_rename_node'" class="vai-diff__cloud" data-testid="diff-cloud-rename-node">
+      <div class="vai-diff__location">Элемент <code>{{ diff.node_id }}</code></div>
+      <div v-if="diff.previous_name !== null && diff.previous_name !== undefined" class="vai-diff__row vai-diff__row--before">
+        <span class="vai-diff__label">Было:</span><span>{{ diff.previous_name }}</span>
+      </div>
+      <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Станет:</span><span>{{ diff.new_name }}</span></div>
+    </div>
+
+    <div v-else class="vai-diff__command" data-testid="diff-unknown">
+      <p class="vai-diff__notice" role="status" data-testid="diff-unknown-notice">
+        Подробное отображение изменений для этой команды пока не поддерживается.
+      </p>
+      <div><code>{{ unknownHeader.title }}</code> · {{ unknownHeader.summary }}</div>
+      <dl v-if="unknownFields.length > 0" class="vai-diff__fields" data-testid="diff-unknown-fields">
+        <template v-for="entry in unknownFields" :key="entry.key">
+          <dt>{{ entry.key }}</dt>
+          <dd>{{ entry.value }}</dd>
+        </template>
+      </dl>
     </div>
   </div>
 </template>
