@@ -116,7 +116,16 @@ final readonly class ChatTurn
             return $this->generate($llm, $context, $session, $runId, $lease, $messages, $scope, $calls, $maximum, $attempts, $input['provider_connection']);
         } catch (OfficeException $exception) {
             if (in_array($exception->errorCode, [ErrorCode::CursorExpired, ErrorCode::ResourceUnavailable], true)) {
-                $this->runs->finishRun($context, $runId, $lease, 'rejected');
+                $this->db->transaction(function () use ($context, $session, $runId, $lease, $exception): void {
+                    $this->ledger->lockRun($context, $runId, $lease);
+                    if ($this->db->query('ai_chat_sessions')->where('session_id', $session)->exists()) {
+                        $this->chat->appendOnceForRun($context, $session, $runId, 'run.finished', [
+                            'state' => 'rejected',
+                            'error' => $exception->errorCode->value,
+                        ], []);
+                    }
+                    $this->runs->finishRun($context, $runId, $lease, 'rejected');
+                }, $context->tenantId);
 
                 return null;
             }
@@ -338,7 +347,26 @@ final readonly class ChatTurn
                     throw OfficeException::invalidInput();
                 }
                 $this->flushDeltaBuffer($context, $session, $runId, $lease, $scope, $deltaBuffer, $deltaBufferStartedNs);
-                $this->tools->request($context, $session, $runId, $lease, $index + 1, $event['tool'], $event['input'], $scope);
+                try {
+                    $this->tools->request($context, $session, $runId, $lease, $index + 1, $event['tool'], $event['input'], $scope);
+                } catch (OfficeException $exception) {
+                    if (! in_array($exception->errorCode, [ErrorCode::ResourceUnavailable, ErrorCode::InvalidInput], true)) {
+                        throw $exception;
+                    }
+                    $messages[] = [
+                        'role' => 'tool',
+                        'name' => $event['tool'],
+                        'call_id' => 'rejected-'.$deliveries,
+                        'arguments' => (object) [],
+                        'response' => [
+                            'ok' => false,
+                            'error' => ['code' => $exception->errorCode->value],
+                        ],
+                    ];
+                    unset($stream);
+
+                    continue 2;
+                }
                 $calls = $this->ledger->calls($context, $runId, $lease);
                 $call = $calls[$index];
                 if ($this->chat->cancellationRequested($context, $runId)) {

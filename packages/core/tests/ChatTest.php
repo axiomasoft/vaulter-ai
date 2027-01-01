@@ -1386,3 +1386,42 @@ test('chat bounds preference lengths on open and update', function (?string $pro
     'model' => [null, str_repeat('m', 129), null],
     'recipient' => [null, null, str_repeat('r', 129)],
 ]);
+
+test('chat feeds out-of-scope tool errors back to the model and emits terminal events on recovery cancel', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    $context = $fixture->context;
+    $chat = $this->app->make(ChatWorkspace::class);
+    $runs = $this->app->make(Runs::class);
+    $session = $chat->open($context);
+    $run = $chat->post($context, $session, 'hallucinated', 'Read missing doc', [$fixture->node->id]);
+    $round = 0;
+    $this->app->make(ChatTurn::class)->execute($context, $run, new ScriptedChatLlm(function (array $messages) use (&$round): iterable {
+        $round++;
+        if ($round === 1) {
+            yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+                'resource_id' => '00000000-0000-0000-0000-000000000099',
+                'selector' => ['kind' => 'text_block', 'block_id' => 'p1'],
+            ], JSON_THROW_ON_ERROR)];
+
+            return;
+        }
+        $last = $messages[array_key_last($messages)];
+        expect($last['role'])->toBe('tool')
+            ->and($last['response']['error']['code'] ?? null)->toBe('resource_unavailable');
+        yield ['type' => 'textDelta', 'text' => 'Recovered'];
+        yield ['type' => 'finish'];
+    }));
+    expect($round)->toBe(2)
+        ->and($runs->find($context, $run)->state)->toBe('completed');
+
+    $cancelledRun = $chat->post($context, $session, 'stale-cancel', 'Cancel me', [$fixture->node->id]);
+    $lease = $runs->claimLease($context, $cancelledRun, 1);
+    $this->app->make(OfficeDatabase::class)->query('ai_runs')->where('run_id', $cancelledRun)->update(['cancel_requested' => true]);
+    $this->fixedClock->advanceSeconds(5);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    $finished = collect($chat->events($context, $session, 0))
+        ->first(fn (array $event): bool => $event['type'] === 'run.finished' && ($event['data']['run_id'] ?? null) === $cancelledRun);
+    expect($lease)->not->toBeNull()
+        ->and($finished['data']['state'] ?? null)->toBe('cancelled');
+});
