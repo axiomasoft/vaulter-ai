@@ -537,7 +537,7 @@ export class StreamContent {
     this.editor.off('transaction', this.onTransaction)
   }
 
-  private buildSlice(content: string): Slice | null {
+  buildSlice(content: string): Slice | null {
     const schema = this.editor.schema
     if (this.format === 'plain-text') {
       if (content === '') {
@@ -566,6 +566,20 @@ export class StreamContent {
       return null
     }
     return parsed
+  }
+
+  static buildRichSlice(
+    schema: Editor['schema'],
+    content: string,
+    allowedImageOrigins: readonly string[] = [],
+  ): { slice: Slice | null; text: string } {
+    const sanitized = sanitizeHtmlFragment(content, { allowedImageOrigins: [...allowedImageOrigins] })
+    const text = sanitized.textContent ?? ''
+    const parsed = PMDOMParser.fromSchema(schema).parseSlice(sanitized, { preserveWhitespace: true })
+    return {
+      slice: parsed.size === 0 && content.trim() !== '' ? null : parsed,
+      text,
+    }
   }
 
   private applyContent(content: string): boolean {

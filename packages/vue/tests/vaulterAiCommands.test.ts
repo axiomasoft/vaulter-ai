@@ -334,4 +334,27 @@ describe('VaulterAiCommands', () => {
 
     editor.destroy()
   })
+
+  it('parses rich HTML instead of inserting literal tags when accepting with insert: false', async () => {
+    const editor = new Editor({
+      extensions: [
+        StarterKit,
+        VaulterAiCommands.configure({
+          defaultInsert: false,
+          completionResolver: async () => '<p><strong>Hi</strong></p>',
+        }),
+      ],
+      content: '<p>keep old tail</p>',
+    })
+    editor.commands.setTextSelection({ from: 6, to: 9 })
+    expect(editor.commands.shorten({ insert: false })).toBe(true)
+    await vi.waitFor(() => {
+      expect(editor.storage.vaulterAiCommands.state).toBe('preview')
+    })
+    expect(editor.commands.aiAccept()).toBe(true)
+    expect(editor.getHTML()).toContain('<strong>Hi</strong>')
+    expect(editor.getText()).toContain('keep Hi tail')
+    expect(editor.getText()).not.toContain('<p>')
+    editor.destroy()
+  })
 })

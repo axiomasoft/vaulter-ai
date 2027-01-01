@@ -650,7 +650,13 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
               const textNode = editor.schema.text(response, marks)
               tr.replaceWith(targetFrom, targetTo, textNode)
             } else {
-              tr.insertText(response, targetFrom, targetTo)
+              const { slice, text } = StreamContent.buildRichSlice(editor.schema, response)
+              if (slice) {
+                tr.replace(targetFrom, targetTo, slice)
+              } else if (text !== '') {
+                const marks = internal.initialMarks.length > 0 ? [...internal.initialMarks] : undefined
+                tr.replaceWith(targetFrom, targetTo, editor.schema.text(text, marks))
+              }
             }
           }
         }
