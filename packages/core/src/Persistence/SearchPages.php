@@ -262,8 +262,7 @@ final readonly class SearchPages
 
         [$payload, $encodedMac] = $parts;
         $mac = $this->base64UrlDecode($encodedMac);
-        $expectedMac = $this->cipher->signMac($this->macInput($context, $payload));
-        if ($mac === null || ! hash_equals($expectedMac, $mac)) {
+        if ($mac === null || ! $this->cipher->verifyMac($this->macInput($context, $payload), $mac)) {
             throw OfficeException::cursorExpired();
         }
 

@@ -30,6 +30,8 @@ final readonly class ChatTurn
 {
     private const int MAX_TOOL_CALLS = 32;
 
+    private const array WAITING_TOOL_STATES = ['awaiting_approval', 'dispatched'];
+
     private const int MAX_OUTPUT_BYTES = 65536;
 
     private const int DEFAULT_DELTA_BATCH_BYTES = 512;
@@ -63,7 +65,7 @@ final readonly class ChatTurn
         }
         $lease = $this->runs->claimLease($context, $runId, ToolCallLedger::LEASE_SECONDS, pollTool: $run->state === 'reconcile');
         if ($lease === null) {
-            return 1;
+            return null;
         }
 
         Context::add([
@@ -76,7 +78,7 @@ final readonly class ChatTurn
         $maximum = $this->limitInt('vaulter-ai.chat.max_generation_attempts', 5, 1, 2147483647);
         $scope = [];
         try {
-            $input = $this->chat->turnInput($context, $session, $runId);
+            $input = $this->chat->turnInput($context, $session, $run);
             $scope = $input['resource_ids'];
             $mandate = $this->authority?->current($context, $runId);
             if ($mandate !== null) {
@@ -103,9 +105,8 @@ final readonly class ChatTurn
                     return null;
                 }
                 $tool = $this->tools->deliver($context, $session, $runId, $lease, $call, $scope);
-                $delay = $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
-                if ($delay !== null) {
-                    return $delay === 0 ? null : $delay;
+                if (in_array($tool['state'], self::WAITING_TOOL_STATES, true)) {
+                    return $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
                 }
                 $messages[] = $tool['message'];
             }
@@ -113,10 +114,19 @@ final readonly class ChatTurn
                 $this->delta($context, $session, $runId, $lease, 'assistant.interrupted', [], $scope);
             }
 
-            return $this->generate($llm, $context, $session, $runId, $lease, $messages, $scope, $calls, $maximum, $attempts);
+            return $this->generate($llm, $context, $session, $runId, $lease, $messages, $scope, $calls, $maximum, $attempts, $input['provider_connection']);
         } catch (OfficeException $exception) {
             if (in_array($exception->errorCode, [ErrorCode::CursorExpired, ErrorCode::ResourceUnavailable], true)) {
-                $this->runs->finishRun($context, $runId, $lease, 'rejected');
+                $this->db->transaction(function () use ($context, $session, $runId, $lease, $exception): void {
+                    $this->ledger->lockRun($context, $runId, $lease);
+                    if ($this->db->query('ai_chat_sessions')->where('session_id', $session)->exists()) {
+                        $this->chat->appendOnceForRun($context, $session, $runId, 'run.finished', [
+                            'state' => 'rejected',
+                            'error' => $exception->errorCode->value,
+                        ], []);
+                    }
+                    $this->runs->finishRun($context, $runId, $lease, 'rejected');
+                }, $context->tenantId);
 
                 return null;
             }
@@ -166,11 +176,11 @@ final readonly class ChatTurn
      */
     private function generate(
         LlmPort $llm, CallContext $context, string $session, string $runId, string $lease,
-        array $messages, array $scope, array $calls, int $maximum, int &$attempts,
+        array $messages, array $scope, array $calls, int $maximum, int &$attempts, string $connection,
     ): ?int {
         $text = '';
         $outputBytes = 0;
-        $profile = $this->policy->profile($context);
+        $profile = $this->policy->profile($context)->withProviderConnection($connection);
         $budgeted = $profile->maxTokens !== null || $profile->maxCostMicros !== null;
         $inputTokens = 0;
         $outputTokens = 0;
@@ -185,7 +195,6 @@ final readonly class ChatTurn
                 return null;
             }
         }
-        $connection = $profile->providerConnection ?? 'office_model';
         $key = $this->secretStore?->status($connection)['configured'] === true
             ? $this->secretStore->resolve($connection)->apiKey()
             : '';
@@ -250,6 +259,7 @@ final readonly class ChatTurn
                 return null;
             }
             $attempts = $attempt;
+            $this->chat->verifyTurnConsent($context, $session, $connection);
             $expired = static fn (): bool => hrtime(true) >= $deadline;
             $stream = $this->providerEvents($llm, $messages, $catalog, $profile, $cancelled, $unavailable, $expired);
             foreach ($stream as $event) {
@@ -338,7 +348,26 @@ final readonly class ChatTurn
                     throw OfficeException::invalidInput();
                 }
                 $this->flushDeltaBuffer($context, $session, $runId, $lease, $scope, $deltaBuffer, $deltaBufferStartedNs);
-                $this->tools->request($context, $session, $runId, $lease, $index + 1, $event['tool'], $event['input'], $scope);
+                try {
+                    $this->tools->request($context, $session, $runId, $lease, $index + 1, $event['tool'], $event['input'], $scope);
+                } catch (OfficeException $exception) {
+                    if (! json_validate($event['input']) || ! in_array($exception->errorCode, [ErrorCode::ResourceUnavailable, ErrorCode::InvalidInput], true)) {
+                        throw $exception;
+                    }
+                    $messages[] = [
+                        'role' => 'tool',
+                        'name' => $event['tool'],
+                        'call_id' => 'rejected-'.$deliveries,
+                        'arguments' => (object) [],
+                        'response' => [
+                            'ok' => false,
+                            'error' => ['code' => $exception->errorCode->value],
+                        ],
+                    ];
+                    unset($stream);
+
+                    continue 2;
+                }
                 $calls = $this->ledger->calls($context, $runId, $lease);
                 $call = $calls[$index];
                 if ($this->chat->cancellationRequested($context, $runId)) {
@@ -347,9 +376,8 @@ final readonly class ChatTurn
                     return null;
                 }
                 $tool = $this->tools->deliver($context, $session, $runId, $lease, $call, $scope);
-                $delay = $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
-                if ($delay !== null) {
-                    return $delay === 0 ? null : $delay;
+                if (in_array($tool['state'], self::WAITING_TOOL_STATES, true)) {
+                    return $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
                 }
                 $messages[] = $tool['message'];
                 $verdict = $progress->recordMessage($tool['message']);
@@ -469,21 +497,18 @@ final readonly class ChatTurn
     /** @param list<string> $scope */
     private function waitForTool(CallContext $context, string $session, string $runId, string $lease, string $state, array $scope): ?int
     {
-        if (! in_array($state, ['awaiting_approval', 'dispatched'], true)) {
-            return null;
-        }
-
-        return $this->db->transaction(function () use ($context, $session, $runId, $lease, $state, $scope): int {
+        return $this->db->transaction(function () use ($context, $session, $runId, $lease, $state, $scope): ?int {
             $this->ledger->lockRun($context, $runId, $lease);
             if ($this->chat->cancellationRequested($context, $runId)) {
                 $this->finish($context, $session, $runId, $lease, '', $scope);
 
-                return 0;
+                return null;
             }
             $waiting = $state === 'awaiting_approval';
             $this->runs->finishRun($context, $runId, $lease, $waiting ? 'awaiting_approval' : 'reconcile', recoveryDelay: $waiting ? 0 : 60);
 
-            return $waiting ? 30 : 5;
+            // Approval decisions wake the run. Only in-flight tools need another poll.
+            return $waiting ? null : 5;
         }, $context->tenantId);
     }
 

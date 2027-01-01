@@ -49,6 +49,9 @@ test('office.search freezes snapshot across inserts, re-checks ACL per page, and
     expect(array_map(static fn (stdClass $i): string => $i->resource_id, $page1->result?->items ?? []))
         ->toBe(['id-1', 'id-2']);
 
+    config()->set('app.previous_keys', [config('app.key')]);
+    config()->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
+
     // Mutate underlying corpus AFTER page 1: add id-0 (alphabetically earlier!) and revoke id-3.
     $directory->put('t1', 'proj-1', 'user/1', new ResourceEntry('id-0', ResourceType::Text, 'Contract 00'));
     $directory->revoke('t1', 'proj-1', 'user/1', 'id-3');

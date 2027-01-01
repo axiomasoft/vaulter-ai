@@ -18,6 +18,7 @@ use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\PreparedPlan;
+use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
@@ -76,7 +77,7 @@ final readonly class SingleTextOwner implements GuardedCommandOwner, OfficeSettl
         try {
             return $this->access->drive($scope->context, $resource)->extension(DriveDocumentMutation::class)->run(
                 $scope->resourceId,
-                fn (LockedDocumentMutation $locked, DriveContext $drive): CommandOutcome => $this->decideLocked($locked, $drive, $scope, $plan, $assertCanCommit),
+                fn (LockedDocumentMutation $locked, DriveContext $drive): CommandOutcome => $this->decideLocked($locked, $drive, $resource, $scope, $plan, $assertCanCommit),
             );
         } catch (NodeNotFoundException) {
             throw OfficeException::resourceUnavailable();
@@ -91,6 +92,7 @@ final readonly class SingleTextOwner implements GuardedCommandOwner, OfficeSettl
     private function decideLocked(
         LockedDocumentMutation $locked,
         DriveContext $drive,
+        ResourceEntry $resource,
         CommandScope $scope,
         PreparedPlan $plan,
         Closure $assertCanCommit,
@@ -126,7 +128,7 @@ final readonly class SingleTextOwner implements GuardedCommandOwner, OfficeSettl
                 throw OfficeException::unsupportedContent();
             }
             $document = $state->content->toArray();
-            $protection = ContentProtectionPolicy::resolve($scope->context);
+            $protection = ContentProtectionPolicy::resolve($scope->context, $resource);
             $applied = match ($plan->command) {
                 ReplaceExact::COMMAND => $this->applyReplaceExact($document, $conditions, $protection),
                 InsertBlock::COMMAND => $this->applyInsertBlock($document, $conditions, $protection),

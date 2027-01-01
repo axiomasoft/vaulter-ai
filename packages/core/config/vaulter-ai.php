@@ -12,6 +12,7 @@ return [
     'middleware' => ['api'],
     'workspace_prefix' => env('VAULTER_AI_WORKSPACE_PREFIX', 'office'),
     'workspace_middleware' => ['web'],
+    'approved_command_queue' => env('VAULTER_AI_APPROVED_COMMAND_QUEUE', 'office-agent'),
     'default_profile' => env('VAULTER_AI_DEFAULT_PROFILE', 'documents'),
     'retention' => [
         'run_context_seconds' => 604800,
@@ -61,9 +62,12 @@ return [
     ],
     'encryption' => [
         'key_id' => env('VAULTER_AI_KEY_ID', 'app-key-v1'),
+        // Master keys by payload key ID. Unmapped IDs use APP_KEY.
+        'keys' => [],
     ],
     'secret_store' => [
         'default_model' => env('VAULTER_AI_MODEL'),
+        // Versions above 1 require an explicit master key in keys.
         'key_version' => (int) env('VAULTER_AI_SECRET_KEY_VERSION', 1),
         'keys' => [],
         'connections' => [

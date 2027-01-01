@@ -13,6 +13,7 @@ use InvalidArgumentException;
 use PDOException;
 use Psr\Log\LoggerInterface;
 use stdClass;
+use Throwable;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
@@ -117,9 +118,9 @@ final readonly class ReviewReconciler
         foreach ($waiting as $row) {
             try {
                 $this->tenancy->run($row->tenant_id, fn () => $this->recover($row));
-            } catch (PDOException) {
-                // Keep the observed version eligible for the next sweep.
-                $this->logger->warning('Office Review settlement lookup failed.', ['id' => $row->id, 'tenant' => $row->tenant_id]);
+            } catch (Throwable $failure) {
+                // Keep the observed version eligible on the next backoff tick instead of stalling the sweep.
+                $this->deferRecovery($row, $failure);
             }
         }
 
@@ -285,15 +286,22 @@ final readonly class ReviewReconciler
         } catch (OfficeException $failure) {
             if ($failure->errorCode === ErrorCode::ProjectionPending) {
                 $this->defer($lease);
-            } elseif ($failure->errorCode === ErrorCode::TemporarilyUnavailable) {
-                $this->fail($lease, $failure->errorCode->value);
             } else {
-                throw $failure;
+                $this->fail($lease, $failure->errorCode->value);
             }
         } catch (DocumentStatePendingException) {
             $this->defer($lease);
         } catch (PDOException) {
             $this->fail($lease, 'storage_unavailable');
+        } catch (Throwable $failure) {
+            $this->logger->error('Office Review delivery failed unexpectedly.', [
+                'id' => $lease->id,
+                'tenant' => $lease->tenant_id,
+                'proposal_id' => $lease->proposal_id,
+                'source_version' => $lease->source_version,
+                'exception' => $failure,
+            ]);
+            $this->fail($lease, 'unexpected');
         }
     }
 
@@ -316,6 +324,31 @@ final readonly class ReviewReconciler
         $changed = $this->leased($lease)->update($values);
         if ($changed === 1 && ($mismatch || $reason !== null)) {
             $this->diagnostic($lease, $mismatch ? $result->value : $reason);
+        }
+    }
+
+    /** @param ProjectionRow $row */
+    private function deferRecovery(stdClass $row, Throwable $failure): void
+    {
+        $delay = min(300, 2 ** min(max(0, (int) $row->attempts) + 1, 9));
+        $now = $this->db->clockNow($this->clock);
+        $next = $this->db->utcTimestamp($now->modify("+{$delay} seconds"));
+        if (! $failure instanceof PDOException) {
+            $this->logger->error('Office Review settlement lookup failed unexpectedly.', [
+                'id' => $row->id,
+                'tenant' => $row->tenant_id,
+                'exception' => $failure,
+            ]);
+        } else {
+            $this->logger->warning('Office Review settlement lookup failed.', ['id' => $row->id, 'tenant' => $row->tenant_id]);
+        }
+        try {
+            $this->tenancy->run(
+                $row->tenant_id,
+                fn (): int => $this->current($row)->where('reconcile_at', '<=', $this->db->utcTimestamp($now))->update(['reconcile_at' => $next]),
+            );
+        } catch (Throwable) {
+            // Best effort: the sweep continues to later rows even if the DB connection is degraded.
         }
     }
 

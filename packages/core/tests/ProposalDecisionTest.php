@@ -739,6 +739,7 @@ test('multi-resource draft run across text and spreadsheet resumes cleanly when 
 
 test('office recovery reserves stale approvals after commit and checks owner outcome before exhaustion', function (int $attempts, int $age, string $expected): void {
     Bus::fake();
+    Config::set('vaulter-ai.approved_command_queue', 'office-writes');
     Config::set('vaulter-ai.limits.max_dispatch_attempts', 2);
     $fixture = new TextCommandFixture($this->app, automatic: false);
     $context = $fixture->context;
@@ -747,6 +748,7 @@ test('office recovery reserves stale approvals after commit and checks owner out
     $id = $proposal->proposal_id;
     $scope = new CommandScope($context, $fixture->node->id, 'recover-approval');
     $this->app->make(ResolveProposal::class)->resolve($scope, $id, $proposal->digest, $context, true);
+    Bus::assertDispatched(DispatchApprovedCommand::class, fn (DispatchApprovedCommand $job): bool => $job->queue === 'office-writes');
     $db = $this->app->make(OfficeDatabase::class);
     $runs = $this->app->make(Runs::class);
     $run = $runs->createOrFind($context, 'agentools', 'approval-recovery', 'v1', []);
@@ -768,6 +770,7 @@ test('office recovery reserves stale approvals after commit and checks owner out
     $this->artisan('office:recover-runs')->assertSuccessful();
     Bus::assertDispatchedTimes(DispatchApprovedCommand::class, 1);
     $job = Bus::dispatched(DispatchApprovedCommand::class)->first();
+    expect($job->queue)->toBe('office-writes');
     $this->app->call([$job, 'handle']);
     expect($dispatch->value('state'))->toBe($expected)
         ->and($dispatch->value('attempts'))->toBe($attempts + 1);

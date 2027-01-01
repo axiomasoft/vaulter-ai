@@ -195,7 +195,7 @@ final readonly class ResolveProposal
 
         $this->db->afterCommit(function () use ($initiator, $chatRunIds, $externalLinks): void {
             foreach ($chatRunIds as $chatRunId) {
-                $this->bus->dispatch(new ExecuteChatRun($initiator->tenantId, $chatRunId));
+                new ExecuteChatRun($initiator->tenantId, $chatRunId)->dispatchTo($this->bus);
             }
             foreach ($externalLinks as $link) {
                 $this->channelBridge?->syncExternalRunEvents($initiator, $link['session_id'], $link['run_id'], $link['scope']);

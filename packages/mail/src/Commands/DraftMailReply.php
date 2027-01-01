@@ -19,6 +19,7 @@ use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Mail\Read\MailReader;
 use Vaulter\Ai\Mail\Writing\MailCommandOwner;
 
 /**
@@ -93,8 +94,27 @@ final readonly class DraftMailReply implements OfficeCommand
         $matchesThread = $token->selectorKind === 'mail_thread'
             && is_array($token->dependencies['message_ids'] ?? null)
             && in_array($messageId, $token->dependencies['message_ids'], true);
-        if (! $token->completeScope || (! $matchesMessage && ! $matchesThread)) {
+        $threadId = $token->dependencies['thread_id'] ?? null;
+        if (! $token->completeScope || (! $matchesMessage && ! $matchesThread) || ! is_string($threadId)) {
             throw OfficeException::preconditionFailed('Read the target mail_message or containing mail_thread first.');
+        }
+
+        $reader = $this->registry->reader(ResourceType::Mail);
+        if (! $reader instanceof MailReader) {
+            throw OfficeException::unsupportedContent();
+        }
+        $headers = $reader->replyHeaders($context, $resource, $messageId, $threadId, $token->marker);
+        if ($matchesMessage && ($headers['from'] !== ($token->dependencies['from'] ?? null)
+            || $headers['to'] !== ($token->dependencies['to'] ?? null)
+            || $headers['cc'] !== ($token->dependencies['cc'] ?? null))) {
+            throw OfficeException::preconditionFailed('Mail recipients changed since the read.');
+        }
+
+        $to = [$headers['from']];
+        $cc = [];
+        if ($replyAll) {
+            $to = array_merge($to, array_udiff($headers['to'], $to, strcasecmp(...)));
+            $cc = array_values(array_udiff($headers['cc'], $to, strcasecmp(...)));
         }
 
         $writeMode = $resource->writeMode ?? 'snapshot';
@@ -120,8 +140,11 @@ final readonly class DraftMailReply implements OfficeCommand
             ownerKey: $owner->key(),
             preconditions: [
                 'message_id' => $messageId,
-                'thread_id' => is_string($token->dependencies['thread_id'] ?? null) ? $token->dependencies['thread_id'] : null,
+                'thread_id' => $threadId,
                 'reply_all' => $replyAll,
+                'source_recipients' => $headers,
+                'resolved_to' => CreateMailDraft::parseAddresses($to, requireNonEmpty: true),
+                'resolved_cc' => CreateMailDraft::parseAddresses($cc, requireNonEmpty: false),
                 'subject' => $subject,
                 'body' => $body,
                 'send' => false,

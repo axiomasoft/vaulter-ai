@@ -50,6 +50,8 @@ final readonly class MailProposalDiffRenderer implements ProposalDiffRenderer
             'message_id' => is_string($pre['message_id'] ?? null) ? $pre['message_id'] : '',
             'thread_id' => is_string($pre['thread_id'] ?? null) ? $pre['thread_id'] : null,
             'reply_all' => (bool) ($pre['reply_all'] ?? false),
+            'resolved_to' => is_array($pre['resolved_to'] ?? null) ? array_values($pre['resolved_to']) : [],
+            'resolved_cc' => is_array($pre['resolved_cc'] ?? null) ? array_values($pre['resolved_cc']) : [],
             'subject' => is_string($pre['subject'] ?? null) ? $pre['subject'] : null,
             'body' => is_string($pre['body'] ?? null) ? $pre['body'] : '',
             'send' => false,

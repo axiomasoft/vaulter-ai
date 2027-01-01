@@ -14,6 +14,8 @@ final readonly class HostProfile
     /**
      * @param  list<string>  $commands
      * @param  list<string>  $additionalReadSelectors
+     * @param  list<string>  $allowedConnections
+     * @param  array<string, string>  $connectionRecipients
      */
     public function __construct(
         public string $name,
@@ -29,7 +31,31 @@ final readonly class HostProfile
         public bool $requireHostRevision = false,
         public array $additionalReadSelectors = [],
         public string $modelToolSchema = 'native',
+        public bool $consentRequired = false,
+        public array $allowedConnections = [],
+        public array $connectionRecipients = [],
+        public ?int $maxOutputTokens = null,
     ) {}
+
+    public function requestMaxOutputTokens(int $portDefault): int
+    {
+        $cap = $this->maxOutputTokens ?? $portDefault;
+        if ($this->maxTokens === null) {
+            return max(1, $cap);
+        }
+
+        return max(1, min($cap, $this->maxTokens));
+    }
+
+    public function withProviderConnection(string $connection): self
+    {
+        return clone($this, ['providerConnection' => $connection]);
+    }
+
+    public function recipientForConnection(string $connection): string
+    {
+        return $this->connectionRecipients[$connection] ?? $connection;
+    }
 
     public function acceptsHostRevision(?string $savedRevision, CallContext $context): bool
     {

@@ -92,8 +92,8 @@ final readonly class ContentProtectionPolicy implements JsonSerializable
      * Resolve effective policy monotonically from config, profile, resource metadata, context attributes, and override.
      */
     public static function resolve(
-        ?CallContext $context = null,
-        ?ResourceEntry $resource = null,
+        ?CallContext $context,
+        ?ResourceEntry $resource,
         ?self $override = null,
     ): self {
         $policy = self::none();

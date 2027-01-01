@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 return [
     'channel' => env('VAULTER_AI_AGENTOOLS_CHANNEL', 'agentools'),
+    // Renewed before each tool call. Set above the longest single step, including persistence.
     'lease_seconds' => (int) env('VAULTER_AI_AGENTOOLS_LEASE_SECONDS', 90),
     'chat' => [
         'max_retries' => (int) env('VAULTER_AI_CHAT_MAX_RETRIES', 2),

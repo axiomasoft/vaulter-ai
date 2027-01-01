@@ -10,10 +10,12 @@ use Illuminate\Database\Query\Builder;
 use Override;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
 use Vaulter\Ai\Core\Jobs\ResumeOfficeRun;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
+use Vaulter\Ai\Core\Workspace\ChatWorkspace;
 
 final class RecoverOfficeRuns extends Command
 {
@@ -23,7 +25,7 @@ final class RecoverOfficeRuns extends Command
     #[Override]
     protected $description = 'Recover expired Office leases and retry due work';
 
-    public function handle(OfficeDatabase $db, Clock $clock, Dispatcher $bus): int
+    public function handle(OfficeDatabase $db, Clock $clock, Dispatcher $bus, ChatWorkspace $chat): int
     {
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 1000]]);
         if ($limit === false) {
@@ -35,9 +37,12 @@ final class RecoverOfficeRuns extends Command
         $stamp = $db->utcTimestamp($now);
         $expired = ['lease_token' => null, 'lease_until' => null];
         $queueFailures = 0;
-        $counts = $db->transaction(function () use ($db, $bus, $limit, $now, $stamp, $expired, &$queueFailures): array {
+        $counts = $db->transaction(function () use ($db, $bus, $chat, $limit, $now, $stamp, $expired, &$queueFailures): array {
             // Reserve due work before clearing expired leases, so a row is queued only once.
-            $due = $db->query('ai_runs')->where('worker_managed', true)->whereIn('state', ['queued', 'reconcile'])
+            $due = $db->query('ai_runs')->where('worker_managed', true)
+                ->where(fn (Builder $states): Builder => $states->whereIn('state', ['queued', 'reconcile'])
+                    ->orWhere(fn (Builder $waiting): Builder => $waiting->where('channel', 'chat')->where('state', 'awaiting_approval')
+                        ->whereExists($this->resolvedApproval($db, $stamp))))
                 ->whereNull('lease_token')->where('cancel_requested', false)->where('next_attempt_at', '<=', $stamp);
             $reserved = $db->utcTimestamp($now->modify('+60 seconds'));
             $dueCount = 0;
@@ -80,6 +85,21 @@ final class RecoverOfficeRuns extends Command
                 $changed = (clone $runs)->where('run_id', $runId)->where('lease_token', QueryRecord::str($row, 'lease_token'))
                     ->update($expired + ['state' => $nextState, 'updated_at' => $stamp]);
                 $runCount += $changed;
+                if ($changed === 1 && $cancelled && QueryRecord::str($row, 'channel') === 'chat') {
+                    $sessionId = $db->query('ai_chat_messages')->where('run_id', $runId)->value('session_id');
+                    if (is_string($sessionId) && $sessionId !== '') {
+                        $chatContext = new CallContext(
+                            tenantId: QueryRecord::str($row, 'tenant_id'),
+                            projectScope: QueryRecord::str($row, 'project_scope'),
+                            effectiveSubject: QueryRecord::str($row, 'effective_subject'),
+                            policyRevision: QueryRecord::str($row, 'profile_revision'),
+                        );
+                        $chat->appendOnceForRun($chatContext, $sessionId, $runId, 'run.finished', [
+                            'state' => 'cancelled',
+                            'error' => null,
+                        ], []);
+                    }
+                }
                 if ($changed === 1 && QueryRecord::bool($row, 'worker_managed') && ! $cancelled && ! in_array($state, ['completed', 'rejected'], true)) {
                     $restore = $db->query('ai_runs')->where('run_id', $runId)
                         ->where('state', $nextState)->where('updated_at', $stamp)->whereNull('lease_token');
@@ -120,6 +140,21 @@ final class RecoverOfficeRuns extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /** Recover missed decisions and expired proposals without waking open approvals. */
+    private function resolvedApproval(OfficeDatabase $db, string $stamp): Builder
+    {
+        $calls = $db->table('ai_tool_calls');
+
+        return $db->query('ai_tool_calls')
+            ->join($db->table('ai_proposals').' as p', 'p.proposal_id', '=', $calls.'.proposal_id')
+            ->leftJoin($db->table('ai_dispatches').' as d', 'd.proposal_id', '=', 'p.proposal_id')
+            ->whereColumn($calls.'.run_id', $db->table('ai_runs').'.run_id')
+            ->where($calls.'.state', 'awaiting_approval')
+            ->where(fn (Builder $outcome): Builder => $outcome->where('p.decision', 'rejected')
+                ->orWhereIn('d.state', ['delivered', 'exhausted'])
+                ->orWhere(fn (Builder $expired): Builder => $expired->where('p.decision', 'pending')->where('p.expires_at', '<=', $stamp)));
     }
 
     private function dispatch(

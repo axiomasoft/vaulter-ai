@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use AgenTools\Scenario\ScenarioOutcome;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Event;
@@ -68,6 +69,66 @@ test('an invalid lease falls back to the 90 second default', function (mixed $co
 
     expect(dispatchAndMeasureLease($this->app->make(AgenToolsOfficeExecutor::class), $this->fixture))->toBe(90);
 })->with([0, -5, '300', null]);
+
+function agentoolsLeaseScenario(int $count): array
+{
+    $steps = [];
+    foreach (range(1, $count) as $i) {
+        $steps[] = [
+            'id' => 'search_'.$i,
+            'tool' => 'office_search',
+            'input_map' => ['query' => '"contract"', 'resource_type' => '"text"', 'limit' => 1],
+            'on_semantic_fail' => ['action' => 'continue'],
+            ...($i === 3 ? ['when' => '!$steps.search_2.truncated'] : []),
+        ];
+    }
+
+    return ['spec_rev' => 'v1', 'scenario_id' => 'lease', 'steps' => $steps];
+}
+
+test('resumed scenarios renew the configured lease before each tool even past the original deadline', function (): void {
+    Config::set('vaulter-ai-agentools.lease_seconds', 10);
+    $context = $this->fixture->context;
+    $runs = app(Runs::class);
+    $run = $runs->createOrFind($context, 'agentools', 'renew', 'rev-config-1', [
+        'profile' => $context->profile, 'scenario' => agentoolsLeaseScenario(3), 'scenario_context' => [],
+    ]);
+    $remaining = [];
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($runs, $context, $run, &$remaining): void {
+        if (str_starts_with($query->sql, 'insert into') && str_contains($query->sql, 'ai_run_steps')) {
+            $remaining[] = $runs->find($context, $run->runId)->leaseUntil->getTimestamp() - $this->fixedClock->now()->getTimestamp();
+            $this->fixedClock->advanceSeconds(6);
+        }
+    });
+
+    $result = app(AgenToolsOfficeExecutor::class)->executeRun($context, $run->runId);
+    expect($remaining)->toBe([10, 10, 10])
+        ->and($result->state)->toBe('completed')
+        ->and($result->leaseToken)->toBeNull();
+});
+
+test('a superseded scenario stops without reporting success or disturbing the new lease', function (int $count): void {
+    Config::set('vaulter-ai-agentools.lease_seconds', 10);
+    $context = $this->fixture->context;
+    $runs = app(Runs::class);
+    $run = $runs->createOrFind($context, 'agentools', 'takeover', 'rev-config-1', []);
+    $replacement = null;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($runs, $context, $run, &$replacement): void {
+        if ($replacement === null && str_starts_with($query->sql, 'insert into') && str_contains($query->sql, 'ai_run_steps')) {
+            $this->fixedClock->advanceSeconds(10);
+            $replacement = $runs->claimLease($context, $run->runId);
+        }
+    });
+
+    $result = app(AgenToolsOfficeExecutor::class)->runScenario($context, 'agentools', 'takeover', agentoolsLeaseScenario($count));
+    $saved = $runs->find($context, $run->runId);
+    expect($replacement)->not->toBeNull()
+        ->and($result->outcome)->toBe(ScenarioOutcome::Failed)
+        ->and($result->stepResults)->toBeEmpty()
+        ->and($runs->listSteps($context, $run->runId))->toHaveCount(1)
+        ->and($saved->state)->toBe('running')
+        ->and($saved->leaseToken)->toBe($replacement);
+})->with(['between tools' => 2, 'before a dependent step' => 3, 'before finishing' => 1]);
 
 test('runs without an explicit channel land on the configured channel', function (): void {
     Config::set('vaulter-ai-agentools.channel', 'office-bot');

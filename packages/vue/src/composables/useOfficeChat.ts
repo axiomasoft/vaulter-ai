@@ -1092,8 +1092,14 @@ export function useOfficeChat(client: OfficeChatCompatibleClient, options: UseOf
 
       return result.run_id
     } catch (err) {
-      if (generation === sessionGeneration) error.value = normalizeError(err)
-      throw normalizeError(err)
+      const normalized = normalizeError(err)
+      if (generation === sessionGeneration) {
+        if (normalized.code === 'consent_required') {
+          consentedRecipient.value = null
+        }
+        error.value = normalized
+      }
+      throw normalized
     } finally {
       if (generation === sessionGeneration) sending.value = false
     }

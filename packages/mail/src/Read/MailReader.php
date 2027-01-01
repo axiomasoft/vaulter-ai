@@ -13,6 +13,7 @@ use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Read\SourceScope;
 use Vaulter\Ai\Mail\Contracts\MailSource;
 
 /**
@@ -35,6 +36,29 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
     public function baseSelectors(CallContext $context, ?ResourceEntry $resource = null): array
     {
         return $this->source !== null ? ['mail_folder_list', 'mail_thread', 'mail_message'] : [];
+    }
+
+    /**
+     * A thread read only identifies its messages. Bind the reply to the selected
+     * message's headers in the same mailbox snapshot, including an optional Cc.
+     *
+     * @return array{from: string, to: list<string>, cc: list<string>}
+     */
+    public function replyHeaders(CallContext $context, ResourceEntry $resource, string $messageId, string $threadId, Marker $base): array
+    {
+        $message = $this->source?->readMessage($context, $resource, $messageId);
+        if ($message === null || $message['message_id'] !== $messageId) {
+            throw OfficeException::resourceUnavailable();
+        }
+        if (! SourceScope::assert($message, $context, $resource)->equals($base) || $message['thread_id'] !== $threadId) {
+            throw OfficeException::preconditionFailed('The reply target changed since the read.');
+        }
+
+        return [
+            'from' => $message['from'],
+            'to' => $message['to'],
+            'cc' => $message['cc'] ?? [],
+        ];
     }
 
     public function read(
@@ -78,7 +102,7 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
         if ($resolved === null) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->assertScope($resolved, $context, $resource);
+        $marker = SourceScope::assert($resolved, $context, $resource);
 
         $folders = [];
         foreach ($resolved['folders'] as $folder) {
@@ -94,7 +118,6 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
         $nextCursor = $truncated && is_string($resolved['next_cursor'] ?? null) && $resolved['next_cursor'] !== ''
             ? $resolved['next_cursor']
             : null;
-        $marker = new Marker($resolved['generation'] ?? 1, $resolved['position'] ?? 1);
 
         return new ReadPage(
             marker: $marker,
@@ -132,7 +155,7 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
         if ($resolved === null || $resolved['thread_id'] !== $threadId) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->assertScope($resolved, $context, $resource);
+        $marker = SourceScope::assert($resolved, $context, $resource);
 
         $messages = [];
         $messageIds = [];
@@ -150,7 +173,6 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
         $nextCursor = $truncated && is_string($resolved['next_cursor'] ?? null) && $resolved['next_cursor'] !== ''
             ? $resolved['next_cursor']
             : null;
-        $marker = new Marker($resolved['generation'] ?? 1, $resolved['position'] ?? 1);
 
         return new ReadPage(
             marker: $marker,
@@ -196,7 +218,7 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
         if ($resolved === null || $resolved['message_id'] !== $messageId) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->assertScope($resolved, $context, $resource);
+        $marker = SourceScope::assert($resolved, $context, $resource);
 
         $data = [
             'kind' => 'mail_message',
@@ -224,8 +246,6 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
             $data['attachments'] = $attachments;
         }
 
-        $marker = new Marker($resolved['generation'] ?? 1, $resolved['position'] ?? 1);
-
         return new ReadPage(
             marker: $marker,
             data: (object) $data,
@@ -239,23 +259,9 @@ final readonly class MailReader implements ListsReadSelectors, ResourceReader
                 'thread_id' => $resolved['thread_id'],
                 'mail_subject' => $resolved['mail_subject'],
                 'from' => $resolved['from'],
+                'to' => $resolved['to'],
+                'cc' => $resolved['cc'] ?? [],
             ],
         );
-    }
-
-    /**
-     * @param  array<string, mixed>  $resolved
-     */
-    private function assertScope(array $resolved, CallContext $context, ResourceEntry $resource): void
-    {
-        if (array_key_exists('resource_id', $resolved) && $resolved['resource_id'] !== $resource->resourceId) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (array_key_exists('tenant_id', $resolved) && $resolved['tenant_id'] !== $context->tenantId) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (array_key_exists('subject', $resolved) && $resolved['subject'] !== $context->effectiveSubject) {
-            throw OfficeException::resourceUnavailable();
-        }
     }
 }

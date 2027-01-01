@@ -14,11 +14,11 @@ interface BoardSource
 {
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
-     *     generation?: int,
-     *     position?: int,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
+     *     generation: int,
+     *     position: int,
      *     truncated?: bool,
      *     next_cursor?: ?string,
      *     node_count: int,
@@ -36,13 +36,13 @@ interface BoardSource
 
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
      *     frame_id: string,
      *     title: string,
-     *     generation?: int,
-     *     position?: int,
+     *     generation: int,
+     *     position: int,
      *     nodes: list<array{node_id: string, type: string, label: string, x?: int, y?: int, width?: int, height?: int}>,
      *     edges: list<array{edge_id: string, from_node_id: string, to_node_id: string, label?: string}>
      * }|null

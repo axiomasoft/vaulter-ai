@@ -86,7 +86,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
             return array_values($found);
         }
-        $protection = ContentProtectionPolicy::resolve($context);
+        $protection = ContentProtectionPolicy::resolve($context, null);
         $trimmed = trim($query);
         $isPgsql = $this->vaulterDb->driver() === 'pgsql';
         $searchTextProjection = $resourceType === null || $resourceType === ResourceType::Text;

@@ -109,8 +109,16 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
         $saved = $run->input['scenario'] ?? null;
         $savedContext = $run->input['scenario_context'] ?? null;
 
-        return $this->executeScenario($context, $run->runId, $lease,
+        $result = $this->executeScenario($context, $run->runId, $lease,
             is_array($saved) ? $saved : $scenario, is_array($savedContext) ? $savedContext : $scenarioContext);
+        if ($result !== null) {
+            return $result;
+        }
+
+        // A superseded worker cannot publish its local step results.
+        $stored = $this->runs->find($context, $run->runId) ?? throw OfficeException::resourceUnavailable();
+
+        return new ScenarioResult($stored->state === 'completed' ? ScenarioOutcome::Completed : ScenarioOutcome::Failed, []);
     }
 
     public function executeRun(CallContext $context, string $runId): OfficeRun
@@ -136,6 +144,9 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
                 $steps = $this->runs->listSteps($context, $runId);
                 foreach ($steps as $step) {
                     if ($step->operation === OfficeOperation::Commit && in_array($step->state, ['waiting', 'dispatched'], true)) {
+                        if (! $this->runs->renewLease($context, $runId, $lease, $this->leaseSeconds())) {
+                            return $this->runs->find($context, $runId) ?? $run;
+                        }
                         $this->commits?->resumeStep($context, $runId, $step->stepId);
                     }
                 }
@@ -158,17 +169,22 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
     /**
      * @param  array<array-key, mixed>  $scenario
      * @param  array<array-key, mixed>  $scenarioContext
+     * @return ScenarioResult|null Null when this worker lost the lease.
      */
-    private function executeScenario(CallContext $context, string $runId, string $lease, array $scenario, array $scenarioContext): ScenarioResult
+    private function executeScenario(CallContext $context, string $runId, string $lease, array $scenario, array $scenarioContext): ?ScenarioResult
     {
+        $guard = new ScenarioLease($lease, $this->leaseSeconds());
         try {
-            $scopedPort = $this->port->forContext($context, $runId);
+            $scopedPort = $this->port->forContext($context, $runId, lease: $guard);
             $result = $this->runner->run(
                 array_filter($scenario, is_string(...), ARRAY_FILTER_USE_KEY),
                 array_filter($scenarioContext, is_string(...), ARRAY_FILTER_USE_KEY),
                 $scopedPort,
                 runId: $runId,
             );
+            if ($guard->lost) {
+                return null;
+            }
 
             $run = $this->runs->find($context, $runId);
             $steps = $this->runs->listSteps($context, $runId);
@@ -177,10 +193,13 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
                 executionFailed: $result->outcome !== ScenarioOutcome::Completed,
                 completion: $run?->completion,
             );
-            $this->runs->finishRun($context, $runId, $lease, $nextState);
 
-            return $result;
+            return $this->runs->finishRun($context, $runId, $lease, $nextState) ? $result : null;
         } catch (Throwable $failure) {
+            // A continue route may evaluate an expression using a stopped tool's missing output.
+            if ($guard->lost) {
+                return null;
+            }
             $this->runs->releaseLease($context, $runId, $lease, 'reconcile');
 
             throw $failure;
@@ -194,10 +213,7 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
         return is_string($channel) && $channel !== '' ? $channel : self::KEY;
     }
 
-    /**
-     * Lease that keeps a second worker from picking up the same run. It must outlast the slowest
-     * scenario step, so operators tune it with VAULTER_AI_AGENTOOLS_LEASE_SECONDS.
-     */
+    /** Renewed before each tool call. Allow enough time for the slowest step and its bookkeeping. */
     private function leaseSeconds(): int
     {
         $seconds = $this->config->get('vaulter-ai-agentools.lease_seconds');

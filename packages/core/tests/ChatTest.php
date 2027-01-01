@@ -7,9 +7,12 @@ use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Queue\CallQueuedHandler;
+use Illuminate\Queue\Jobs\FakeJob;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Vaulter\Ai\AgenTools\AgenToolsOfficeExecutor;
@@ -22,6 +25,8 @@ use Vaulter\Ai\Core\Contracts\RunContextResolver;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\HostProfile;
+use Vaulter\Ai\Core\Enums\ApprovalMode;
+use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
@@ -77,6 +82,14 @@ final class ChatTestContext implements CallContextResolver, RunContextResolver
 
         return $request->bearerToken() === 'chat-token' ? $this->context : null;
     }
+}
+
+function chatTestProcessLastJob(): FakeJob
+{
+    $job = new FakeJob;
+    app(CallQueuedHandler::class)->call($job, ['command' => serialize(Queue::pushed(ExecuteChatRun::class)->last())]);
+
+    return $job;
 }
 
 function chatTestFrames(TestResponse $response): string
@@ -187,6 +200,71 @@ test('chat accepts a message and schedules its durable run only after commit', f
     Bus::assertNotDispatched(ExecuteChatRun::class, fn (ExecuteChatRun $job): bool => $job->runId !== $runId);
 });
 
+test('chat replays share one queued job and approval waits resume once on :dataset', function (string $outcome): void {
+    Queue::fake([ExecuteChatRun::class, ResumeOfficeRun::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $proposal = $fixture->prepare();
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $post = fn (): string => $chat->post($context, $session, 'approval', 'Edit', [$fixture->node->id]);
+    $runId = $post();
+    expect($post())->toBe($runId);
+    Queue::assertPushed(ExecuteChatRun::class, 1);
+
+    $this->app->instance(RunContextResolver::class, new ChatTestContext($context));
+    $input = json_encode(['resource_id' => $fixture->node->id, 'proposal_id' => $proposal->proposal_id, 'digest' => $proposal->digest], JSON_THROW_ON_ERROR);
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => [['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input]]));
+    expect(chatTestProcessLastJob()->isReleased())->toBeFalse()
+        ->and(app(Runs::class)->find($context, $runId)?->state)->toBe('awaiting_approval');
+    Queue::assertPushed(ExecuteChatRun::class, 1);
+
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Queue::assertNotPushed(ResumeOfficeRun::class);
+    if ($outcome === 'expiry') {
+        $this->fixedClock->advanceSeconds(3601);
+        $this->artisan('office:recover-runs')->assertSuccessful();
+        $this->artisan('office:recover-runs')->assertSuccessful();
+        Queue::assertPushed(ResumeOfficeRun::class, 1);
+        $this->app->call([Queue::pushed(ResumeOfficeRun::class)->first(), 'handle']);
+    } else {
+        app(ResolveProposal::class)->resolve(new CommandScope($context, $fixture->node->id, 'reject-edit'),
+            $proposal->proposal_id, $proposal->digest, $context, false);
+    }
+    Queue::assertPushed(ExecuteChatRun::class, 2);
+    $post();
+    Queue::assertPushed(ExecuteChatRun::class, 2);
+
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => [['type' => 'finish']]));
+    chatTestProcessLastJob();
+    expect(app(Runs::class)->find($context, $runId)?->state)->toBe('completed');
+    if ($outcome === 'expiry') {
+        expect(app(OfficeDatabase::class)->query('ai_run_steps')->where('run_id', $runId)->value('safe_error'))->toBe('proposal_expired');
+    }
+})->with(['rejection', 'expiry']);
+
+test('a delayed chat retry suppresses replays only for its tenant and run', function (): void {
+    Queue::fake([ExecuteChatRun::class]);
+    $context = (new TextCommandFixture($this->app))->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $runId = $chat->post($context, $session, 'one', 'Hello', []);
+    $this->app->instance(RunContextResolver::class, new ChatTestContext($context));
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => throw OfficeException::temporarilyUnavailable()));
+    chatTestProcessLastJob();
+    $chat->post($context, $session, 'one', 'Hello', []);
+    Queue::assertPushed(ExecuteChatRun::class, 2);
+    expect(Queue::pushed(ExecuteChatRun::class)->last()->delay)->toBe(5);
+
+    $this->fixedClock->advanceSeconds(5);
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => [['type' => 'finish']]));
+    chatTestProcessLastJob();
+    expect(app(Runs::class)->find($context, $runId)?->state)->toBe('completed');
+    new ExecuteChatRun($context->tenantId, $runId)->dispatchTo(app(Dispatcher::class));
+    new ExecuteChatRun('another-tenant', $runId)->dispatchTo(app(Dispatcher::class));
+    Queue::assertPushed(ExecuteChatRun::class, 4);
+});
+
 test('chat carries completed turns into the next prompt and persists usage before stopping at the profile budget', function (): void {
     Bus::fake([ExecuteChatRun::class]);
     $fixture = new TextCommandFixture($this->app);
@@ -252,6 +330,7 @@ test('chat cancels a leased turn, retries once per failed run and paginates even
     $retry = $this->postJson($url.'/runs/'.$runId.'/retry')->assertAccepted()->json('data.run_id');
     expect($retry)->toBeString()->not->toBe($runId);
     $this->postJson($url.'/runs/'.$runId.'/retry')->assertAccepted()->assertJsonPath('data.run_id', $retry);
+    Bus::assertDispatchedTimes(ExecuteChatRun::class, 2);
     $this->postJson($url.'/archive')->assertOk()->assertJsonPath('data.state', 'archived');
     $this->postJson($url.'/messages', ['message_id' => 'm2', 'content' => 'archived'])->assertConflict();
 })->with([false, true]);
@@ -675,8 +754,8 @@ test('chat resumes a pending tool using the command bound by the human decision'
     $llm = new ScriptedChatLlm(fn () => [['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input]]);
 
     Config::set('vaulter-ai.chat.max_generation_attempts', 1);
-    for ($poll = 0; $poll < 3; $poll++) {
-        expect($turn->execute($context, $runId, $llm))->toBe(30)
+    for ($delivery = 0; $delivery < 3; $delivery++) {
+        expect($turn->execute($context, $runId, $llm))->toBeNull()
             ->and($db->query('ai_runs')->where('run_id', $runId)->value('generation_attempts'))->toBe(1);
     }
     expect(array_column($chat->events($context, $session, 0), 'type'))->toBe(['tool.requested', 'approval.required'])
@@ -1078,7 +1157,7 @@ test('chat persists capped exponential backoff and stops at the generation limit
         $run = $db->query('ai_runs')->where('run_id', $id)->first();
         expect($run->generation_attempts)->toBe($index + 1)
             ->and($db->parseUtcTimestamp($run->next_attempt_at))->toEqual($this->fixedClock->now()->modify('+'.$delay.' seconds'))
-            ->and(app(ChatTurn::class)->execute($context, $id, $llm))->toBe(1)
+            ->and(app(ChatTurn::class)->execute($context, $id, $llm))->toBeNull()
             ->and($calls)->toBe($index + 1);
         $this->fixedClock->advanceSeconds($delay);
     }
@@ -1250,4 +1329,191 @@ test('office recovery migration extends the ready index and rolls back cleanly',
     expect($definition())->toContain('reconcile', 'queued', 'running', 'partially_applied')
         ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_runs'), 'worker_managed'))->toBeTrue()
         ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_dispatches'), 'last_error'))->toBeTrue();
+});
+
+function chatInvalidPreference(OfficeException $exception): void
+{
+    expect($exception->errorCode)->toBe(ErrorCode::InvalidInput);
+}
+
+test('chat rejects missing and stale recipient consent before dispatch', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    $fixture->authorizeHttp();
+    $chat = $this->app->make(ChatWorkspace::class);
+    $context = $fixture->context;
+    $missing = $chat->open($context);
+    $stale = $chat->open($context, consentedRecipient: 'other');
+    Config::set('vaulter-ai.profiles.documents.consent_required', true);
+
+    foreach ([$missing, $stale] as $session) {
+        $this->withToken('scenario-test-token')->postJson("/office/chat/sessions/{$session}/messages", [
+            'message_id' => 'no-consent', 'content' => 'Private', 'resource_ids' => [$fixture->node->id],
+        ])->assertConflict()->assertJsonPath('error.code', 'consent_required');
+    }
+    Bus::assertNotDispatched(ExecuteChatRun::class);
+    expect(fn () => $chat->open($context, consentedRecipient: 'other'))->toThrow(chatInvalidPreference(...))
+        ->and(fn () => $chat->updatePreferences($context, $missing, null, null, 'other', 'other'))->toThrow(chatInvalidPreference(...));
+});
+
+test('chat pins the consented provider for execution and retries', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $context = (new TextCommandFixture($this->app))->context;
+    Config::set('vaulter-ai.profiles.documents.consent_required', true);
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model', 'second']);
+    $chat = $this->app->make(ChatWorkspace::class);
+    $runs = $this->app->make(Runs::class);
+    $session = $chat->open($context, provider: 'second');
+    $chat->updatePreferences($context, $session, null, null, 'second', 'second');
+    $run = $chat->post($context, $session, 'first', 'Question', []);
+    expect($runs->find($context, $run)->input['provider_connection'])->toBe('second');
+    $chat->cancel($context, $session, $run);
+    $retry = $chat->retry($context, $session, $run);
+    expect($runs->find($context, $retry)->input['provider_connection'])->toBe('second');
+
+    $this->app->make(ChatTurn::class)->execute($context, $retry, new ScriptedChatLlm(function (array $messages, array $tools, HostProfile $profile): iterable {
+        expect($profile->providerConnection)->toBe('second');
+        yield ['type' => 'textDelta', 'text' => 'Answer'];
+        yield ['type' => 'finish'];
+    }));
+    expect($runs->find($context, $retry)->state)->toBe('completed');
+
+    $pending = $chat->post($context, $session, 'pending', 'Private', []);
+    $chat->updatePreferences($context, $session, 'office_model', null, 'office_model', 'office_model');
+    $this->app->make(ChatTurn::class)->execute($context, $pending, new ScriptedChatLlm(fn (): never => throw new RuntimeException('Consent revoked')));
+    expect($runs->find($context, $pending)->state)->toBe('rejected');
+});
+
+test('chat separates connection ids from recipients, rechecks consent before each round, and reports effective provider status', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    $context = $fixture->context;
+    Config::set('vaulter-ai.profiles.documents.consent_required', true);
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model', 'ext']);
+    Config::set('vaulter-ai.profiles.documents.connection_recipients', ['ext' => 'vendor-a']);
+    Config::set('vaulter-ai.secret_store.connections.ext', [
+        'driver' => 'openai',
+        'key' => 'ext-secret-key',
+        'model' => 'ext-model',
+    ]);
+
+    $chat = $this->app->make(ChatWorkspace::class);
+    $runs = $this->app->make(Runs::class);
+    expect(fn () => $chat->open($context, provider: 'ext', consentedRecipient: 'ext'))
+        ->toThrow(chatInvalidPreference(...));
+
+    $session = $chat->open($context, provider: 'ext', consentedRecipient: 'vendor-a');
+    expect($chat->show($context, $session)['provider']['connection'])->toBe('ext');
+
+    $run = $chat->post($context, $session, 'multi-step', 'Check doc', [$fixture->node->id]);
+    $llmCalls = 0;
+    $this->app->make(ChatTurn::class)->execute($context, $run, new ScriptedChatLlm(
+        function () use (&$llmCalls, $chat, $context, $session, $fixture): iterable {
+            $llmCalls++;
+            if ($llmCalls === 1) {
+                $chat->updatePreferences($context, $session, 'office_model', null, 'office_model', 'office_model');
+                yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+                    'resource_id' => $fixture->node->id,
+                    'selector' => ['kind' => 'text_block', 'block_id' => 'p71'],
+                ], JSON_THROW_ON_ERROR)];
+
+                return;
+            }
+            throw new RuntimeException('Second provider call must not run after consent revocation');
+        },
+    ));
+    $events = $chat->events($context, $session, 0);
+    $finished = collect($events)
+        ->first(fn (array $event): bool => $event['type'] === 'run.finished' && ($event['data']['run_id'] ?? null) === $run);
+    expect($llmCalls)->toBe(1)
+        ->and($runs->find($context, $run)->state)->toBe('rejected')
+        ->and($finished['data']['error'] ?? json_encode($events))->toBe('consent_required');
+
+    $staleSession = $chat->open($context, provider: 'ext', consentedRecipient: 'vendor-a');
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model']);
+    $staleSnapshot = $chat->show($context, $staleSession)['provider'];
+    expect($staleSnapshot['connection'])->toBe('ext')
+        ->and($staleSnapshot['configured'])->toBeFalse();
+});
+
+test('chat defaults to the profile connection without consent and rejects unlisted providers', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $context = (new TextCommandFixture($this->app))->context;
+    $chat = $this->app->make(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $run = $chat->post($context, $session, 'first', 'Question', []);
+    expect($this->app->make(Runs::class)->find($context, $run)->input['provider_connection'])->toBe('office_model');
+    $chat->updatePreferences($context, $session, 'other', null, null, null);
+    expect(fn () => $chat->post($context, $session, 'second', 'Question', []))->toThrow(chatInvalidPreference(...));
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model', 'other']);
+    $chat->cancel($context, $session, $run);
+    $retry = $chat->retry($context, $session, $run);
+    expect($this->app->make(Runs::class)->find($context, $retry)->input['provider_connection'])->toBe('office_model');
+});
+
+test('chat bounds preference lengths on open and update', function (?string $provider, ?string $model, ?string $consent): void {
+    $context = (new TextCommandFixture($this->app))->context;
+    $chat = $this->app->make(ChatWorkspace::class);
+    $session = $chat->open($context);
+    expect(fn () => $chat->open($context, provider: $provider, model: $model, consentedRecipient: $consent))
+        ->toThrow(chatInvalidPreference(...))
+        ->and(fn () => $chat->updatePreferences($context, $session, $provider, $model, $consent, $consent))
+        ->toThrow(chatInvalidPreference(...));
+})->with([
+    'provider' => [str_repeat('p', 65), null, null],
+    'model' => [null, str_repeat('m', 129), null],
+    'recipient' => [null, null, str_repeat('r', 129)],
+]);
+
+test('chat feeds out-of-scope tool errors back to the model and emits terminal events on recovery cancel', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    $context = $fixture->context;
+    $chat = $this->app->make(ChatWorkspace::class);
+    $runs = $this->app->make(Runs::class);
+    $session = $chat->open($context);
+    $run = $chat->post($context, $session, 'hallucinated', 'Read missing doc', [$fixture->node->id]);
+    $round = 0;
+    $this->app->make(ChatTurn::class)->execute($context, $run, new ScriptedChatLlm(function (array $messages) use (&$round): iterable {
+        $round++;
+        if ($round === 1) {
+            yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+                'resource_id' => '00000000-0000-0000-0000-000000000099',
+                'selector' => ['kind' => 'text_block', 'block_id' => 'p1'],
+            ], JSON_THROW_ON_ERROR)];
+
+            return;
+        }
+        $last = $messages[array_key_last($messages)];
+        expect($last['role'])->toBe('tool')
+            ->and($last['response']['error']['code'] ?? null)->toBe('resource_unavailable');
+        yield ['type' => 'textDelta', 'text' => 'Recovered'];
+        yield ['type' => 'finish'];
+    }));
+    expect($round)->toBe(2)
+        ->and($runs->find($context, $run)->state)->toBe('completed');
+
+    $cancelledRun = $chat->post($context, $session, 'stale-cancel', 'Cancel me', [$fixture->node->id]);
+    $lease = $runs->claimLease($context, $cancelledRun, 1);
+    $this->app->make(OfficeDatabase::class)->query('ai_runs')->where('run_id', $cancelledRun)->update(['cancel_requested' => true]);
+    $this->fixedClock->advanceSeconds(5);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    $finished = collect($chat->events($context, $session, 0))
+        ->first(fn (array $event): bool => $event['type'] === 'run.finished' && ($event['data']['run_id'] ?? null) === $cancelledRun);
+    expect($lease)->not->toBeNull()
+        ->and($finished['data']['state'] ?? null)->toBe('cancelled');
+});
+
+test('host profile clamps per-request output tokens separately from run budget', function (): void {
+    $runBudget = new HostProfile('documents', 'laravel-ai', 'office_model', [], ApprovalMode::Human, maxTokens: 300_000);
+    expect($runBudget->requestMaxOutputTokens(4096))->toBe(4096);
+
+    $explicit = new HostProfile('documents', 'laravel-ai', 'office_model', [], ApprovalMode::Human, maxTokens: 300_000, maxOutputTokens: 2048);
+    expect($explicit->requestMaxOutputTokens(4096))->toBe(2048);
+
+    $tight = new HostProfile('documents', 'laravel-ai', 'office_model', [], ApprovalMode::Human, maxTokens: 512, maxOutputTokens: 2048);
+    expect($tight->requestMaxOutputTokens(4096))->toBe(512);
+
+    Config::set('vaulter-ai.profiles.documents.max_output_tokens', 1536);
+    expect($this->app->make(HostPolicy::class)->profile((new TextCommandFixture($this->app))->context)->maxOutputTokens)->toBe(1536);
 });

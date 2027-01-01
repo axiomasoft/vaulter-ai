@@ -84,7 +84,7 @@ final readonly class OfficeTool implements Tool
         $names = $this->scopedCommands ?? $this->profile->commands;
         $commands = $names === [] ? 'none' : implode(', ', $names);
 
-        return OfficeToolSchema::descriptionFor($this->operation, $commands, ContentProtectionPolicy::resolve($this->context));
+        return OfficeToolSchema::descriptionFor($this->operation, $commands, ContentProtectionPolicy::resolve($this->context, null));
     }
 
     /**
@@ -97,7 +97,7 @@ final readonly class OfficeTool implements Tool
         return OfficeToolSchema::forOperation(
             $this->operation,
             $schema,
-            ContentProtectionPolicy::resolve($this->context),
+            ContentProtectionPolicy::resolve($this->context, null),
             $this->profile->modelToolSchema,
             $this->scopedCommands ?? $this->profile->commands,
             $resourceTypes,

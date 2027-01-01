@@ -18,6 +18,7 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeResponse;
+use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
@@ -55,10 +56,11 @@ final readonly class OfficeToolPort implements ToolPort
         private ?array $scopedResourceIds = null,
         private ?RunAuthority $authority = null,
         private ?WireValidator $validator = null,
+        private ?ScenarioLease $lease = null,
     ) {}
 
     /** @param list<ResourceEntry>|null $resources */
-    public function forContext(CallContext $context, ?string $runId = null, ?array $resources = null): self
+    public function forContext(CallContext $context, ?string $runId = null, ?array $resources = null, ?ScenarioLease $lease = null): self
     {
         return new self(
             office: $this->office,
@@ -79,6 +81,7 @@ final readonly class OfficeToolPort implements ToolPort
             scopedResourceIds: $resources === null ? null : array_map(static fn (ResourceEntry $entry): string => $entry->resourceId, $resources),
             authority: $this->authority,
             validator: $this->validator,
+            lease: $lease,
         );
     }
 
@@ -96,6 +99,10 @@ final readonly class OfficeToolPort implements ToolPort
                 'An authenticated host CallContext is required.',
                 context: ['next_action' => 'stop'],
             ));
+        }
+
+        if ($this->runId !== null && $this->lease?->renew($this->runs, $this->context, $this->runId) === false) {
+            return ToolExecutionResult::failure($this->mapError(ErrorCode::TemporarilyUnavailable, false, 'stop'));
         }
 
         if ($idempotencyKey === '') {
@@ -134,16 +141,20 @@ final readonly class OfficeToolPort implements ToolPort
         }
         $profile = $this->policy->profile($this->context);
         $input = $this->toStdClass($arguments);
-        if ($operation === OfficeOperation::Prepare && $this->runId !== null) {
-            $replayed = $this->replayPreparedStepIfPresent($input, $idempotencyKey);
+        $existing = $this->runId !== null && $operation !== OfficeOperation::Commit
+            ? $this->runs->findStepByActionKey($this->context, $this->runId, $idempotencyKey)
+            : null;
+        if ($existing !== null) {
+            if ($existing->operation !== $operation || $existing->resourceId !== ($input->resource_id ?? null)) {
+                return $this->toToolResult($this->errorMapper->toResponse($operation, ErrorCode::IdempotencyConflict));
+            }
+            $replayed = match ($operation) {
+                OfficeOperation::Prepare => $this->replayPreparedStepIfPresent($input, $existing),
+                OfficeOperation::Read => $this->replayReadStepIfPresent($input, $existing),
+                default => null,
+            };
             if ($replayed !== null) {
                 return $this->authorizeReplay($operation, $input, $replayed);
-            }
-        }
-        if ($operation === OfficeOperation::Read && $this->runId !== null) {
-            $replayedRead = $this->replayReadStepIfPresent($input, $idempotencyKey);
-            if ($replayedRead !== null) {
-                return $this->authorizeReplay($operation, $input, $replayedRead);
             }
         }
 
@@ -238,7 +249,7 @@ final readonly class OfficeToolPort implements ToolPort
             }
         }
         $response = $this->office->handle($this->context, new OfficeRequest(1, $operation, $input));
-        $this->recordStep($operation, $input, $response, $idempotencyKey, $startedAt);
+        $this->recordStep($operation, $input, $response, $idempotencyKey, $startedAt, $existing);
 
         return $this->toToolResult($response);
     }
@@ -260,21 +271,13 @@ final readonly class OfficeToolPort implements ToolPort
      * Replay a previously persisted successful office.prepare step within the same run/action key
      * (e.g. when resuming a ScenarioRunner run after human approval) after verifying live ACL and the original input.
      */
-    private function replayPreparedStepIfPresent(stdClass $input, string $idempotencyKey): ?ToolExecutionResult
+    private function replayPreparedStepIfPresent(stdClass $input, OfficeRunStep $existing): ?ToolExecutionResult
     {
-        if ($this->context === null || $this->runId === null) {
+        if ($this->context === null || $existing->state === 'failed') {
             return null;
         }
-
-        $existing = $this->runs->findStepByActionKey($this->context, $this->runId, $idempotencyKey);
-        if ($existing === null) {
-            return null;
-        }
-        if ($existing->operation !== OfficeOperation::Prepare) {
-            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::IdempotencyConflict));
-        }
-        if ($existing->state !== 'finished' || $existing->compactResult === null || ($existing->compactResult['ok'] ?? false) !== true) {
-            return null;
+        if (! in_array($existing->state, ['finished', 'verified'], true) || ($existing->compactResult['ok'] ?? false) !== true) {
+            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ResourceUnavailable));
         }
 
         $resourceId = $input->resource_id ?? null;
@@ -308,7 +311,7 @@ final readonly class OfficeToolPort implements ToolPort
 
         $rawResult = $existing->compactResult['result'] ?? null;
         if (! is_array($rawResult)) {
-            return null;
+            return $this->toToolResult($this->errorMapper->toResponse(OfficeOperation::Prepare, ErrorCode::ResourceUnavailable));
         }
         $proposalId = $rawResult['proposal_id'] ?? null;
         $proposal = is_string($proposalId) ? $this->proposals->find($this->context, $resourceId, $proposalId) : null;
@@ -333,14 +336,9 @@ final readonly class OfficeToolPort implements ToolPort
         return ToolExecutionResult::success($rawResult);
     }
 
-    private function replayReadStepIfPresent(stdClass $input, string $idempotencyKey): ?ToolExecutionResult
+    private function replayReadStepIfPresent(stdClass $input, OfficeRunStep $existing): ?ToolExecutionResult
     {
-        if ($this->context === null || $this->runId === null) {
-            return null;
-        }
-
-        $existing = $this->runs->findStepByActionKey($this->context, $this->runId, $idempotencyKey);
-        if ($existing === null || $existing->operation !== OfficeOperation::Read
+        if ($this->context === null
             || $existing->state !== 'finished' || $existing->compactResult === null
             || ($existing->compactResult['ok'] ?? false) !== true) {
             return null;
@@ -456,12 +454,13 @@ final readonly class OfficeToolPort implements ToolPort
         OfficeResponse $response,
         string $idempotencyKey,
         int $startedAt,
+        ?OfficeRunStep $existing,
     ): void {
         if ($this->context === null || $this->runId === null) {
             return;
         }
 
-        if ($this->runs->findStepByActionKey($this->context, $this->runId, $idempotencyKey) !== null) {
+        if ($existing !== null && ($operation !== OfficeOperation::Prepare || $existing->state !== 'failed')) {
             return;
         }
 
@@ -503,6 +502,25 @@ final readonly class OfficeToolPort implements ToolPort
             ]
             : null;
 
+        $latencyMs = max(0, (int) ((hrtime(true) - $startedAt) / 1_000_000));
+        if ($existing !== null) {
+            $this->runs->updateStep(
+                context: $this->context,
+                runId: $this->runId,
+                stepId: $existing->stepId,
+                state: $state,
+                compactResult: $response->toArray(),
+                safeError: $safeError,
+                responseBytes: $response->wireBytes(),
+                latencyMs: $latencyMs,
+                clearSafeError: true,
+                proposalId: $proposalId,
+                resumeInput: $resumeInput,
+            );
+
+            return;
+        }
+
         $this->runs->recordStep(
             context: $this->context,
             runId: $this->runId,
@@ -517,7 +535,7 @@ final readonly class OfficeToolPort implements ToolPort
             compactResult: $response->toArray(),
             safeError: $safeError,
             responseBytes: $response->wireBytes(),
-            latencyMs: max(0, (int) ((hrtime(true) - $startedAt) / 1_000_000)),
+            latencyMs: $latencyMs,
         );
     }
 
@@ -546,7 +564,8 @@ final readonly class OfficeToolPort implements ToolPort
             ErrorCode::UnsupportedVersion,
             ErrorCode::UnsupportedContent => ErrorCategory::VALIDATION,
             ErrorCode::AuthenticationRequired,
-            ErrorCode::ApprovalRequired => ErrorCategory::PERMISSION,
+            ErrorCode::ApprovalRequired,
+            ErrorCode::ConsentRequired => ErrorCategory::PERMISSION,
             ErrorCode::ResourceUnavailable => ErrorCategory::NOT_FOUND,
             ErrorCode::IdempotencyConflict => ErrorCategory::CONFLICT,
             ErrorCode::TemporarilyUnavailable,

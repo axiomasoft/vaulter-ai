@@ -29,6 +29,9 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
     /** @var array<string, string> */
     private array $derivedKeyCache = [];
 
+    /** @var array<string, array<string, string>> Masking keys by tenant and connection for this request/job. */
+    private array $maskingKeys = [];
+
     public function __construct(
         private readonly OfficeDatabase $db,
         private readonly ConfigRepository $config,
@@ -59,6 +62,11 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
                 $apiKey = is_string($decoded['api_key'] ?? null) ? trim($decoded['api_key']) : '';
                 if ($apiKey === '') {
                     throw OfficeException::temporarilyUnavailable();
+                }
+
+                // Another worker may rotate or update this credential after masking was cached.
+                if (strlen($apiKey) >= 6 && ($this->maskingKeys[$tenant][$conn] ?? null) !== $apiKey) {
+                    unset($this->maskingKeys[$tenant]);
                 }
 
                 $headers = $this->normalizeHeaders($decoded['headers'] ?? []);
@@ -149,7 +157,7 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
         $keyId = 'kms-v'.$version;
         $ciphertext = $this->encryptPayload($version, ['api_key' => $key, 'headers' => $normalizedHeaders], $tenant, $conn);
 
-        return $this->db->transaction(function () use (
+        $result = $this->db->transaction(function () use (
             $tenant,
             $conn,
             $drv,
@@ -221,6 +229,9 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
                 'hint' => $hint,
             ];
         }, $tenant);
+        unset($this->maskingKeys[$tenant]);
+
+        return $result;
     }
 
     public function delete(string $tenantId, string $connection): bool
@@ -231,13 +242,16 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
             return false;
         }
 
-        return $this->db->transaction(
+        $deleted = $this->db->transaction(
             fn (): bool => $this->db->query('ai_provider_secrets')
                 ->where('tenant_id', $tenant)
                 ->where('connection', $conn)
                 ->delete() > 0,
             $tenant,
         );
+        unset($this->maskingKeys[$tenant]);
+
+        return $deleted;
     }
 
     /**
@@ -286,10 +300,12 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
             throw new InvalidArgumentException('Target key version must be >= 1.');
         }
 
+        $this->deriveVersionKey($targetVersion);
+
         $tenant = is_string($tenantId) && trim($tenantId) !== '' ? trim($tenantId) : null;
         $conn = is_string($connection) && trim($connection) !== '' ? trim($connection) : null;
 
-        return $this->db->transaction(function () use ($targetVersion, $tenant, $conn, $force): int {
+        $count = $this->db->transaction(function () use ($targetVersion, $tenant, $conn, $force): int {
             $query = $this->db->query('ai_provider_secrets');
             if ($tenant !== null) {
                 $query->where('tenant_id', $tenant);
@@ -332,6 +348,13 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
 
             return $rotated;
         }, $tenant);
+        if ($tenant === null) {
+            $this->maskingKeys = [];
+        } else {
+            unset($this->maskingKeys[$tenant]);
+        }
+
+        return $count;
     }
 
     public function maskText(string $text, ?string $tenantId = null): string
@@ -346,9 +369,23 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
             return $masked;
         }
 
-        $rows = $this->db->query('ai_provider_secrets')
-            ->where('tenant_id', $tenant)
-            ->get(['connection', 'key_version', 'encrypted_secret']);
+        $this->checkOuterTenant($tenant);
+        $keys = $this->maskingKeys[$tenant] ?? $this->loadMaskingKeys($tenant);
+
+        return str_replace($keys, '[REDACTED]', $masked);
+    }
+
+    /** @return array<string, string> */
+    private function loadMaskingKeys(string $tenant): array
+    {
+        $rows = $this->db->transaction(
+            fn () => $this->db->query('ai_provider_secrets')
+                ->where('tenant_id', $tenant)
+                ->get(['connection', 'key_version', 'encrypted_secret']),
+            $tenant,
+        );
+
+        $keys = [];
 
         foreach ($rows as $row) {
             $conn = QueryRecord::str($row, 'connection');
@@ -363,11 +400,16 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
 
             $apiKey = is_string($decoded['api_key'] ?? null) ? trim($decoded['api_key']) : '';
             if (strlen($apiKey) >= 6) {
-                $masked = str_replace($apiKey, '[REDACTED]', $masked);
+                $keys[$conn] = $apiKey;
             }
         }
 
-        return $masked;
+        // An outer transaction may still roll back these credentials.
+        if ($this->db->connection()->transactionLevel() === 0) {
+            $this->maskingKeys[$tenant] = $keys;
+        }
+
+        return $keys;
     }
 
     private function findRow(string $tenantId, string $connection): ?object
@@ -376,10 +418,28 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
             return null;
         }
 
-        return $this->db->query('ai_provider_secrets')
-            ->where('tenant_id', $tenantId)
-            ->where('connection', $connection)
-            ->first();
+        $this->checkOuterTenant($tenantId);
+
+        return $this->db->transaction(
+            fn (): ?object => $this->db->query('ai_provider_secrets')
+                ->where('tenant_id', $tenantId)
+                ->where('connection', $connection)
+                ->first(),
+            $tenantId,
+        );
+    }
+
+    private function checkOuterTenant(string $tenant): void
+    {
+        $connection = $this->db->connection();
+        if ($connection->transactionLevel() === 0 || $connection->getDriverName() !== 'pgsql') {
+            return;
+        }
+
+        // A nested set_config(..., true) survives savepoint release.
+        if ($connection->scalar("SELECT current_setting('vaulter.tenant_id', true)") !== $tenant) {
+            throw OfficeException::temporarilyUnavailable();
+        }
     }
 
     private function effectiveTenantId(?string $explicit): ?string
@@ -498,12 +558,12 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
     private function deriveVersionKey(int $keyVersion): string
     {
         $keys = $this->config->get('vaulter-ai.secret_store.keys', []);
-        $configured = null;
-        if (is_array($keys)) {
-            $candidate = $keys[$keyVersion] ?? ($keys[(string) $keyVersion] ?? null);
-            if (is_string($candidate) && $candidate !== '') {
-                $configured = $candidate;
+        $configured = is_array($keys) ? ($keys[$keyVersion] ?? null) : null;
+        if (! is_string($configured) || trim($configured) === '') {
+            if ($keyVersion !== 1) {
+                throw new RuntimeException("A master key is required at vaulter-ai.secret_store.keys.{$keyVersion} for provider secret version {$keyVersion}.");
             }
+            $configured = null;
         }
 
         $raw = $configured ?? $this->config->get('app.key');

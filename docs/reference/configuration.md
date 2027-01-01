@@ -13,6 +13,7 @@ Each package merges its own file; publish one with
 | `middleware` | — | `['api']` | Middleware of the operation endpoint |
 | `workspace_prefix` | `VAULTER_AI_WORKSPACE_PREFIX` | `office` | Prefix of the workspace (review, runs, chat) routes |
 | `workspace_middleware` | — | `['web']` | Middleware of the workspace routes |
+| `approved_command_queue` | `VAULTER_AI_APPROVED_COMMAND_QUEUE` | `office-agent` | Queue for approved writes and their recovery jobs |
 | `profiles.*` | — | `documents`, `sheets` | See [Profiles](#profiles) |
 | `limits.search_default_limit` / `search_max_limit` | — | 5 / 50 | Search page size |
 | `limits.search_max_candidates` | — | 500 | Candidates fetched from the directory before ACL filtering |
@@ -32,6 +33,12 @@ Each package merges its own file; publish one with
 | `chat.max_tool_calls` | — | 32 | Tool calls per chat run, clamped to 1–32 |
 | `chat.max_output_bytes` | — | 65536 | Assistant output per run, clamped to 1024–65536 bytes |
 | `chat.delta_batch_bytes` / `chat.delta_batch_ms` | — | 512 / 100 (not in the published file) | How assistant text is batched into `assistant.delta` events |
+
+AI tables currently rely on explicit `tenant_id` filters. For additional isolation,
+we recommend PostgreSQL row-level security (RLS) policies using the transaction-local
+`vaulter.tenant_id`. Set the same tenant on any outer transaction before reading
+provider secrets. If your host enables RLS, run maintenance commands per tenant,
+for example `php artisan vaulter-ai:secrets:rotate --tenant=acme`.
 
 Retries and request timeouts of model calls are executor settings; see the
 `chat.*` keys of the executor packages below. The published core file also
@@ -229,7 +236,7 @@ Rebuild projections with
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
 | `channel` | `VAULTER_AI_AGENTOOLS_CHANNEL` | `agentools` | Run channel when the dispatch payload names none |
-| `lease_seconds` | `VAULTER_AI_AGENTOOLS_LEASE_SECONDS` | 90 | How long a worker owns a claimed run; must exceed the slowest scenario |
+| `lease_seconds` | `VAULTER_AI_AGENTOOLS_LEASE_SECONDS` | 90 | Renewed before each tool call. Allow time for the slowest step and its persistence. |
 | `chat.*` | same variables, defaults and bounds as laravel-ai | — | Chat limits for this executor |
 | `chat.max_tokens` | — | 4096 (not in the published file) | Output token cap per model call, clamped to 1–65536 |
 | `providers.<connection>.format` | — | inferred | Wire format of a provider connection: `responses`, `chat_completions` or `anthropic`. Without it the format is inferred from the connection URL, then defaults to `responses` |
@@ -248,9 +255,14 @@ its 413 error response if clients require the Office JSON error body at that bou
 ## Recovering an interrupted Office run
 
 Schedule `php artisan office:recover-runs --limit=100` **every minute** and run
-a worker for `office-agent`. Both are required. The command recovers expired
-leases, retries due worker-managed queued and reconcile runs, and republishes ready dispatches
-after a 60-second grace period. Each pass processes up to the specified limit.
+a worker for `office-agent`. If you change `approved_command_queue`, run a worker
+for that queue too. Use a shared default cache with atomic locks across web
+processes and workers so duplicate chat jobs collapse while queued.
+
+Chats waiting for approval resume on a decision. The command wakes chats
+after a missed decision or proposal expiry. It also recovers expired leases,
+retries due worker-managed queued and reconcile runs, and republishes ready
+dispatches after a 60-second grace period. Each pass processes up to the specified limit.
 The migration marks existing chat runs for recovery. Existing non-chat runs
 need explicit resumption because their channels may also contain caller-managed drafts.
 The worker checks for an existing owner outcome before exhausting an expired

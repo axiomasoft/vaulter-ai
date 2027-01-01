@@ -16,6 +16,11 @@ use Vaulter\Ai\Core\Data\PreparedPlan;
  */
 interface MailCommandExecutor
 {
+    /**
+     * For mail.draft_reply@1 persist exactly the resolved_to and resolved_cc
+     * lists in the approved plan's preconditions. Never expand reply_all again.
+     * Reject a changed source_recipients snapshot at the point of writing.
+     */
     public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome;
 
     public function status(CommandScope $scope): CommandOutcome;

@@ -22,6 +22,7 @@ use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
@@ -174,6 +175,44 @@ test('PayloadCipher memoizes derived keys and invalidates on app.key change', fu
 
     $enc2 = $cipher->encrypt(['hello' => 'rotated'], $aad);
     expect($cipher->decrypt($enc2['key_id'], $enc2['ciphertext'], $aad))->toBe(['hello' => 'rotated']);
+});
+
+test('ChatWorkspace checks each chat schema feature once per scope and table prefix', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $context = new CallContext('61', 'default', 'user/1', 'documents', '1');
+    $chat = app(ChatWorkspace::class);
+    $db = app(OfficeDatabase::class);
+    $checks = [];
+    $db->connection()->listen(static function (QueryExecuted $query) use (&$checks): void {
+        // Ignore SQLite's extra CREATE TABLE lookup for each column check.
+        if (! str_starts_with($query->sql, 'select "sql"') && preg_match("/'([a-z_]+ai_chat_(?:sessions|rules|summaries))'/", $query->sql, $match)) {
+            $checks[] = $match[1];
+        }
+    });
+
+    $session = $chat->open($context);
+    foreach (range(1, 4) as $i) {
+        $chat->post($context, $session, 'msg-'.$i, 'Question', []);
+    }
+    expect($chat->show($context, $session)['messages'])->toHaveCount(4);
+    $chat->show($context, $session);
+    $tables = [$db->table('ai_chat_sessions'), $db->table('ai_chat_rules'), $db->table('ai_chat_summaries')];
+    expect($checks)->toBe($tables);
+
+    $this->app->forgetInstance(ChatWorkspace::class);
+    app(ChatWorkspace::class)->show($context, $session);
+    expect($checks)->toBe([...$tables, ...$tables]);
+
+    $previousPrefix = Config::get('vaulter-ai.database.table_prefix');
+    try {
+        Config::set('vaulter-ai.database.table_prefix', 'missing_');
+        foreach (range(1, 2) as $i) {
+            expect(fn () => $chat->open($context, clientRequestId: 'new-'.$i))->toThrow(OfficeException::class);
+        }
+    } finally {
+        Config::set('vaulter-ai.database.table_prefix', $previousPrefix);
+    }
+    expect($checks)->toBe([...$tables, ...$tables, 'missing_ai_chat_sessions']);
 });
 
 test('ChatTurn batches textDelta tokens and ChatWorkspace::appendOnceForRun avoids decrypting past events', function (): void {

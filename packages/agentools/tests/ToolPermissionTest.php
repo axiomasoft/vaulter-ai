@@ -219,6 +219,47 @@ test('replaying a prepared step re-checks its arguments and the caller access', 
     expect(toolPermissionCode($prepare('30')))->toBe('vaulter.not_found.resource_unavailable');
 });
 
+test('a failed prepare can succeed once under the same key and replay the recorded proposal', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $runs = app(Runs::class);
+    $run = $runs->createOrFind($context, 'agentools', 'evt-retry', 'rev-1', []);
+    $port = app(OfficeToolPort::class)->forContext($context, $run->runId);
+    $resource = $fixture->node->id;
+    $read = fn () => $fixture->call(OfficeOperation::Read, [
+        'selector' => (object) ['kind' => 'text_block', 'block_id' => 'p42'],
+    ])->result->read_token;
+    $input = [
+        'resource_id' => $resource, 'command' => 'text.replace_exact@1', 'read_token' => $read(),
+        'arguments' => ['block_id' => 'p42', 'expected' => '15', 'replacement' => '30'],
+    ];
+    $this->fixedClock->advanceSeconds(901);
+    expect(toolPermissionCode($port->call('office_prepare', $input, 'prepare')))->toBe('vaulter.precondition.read_token_expired');
+    $failed = $runs->findStepByActionKey($context, $run->runId, 'prepare');
+    expect($failed->state)->toBe('failed')->and($failed->safeError)->toBe('read_token_expired');
+
+    $input['read_token'] = $read();
+    // The successful retry must persist its own argument encoding for exact replay.
+    $input['arguments'] = array_reverse($input['arguments'], true);
+    $other = ['resource_id' => app(OfficeDatabase::class)->newUuid()] + $input;
+    $describe = ['resource_id' => $resource, 'command' => $input['command']];
+    expect(toolPermissionCode($port->call('office_prepare', $other, 'prepare')))->toBe('vaulter.conflict.idempotency_conflict')
+        ->and(toolPermissionCode($port->call('office_describe', $describe, 'prepare')))->toBe('vaulter.conflict.idempotency_conflict');
+
+    $result = $port->call('office_prepare', $input, 'prepare');
+    $step = $runs->findStepByActionKey($context, $run->runId, 'prepare');
+    expect($result->isError())->toBeFalse()
+        ->and($step->stepId)->toBe($failed->stepId)
+        ->and($step->state)->toBe('finished')
+        ->and($step->safeError)->toBeNull()
+        ->and($step->proposalId)->toBe($result->value['proposal_id'])
+        ->and($step->resumeInput['arguments'])->toBe(json_encode($input['arguments'], JSON_THROW_ON_ERROR))
+        ->and($step->compactResult['result'])->toBe($result->value)
+        ->and($port->call('office_prepare', $input, 'prepare')->value)->toBe($result->value)
+        ->and($runs->listSteps($context, $run->runId))->toHaveCount(1)
+        ->and(app(OfficeDatabase::class)->query('ai_proposals')->count())->toBe(1);
+});
+
 test('a fresh read after token expiration cannot replay an earlier proposal under the same action key', function (): void {
     $fixture = new TextCommandFixture($this->app);
     $context = new CallContext(

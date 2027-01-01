@@ -70,11 +70,26 @@ final readonly class McpController
             return new JsonResponse(['error' => 'origin_not_allowed'], 403);
         }
 
-        // 2. Bearer token extraction & RFC 7662 introspection + principal resolution.
+        // 2. Require a bearer token before checking the transport.
         $challenge = $this->introspector->bearerChallenge($resourceUri);
-        $bearer = $this->extractBearerToken($request);
+        $bearer = McpHeaders::extractBearerToken($request);
         if ($bearer === null) {
             return new JsonResponse(['error' => 'authentication_required'], 401, ['WWW-Authenticate' => $challenge]);
+        }
+
+        // 3. Reject invalid transport before outbound introspection.
+        if (! McpHeaders::isJsonContentType($request)) {
+            return new JsonResponse(['error' => 'unsupported_media_type'], 415);
+        }
+        if (! McpHeaders::acceptsJsonAndSse($request)) {
+            return new JsonResponse(['error' => 'not_acceptable'], 406);
+        }
+
+        $limit = $this->config->get('vaulter-ai-mcp.max_body_bytes', 1_048_576);
+        $maxBytes = is_numeric($limit) ? (int) $limit : 1_048_576;
+        $rawBody = McpHeaders::readBoundedBody($request, $maxBytes);
+        if ($rawBody === null) {
+            return new JsonResponse(['error' => 'payload_too_large'], 413);
         }
 
         try {
@@ -92,21 +107,6 @@ final readonly class McpController
                 403,
                 ['WWW-Authenticate' => 'Bearer error="insufficient_scope", scope="office.read"'],
             );
-        }
-
-        // 3. Content negotiation & bounded body size (1 MiB).
-        if (! McpHeaders::isJsonContentType($request)) {
-            return new JsonResponse(['error' => 'unsupported_media_type'], 415);
-        }
-        if (! McpHeaders::acceptsJsonAndSse($request)) {
-            return new JsonResponse(['error' => 'not_acceptable'], 406);
-        }
-
-        $limit = $this->config->get('vaulter-ai-mcp.max_body_bytes', 1_048_576);
-        $maxBytes = is_numeric($limit) ? (int) $limit : 1_048_576;
-        $rawBody = McpHeaders::readBoundedBody($request, $maxBytes);
-        if ($rawBody === null) {
-            return new JsonResponse(['error' => 'payload_too_large'], 413);
         }
 
         // 4. Parse JSON as stdClass / list.
@@ -259,16 +259,6 @@ final readonly class McpController
         } catch (Throwable) {
             return $this->rpcError($rpcId, -32603, 'Internal error', 500);
         }
-    }
-
-    private function extractBearerToken(Request $request): ?string
-    {
-        $auth = $request->headers->get('Authorization');
-        if (! is_string($auth) || preg_match('/\ABearer\s+(\S+)\z/i', trim($auth), $m) !== 1) {
-            return null;
-        }
-
-        return $m[1];
     }
 
     /** @param array<string, string> $headers */

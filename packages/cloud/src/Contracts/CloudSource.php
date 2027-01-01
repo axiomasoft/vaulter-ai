@@ -14,12 +14,12 @@ interface CloudSource
 {
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
      *     root_folder_id: string,
-     *     generation?: int,
-     *     position?: int,
+     *     generation: int,
+     *     position: int,
      *     truncated?: bool,
      *     next_cursor?: ?string,
      *     nodes: list<array{
@@ -43,9 +43,9 @@ interface CloudSource
 
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
      *     node_id: string,
      *     parent_id?: ?string,
      *     name: string,
@@ -53,8 +53,8 @@ interface CloudSource
      *     mime_type?: ?string,
      *     size_bytes?: int,
      *     updated_at?: ?string,
-     *     generation?: int,
-     *     position?: int
+     *     generation: int,
+     *     position: int
      * }|null
      */
     public function readNodeMeta(

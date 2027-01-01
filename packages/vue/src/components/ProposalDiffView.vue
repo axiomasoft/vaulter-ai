@@ -290,6 +290,8 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
         <template v-if="diff.thread_id"> · тред <code>{{ diff.thread_id }}</code></template>
         <template v-if="diff.reply_all"> · ответить всем</template>
       </div>
+      <div v-if="Array.isArray(diff.resolved_to) && diff.resolved_to.length" class="vai-diff__row"><span class="vai-diff__label">Кому:</span><span>{{ diff.resolved_to.join(', ') }}</span></div>
+      <div v-if="Array.isArray(diff.resolved_cc) && diff.resolved_cc.length" class="vai-diff__row"><span class="vai-diff__label">Копия:</span><span>{{ diff.resolved_cc.join(', ') }}</span></div>
       <div v-if="diff.subject" class="vai-diff__row"><span class="vai-diff__label">Тема:</span><span>{{ diff.subject }}</span></div>
       <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Текст:</span><span>{{ diff.body }}</span></div>
     </div>

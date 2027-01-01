@@ -523,7 +523,8 @@ test('installed executor follows the same human decision and verification contra
                 ->and($schema['command_metadata'][$id][$fixture['command']]['required_permission'])->toBe($fixture['permission']);
             $session = $chat->open($writer);
             $runId = $chat->post($writer, $session, 'parity-'.$key, 'Update payment days from 15 to 30.', [$id]);
-            expect($turn->execute($writer, $runId, $provider))->toBe(30);
+            expect($turn->execute($writer, $runId, $provider))->toBeNull()
+                ->and($runs->find($writer, $runId)?->state)->toBe('awaiting_approval');
             // Usage events are journaled as office.status steps; the parity check is about the tool steps.
             $steps = array_values(array_filter(
                 $runs->listSteps($writer, $runId),

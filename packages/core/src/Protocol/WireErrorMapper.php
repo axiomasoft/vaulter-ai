@@ -49,6 +49,7 @@ final readonly class WireErrorMapper
                 'retryable' => false,
                 'next_action' => NextAction::Reread,
             ],
+            ErrorCode::ConsentRequired,
             ErrorCode::IdempotencyConflict => [
                 'status' => 409,
                 'retryable' => false,
