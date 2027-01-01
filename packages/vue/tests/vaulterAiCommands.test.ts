@@ -28,6 +28,67 @@ async function flushMicrotasks(ticks = 6): Promise<void> {
 }
 
 describe('VaulterAiCommands', () => {
+  describe('AIVUE-01 stream recovery', () => {
+    const original = 'keep ORIGINAL TEXT tail'
+
+    function startStream(insert = true, autoAccept = false, cursor = false) {
+      let controller!: ReadableStreamDefaultController<string>
+      const stream = new ReadableStream<string>({
+        start(value) { controller = value },
+      })
+      const editor = new Editor({
+        extensions: [StarterKit, VaulterAiCommands.configure({ streamResolver: () => stream })],
+        content: '<p>keep <strong>ORIGINAL TEXT</strong> tail</p>',
+      })
+      const before = editor.getJSON()
+      editor.commands.setTextSelection({ from: 6, to: cursor ? 6 : 19 })
+      expect(editor.commands.shorten({ insert, autoAccept, format: 'plain-text' })).toBe(true)
+      controller.enqueue('PART')
+      return { editor, controller, before }
+    }
+
+    it.each([
+      { insert: true, abort: false, cursor: false },
+      { insert: true, abort: true, cursor: false },
+      { insert: true, abort: false, cursor: true },
+      { insert: false, abort: false, cursor: false },
+      { insert: false, abort: true, cursor: false },
+    ])('restores on interruption (insert=$insert, abort=$abort, cursor=$cursor)', async ({ insert, abort, cursor }) => {
+      const { editor, controller, before } = startStream(insert, false, cursor)
+      const storage = editor.storage.vaulterAiCommands
+      await vi.waitFor(() => expect(storage.response).toBe('PART'))
+      expect(editor.getText()).toBe(insert ? (cursor ? 'keep PARTORIGINAL TEXT tail' : 'keep PART tail') : original)
+      if (abort) {
+        expect(editor.commands.aiAbort()).toBe(true)
+        controller.close()
+      } else {
+        controller.error(new Error('stream failed'))
+      }
+      await vi.waitFor(() => expect(storage.state).toBe(abort ? 'idle' : 'error'))
+      expect(storage.generatedRange).toBeNull()
+      expect(storage.isStreaming).toBe(false)
+      expect(editor.getText()).toBe(original)
+      expect(editor.getJSON()).toEqual(before)
+      expect(editor.commands.undo()).toBe(false)
+      editor.destroy()
+    })
+
+    it.each([false, true])('undo restores the selection after acceptance (autoAccept=%s)', async (autoAccept) => {
+      const { editor, controller, before } = startStream(true, autoAccept)
+      controller.enqueue(' TWO')
+      controller.close()
+      await vi.waitFor(() => expect(editor.storage.vaulterAiCommands.state).toBe(autoAccept ? 'idle' : 'preview'))
+      if (!autoAccept) expect(editor.commands.aiAccept()).toBe(true)
+      expect(editor.getText()).toBe('keep PART TWO tail')
+      expect(editor.storage.vaulterAiCommands.generatedRange).toBeNull()
+      expect(editor.commands.undo()).toBe(true)
+      expect(editor.getText()).toBe(original)
+      expect(editor.getJSON()).toEqual(before)
+      expect(editor.commands.undo()).toBe(false)
+      editor.destroy()
+    })
+  })
+
   it('supports all preset & custom commands, preview (insert: false) + aiAccept preserving bold, and aiReject rollback', async () => {
     const calls: string[] = []
     const editor = new Editor({
