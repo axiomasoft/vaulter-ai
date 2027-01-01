@@ -17,6 +17,8 @@ use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionalProposalSuggestions;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Data\PreparedPlan;
+use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
@@ -73,12 +75,25 @@ final readonly class ResolveProposal
         if (($approver->attributes['office_subagent'] ?? null) === true
             || isset($approver->attributes['office_run_id']) || isset($approver->attributes['office_delegation_id'])
             || $approver->tenantId !== $initiator->tenantId || $approver->projectScope !== $initiator->projectScope
-            || $this->directory->findAccessible($approver, $scope->resourceId, 'view') === null) {
+            || ($resource = $this->directory->findAccessible($approver, $scope->resourceId, 'view')) === null) {
             throw OfficeException::resourceUnavailable();
         }
 
-        return $this->db->transaction(function () use ($scope, $proposalId, $digest, $approver, $approved, $initiator, $workspace, $requestedCommandId, $strictReplay): bool {
-            // 1. Lock P before evaluating clock_timestamp() and reviewer/initiator permissions.
+        // Compare the authorized plan before locking. A concurrent decision takes precedence
+        // over any failure, including a conflict detected while reading the workbook.
+        $candidate = $approved ? $this->proposals->find($initiator, $scope->resourceId, $proposalId) : null;
+        $checked = null;
+        $failure = null;
+        if ($candidate?->decision === 'pending' && $candidate->hasPayload
+            && $candidate->plan->approval === ApprovalMode::Human && hash_equals($candidate->plan->digest, $digest)
+            && $this->needsComparison($candidate->plan, $workspace)
+            && $this->approvalPolicy->canApprove($approver, $resource, $candidate)) {
+            $checked = $candidate->plan;
+            $failure = $this->comparisonFailure($scope, $candidate);
+        }
+
+        return $this->db->transaction(function () use ($scope, $proposalId, $digest, $approver, $approved, $initiator, $workspace, $requestedCommandId, $strictReplay, $checked, $failure): bool {
+            // Re-read the decision and both parties' permissions after acquiring the lock.
             $proposal = $this->proposals->findInTransaction($initiator, $scope->resourceId, $proposalId, lock: true);
             $reviewerResource = $this->directory->findAccessible($approver, $scope->resourceId, 'view');
             if ($proposal === null || (! $proposal->hasPayload && (! $strictReplay || $proposal->decision === 'pending')) || $reviewerResource === null
@@ -126,26 +141,29 @@ final readonly class ResolveProposal
                 throw OfficeException::resourceUnavailable();
             }
             $scope = new CommandScope($initiator, $scope->resourceId, $scope->commandId, $scope->requestFingerprint);
-            if ($approved) {
-                $this->commit->authorize($scope, $proposal);
-            } else {
+            if (! $approved) {
                 $this->commit->authorizeRejection($scope, $proposal);
+            } elseif ($checked !== null || $this->needsComparison($plan, $workspace)) {
+                if ($checked === null || ! $checked->base->equals($plan->base) || $checked->command !== $plan->command
+                    || $checked->ownerKey !== $plan->ownerKey || $checked->targets !== $plan->targets
+                    || $checked->preconditions !== $plan->preconditions) {
+                    throw OfficeException::preconditionFailed();
+                }
+                $this->commit->recheckApproval($scope, $proposal);
+            } else {
+                $this->commit->authorize($scope, $proposal);
             }
-            // 2. Check expiry after acquiring the row lock using authoritative PG clock_timestamp().
+
+            // The comparison or the lock wait can take us past expiry.
             $now = $this->db->clockNow($this->clock);
             if (new DateTimeImmutable($plan->expiresAt) <= $now) {
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
 
-            $formula = in_array($plan->command, ['sheet.fill_formula@1', 'sheet.fill_formula@2'], true);
-            $citation = $plan->preconditions['citation'] ?? null;
-            if ($approved && ($workspace || $formula || (is_array($citation) && isset($citation['comparison'])))
-                && ($reason = $this->compatibility?->incompatibility($initiator, $proposal)) !== null) {
-                throw new OfficeException($reason);
+            if ($failure !== null) {
+                throw $failure;
             }
 
-            // Comparing pinned workbooks can take us past expiry while holding the row lock.
-            $now = $this->db->clockNow($this->clock);
             if (! $this->proposals->decide($initiator, $scope->resourceId, $proposalId, $approver->effectiveSubject, $approved, $now, $scope->commandId)) {
                 throw new OfficeException(ErrorCode::ProposalExpired);
             }
@@ -176,6 +194,29 @@ final readonly class ResolveProposal
 
             return true;
         }, $initiator->tenantId);
+    }
+
+    private function needsComparison(PreparedPlan $plan, bool $workspace): bool
+    {
+        $citation = $plan->preconditions['citation'] ?? null;
+
+        return (is_array($citation) && isset($citation['comparison']))
+            || ($this->compatibility !== null && ($workspace || in_array($plan->command, ['sheet.fill_formula@1', 'sheet.fill_formula@2'], true)));
+    }
+
+    private function comparisonFailure(CommandScope $scope, StoredProposal $proposal): ?OfficeException
+    {
+        try {
+            $this->commit->authorize($scope, $proposal);
+            if (new DateTimeImmutable($proposal->plan->expiresAt) <= $this->db->clockNow($this->clock)) {
+                return new OfficeException(ErrorCode::ProposalExpired);
+            }
+            $reason = $this->compatibility?->incompatibility($scope->context, $proposal);
+
+            return $reason === null ? null : new OfficeException($reason);
+        } catch (OfficeException $failure) {
+            return $failure;
+        }
     }
 
     private function publishAfterCommit(string $tenantId, string $proposalId): void

@@ -83,7 +83,7 @@ final readonly class OfficeWorkspaceService
      */
     public function listProposals(CallContext $viewer, ?string $resourceId = null, ?string $decision = null, int $limit = 50): array
     {
-        return $this->db->transaction(function () use ($viewer, $resourceId, $decision, $limit): array {
+        $rows = $this->db->transaction(function () use ($viewer, $resourceId, $decision, $limit): array {
             $headers = $this->proposals->listHeadersInScopeInTransaction($viewer, $resourceId, $decision, $limit);
             if ($headers === []) {
                 return [];
@@ -113,7 +113,6 @@ final readonly class OfficeWorkspaceService
 
             $visible = [];
             $visibleIds = [];
-            $visibleResourceIds = [];
             foreach ($hydrated as $proposal) {
                 $entry = $accessible[$proposal->plan->resourceId] ?? null;
                 if ($entry === null) {
@@ -124,7 +123,6 @@ final readonly class OfficeWorkspaceService
                 }
                 $visible[] = $proposal;
                 $visibleIds[] = $proposal->plan->proposalId;
-                $visibleResourceIds[] = $entry->resourceId;
             }
             if ($visible === []) {
                 return [];
@@ -185,24 +183,32 @@ final readonly class OfficeWorkspaceService
                     $canApprove = null;
                 }
 
-                $out[] = $this->formatProposalWithContext(
-                    viewer: $viewer,
-                    resource: $entry,
-                    proposal: $proposal,
-                    route: $routesByProposal[$pid] ?? null,
-                    linkedCommit: $linkedCommit,
-                    linkedPrep: $linkedPrep,
-                    latestStep: $stepBundle['latest'][$pid] ?? null,
-                    dispatch: $dispatchesByProposal[$pid] ?? null,
-                    runState: $runId !== null ? ($stepBundle['run_states'][$runId] ?? null) : null,
-                    verifySteps: $runId !== null ? ($verifyStepsByRun[$runId] ?? []) : [],
-                    now: $now,
-                    canApproveOverride: $canApprove,
-                );
+                $out[] = [
+                    'viewer' => $viewer,
+                    'resource' => $entry,
+                    'proposal' => $proposal,
+                    'route' => $routesByProposal[$pid] ?? null,
+                    'linkedCommit' => $linkedCommit,
+                    'linkedPrep' => $linkedPrep,
+                    'latestStep' => $stepBundle['latest'][$pid] ?? null,
+                    'dispatch' => $dispatchesByProposal[$pid] ?? null,
+                    'runState' => $runId !== null ? ($stepBundle['run_states'][$runId] ?? null) : null,
+                    'verifySteps' => $runId !== null ? ($verifyStepsByRun[$runId] ?? []) : [],
+                    'now' => $now,
+                    'canApproveOverride' => $canApprove,
+                ];
             }
 
             return $out;
         }, $viewer->tenantId);
+
+        // Live owner evidence and target comparisons may read document or workbook storage.
+        $items = [];
+        foreach ($rows as $row) {
+            $items[] = $this->formatProposalWithContext(...$row);
+        }
+
+        return $items;
     }
 
     /**
@@ -880,7 +886,7 @@ final readonly class OfficeWorkspaceService
                 try {
                     $outcome = $owner->status(new CommandScope($initiator, $plan->resourceId, $route->commandId, $route->fingerprint));
                     if ($receiptId === null && $outcome->state === 'committed' && $outcome->receiptId !== null) {
-                        $this->routes->settle(new CommandScope($initiator, $plan->resourceId, $route->commandId), $outcome->receiptId);
+                        // Dispatch or recovery persists the receipt. This view is read-only.
                         $receiptId = $outcome->receiptId;
                         $marker = $outcome->marker?->toArray();
                     } elseif ($outcome->state === 'committed') {
