@@ -278,6 +278,11 @@ final readonly class ChannelChatBridge
         }
 
         foreach ($steps as $step) {
+            // Model accounting shares the status operation with real tool calls.
+            if ($step->operation === OfficeOperation::Status && ($step->inputTokens !== null || $step->outputTokens !== null)) {
+                continue;
+            }
+
             $callId = 'ext-step-'.$runId.'-'.$step->stepId;
             $stepScope = $step->resourceId === null
                 ? $scope

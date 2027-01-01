@@ -34,6 +34,7 @@ final class OfficeAgent implements Agent, HasTools
         private readonly ?string $modelName = null,
         private readonly int $timeoutSeconds = 30,
         private readonly array $priorSteps = [],
+        public readonly ?AgentRunGuard $guard = null,
     ) {}
 
     public function instructions(): string

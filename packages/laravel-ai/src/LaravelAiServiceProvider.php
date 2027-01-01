@@ -5,7 +5,12 @@ declare(strict_types=1);
 namespace Vaulter\Ai\LaravelAi;
 
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Ai\Events\InvokingTool;
+use Laravel\Ai\Events\StartingStep;
+use Laravel\Ai\Events\StepCompleted;
+use Laravel\Ai\Responses\Data\FinishReason;
 use Override;
 use Vaulter\Ai\Core\Contracts\LlmPort;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -28,6 +33,25 @@ final class LaravelAiServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $events = $this->app->make(Dispatcher::class);
+        $events->listen(StartingStep::class, static function (StartingStep $event): void {
+            if ($event->agent instanceof OfficeAgent) {
+                $event->agent->guard?->check();
+            }
+        });
+        $events->listen(StepCompleted::class, static function (StepCompleted $event): void {
+            if ($event->agent instanceof OfficeAgent && ! $event->isFinalStep
+                && ($event->response->toolCalls !== [] || $event->response->finishReason === FinishReason::Continue)) {
+                $event->agent->guard?->recordRound($event->response->usage);
+            }
+        });
+        // The SDK converts exceptions inside tool handlers to model feedback.
+        $events->listen(InvokingTool::class, static function (InvokingTool $event): void {
+            if ($event->agent instanceof OfficeAgent) {
+                $event->agent->guard?->check();
+            }
+        });
+
         $this->publishes([
             __DIR__.'/../config/vaulter-ai-laravel-ai.php' => $this->app->configPath('vaulter-ai-laravel-ai.php'),
         ], 'vaulter-ai-laravel-ai-config');

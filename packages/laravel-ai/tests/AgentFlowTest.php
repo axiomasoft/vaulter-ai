@@ -6,10 +6,16 @@ use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Ai\AiManager;
 use Laravel\Ai\Contracts\Providers\TextProvider;
+use Laravel\Ai\Events\ToolInvoked;
+use Laravel\Ai\Responses\Data\Meta;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Responses\Data\ToolCall;
+use Laravel\Ai\Responses\TextResponse;
 use Symfony\Component\Process\Process;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
 use Vaulter\Ai\Core\Contracts\Office;
@@ -21,6 +27,7 @@ use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Jobs\ResumeOfficeRun;
 use Vaulter\Ai\Core\Operations\StepCommitCoordinator;
 use Vaulter\Ai\Core\Persistence\ApprovedDispatches;
 use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;
@@ -63,6 +70,174 @@ function configureDeterministicLaravelAi(
         }
     });
 }
+
+test('queued agent saves final text and charges cumulative usage against the profile', function (int $budget, string $state): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    Config::set('vaulter-ai.profiles.documents.max_tokens', $budget);
+    $runs = $this->app->make(Runs::class);
+    $context = $fixture->context;
+    $run = $runs->createOrFind($context, 'laravel-ai', 'evt-usage', 'rev-1', ['prompt' => 'review']);
+    $runs->recordStep($context, $run->runId, OfficeOperation::Status, 'finished', inputTokens: 2);
+    OfficeAgent::fake([new TextResponse('Reviewed.', new TextUsage(8, 3), new Meta)]);
+
+    $this->app->call([new ExecuteOfficeRun($context->tenantId, $run->runId), 'handle']);
+
+    $steps = $runs->listSteps($context, $run->runId);
+    $saved = $runs->find($context, $run->runId);
+    expect($saved->state)->toBe($state)
+        ->and($saved->leaseToken)->toBeNull()
+        ->and($steps)->toHaveCount(2)
+        ->and($steps[1]->inputTokens)->toBe(8)
+        ->and($steps[1]->outputTokens)->toBe(3)
+        ->and($steps[1]->compactResult['text'])->toBe('Reviewed.');
+})->with([[13, 'completed'], [12, 'rejected']]);
+
+test('model usage is charged before tool execution and counted only once', function (int $budget, string $state, int $requests): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    Config::set('vaulter-ai.profiles.documents.max_tokens', $budget);
+    $context = $fixture->context;
+    $runs = $this->app->make(Runs::class);
+    $id = $runs->createOrFind($context, 'laravel-ai', 'evt-round', 'rev-1', ['prompt' => 'search'])->runId;
+    Http::preventStrayRequests();
+    Http::fakeSequence()->push([
+        'id' => 'resp_1', 'status' => 'completed',
+        'output' => [['type' => 'function_call', 'id' => 'fc_1', 'call_id' => 'call_1', 'name' => 'office_search', 'arguments' => '{"query":"invoice"}']],
+        'usage' => ['input_tokens' => 6, 'output_tokens' => 2],
+    ])->push([
+        'id' => 'resp_2', 'status' => 'completed',
+        'output' => [['type' => 'message', 'role' => 'assistant', 'content' => [['type' => 'output_text', 'text' => 'Done']]]],
+        'usage' => ['input_tokens' => 9, 'output_tokens' => 1],
+    ]);
+
+    $run = $this->app->make(LaravelOfficeExecutor::class)->executeRun($context, $id);
+    $steps = $runs->listSteps($context, $id);
+    Http::assertSentCount($requests);
+    expect($run->state)->toBe($state)
+        ->and(array_sum(array_column($steps, 'inputTokens')))->toBe($requests === 1 ? 6 : 15)
+        ->and(array_sum(array_column($steps, 'outputTokens')))->toBe($requests === 1 ? 2 : 3)
+        ->and(array_column($steps, 'operation'))->toBe($requests === 1
+            ? [OfficeOperation::Status]
+            : [OfficeOperation::Status, OfficeOperation::Search, OfficeOperation::Status]);
+})->with([[7, 'rejected', 1], [18, 'completed', 2]]);
+
+test('cancellation after the last tool fences the next provider request', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    $context = $fixture->context;
+    $runs = $this->app->make(Runs::class);
+    $id = $runs->createOrFind($context, 'laravel-ai', 'evt-fence', 'rev-1', ['prompt' => 'search'])->runId;
+    $db = $this->app->make(OfficeDatabase::class);
+    Event::listen(ToolInvoked::class, static function () use ($db, $context, $id): void {
+        $db->transaction(fn () => $db->query('ai_runs')->where('run_id', $id)->update(['cancel_requested' => true]), $context->tenantId);
+    });
+    Http::fakeSequence()->push([
+        'id' => 'resp_1', 'status' => 'completed',
+        'output' => [['type' => 'function_call', 'id' => 'fc_1', 'call_id' => 'call_1', 'name' => 'office_search', 'arguments' => '{"query":"invoice"}']],
+    ]);
+
+    $run = $this->app->make(LaravelOfficeExecutor::class)->executeRun($context, $id);
+    Http::assertSentCount(1);
+    expect($run->state)->toBe('cancelled')
+        ->and(array_column($runs->listSteps($context, $id), 'operation'))->toContain(OfficeOperation::Search);
+});
+
+test('tool-free continuation usage is charged before the next request and only once', function (int $budget, int $requests): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    Config::set('vaulter-ai.profiles.documents.max_tokens', $budget);
+    Config::set('ai.providers.office_model', ['driver' => 'anthropic', 'key' => 'test-key']);
+    $context = $fixture->context;
+    $runs = $this->app->make(Runs::class);
+    $id = $runs->createOrFind($context, 'laravel-ai', 'evt-continue', 'rev-1', ['prompt' => 'review'])->runId;
+    Http::fakeSequence()->push([
+        'stop_reason' => 'pause_turn', 'content' => [['type' => 'text', 'text' => 'Working']],
+        'usage' => ['input_tokens' => 6, 'output_tokens' => 2],
+    ])->push([
+        'stop_reason' => 'end_turn', 'content' => [['type' => 'text', 'text' => 'Done']],
+        'usage' => ['input_tokens' => 9, 'output_tokens' => 1],
+    ]);
+
+    $run = $this->app->make(LaravelOfficeExecutor::class)->executeRun($context, $id);
+    Http::assertSentCount($requests);
+    $steps = $runs->listSteps($context, $id);
+    expect($run->state)->toBe($requests === 1 ? 'rejected' : 'completed')
+        ->and(array_column($steps, 'inputTokens'))->toBe($requests === 1 ? [6] : [6, 9])
+        ->and(array_column($steps, 'outputTokens'))->toBe($requests === 1 ? [2] : [2, 1]);
+})->with([[7, 1], [18, 2]]);
+
+test('run lease renewal extends the current lease and fences out a previous owner', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    $runs = $this->app->make(Runs::class);
+    $context = $fixture->context;
+    $id = $runs->createOrFind($context, 'laravel-ai', 'evt-renew', 'rev-1', [])->runId;
+    $lease = $runs->claimLease($context, $id, 10);
+    $before = $runs->find($context, $id)->leaseUntil;
+    expect($runs->renewLease($context, $id, $lease))->toBeTrue()
+        ->and($runs->find($context, $id)->leaseUntil)->toBeGreaterThan($before);
+    $runs->releaseLease($context, $id, $lease);
+    $replacement = $runs->claimLease($context, $id);
+    expect($runs->renewLease($context, $id, $lease))->toBeFalse()
+        ->and($runs->find($context, $id)->leaseToken)->toBe($replacement);
+});
+
+test('a failed prompt consumes its generation attempt across worker retries', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    Config::set('vaulter-ai.chat.max_generation_attempts', 1);
+    $context = $fixture->context;
+    $runs = $this->app->make(Runs::class);
+    $run = $runs->createOrFind($context, 'laravel-ai', 'evt-retry', 'rev-1', ['prompt' => 'review']);
+    $executor = $this->app->make(LaravelOfficeExecutor::class);
+    OfficeAgent::fake(static fn () => throw new RuntimeException('provider interrupted'));
+    expect(fn () => $executor->executeRun($context, $run->runId))->toThrow(RuntimeException::class, 'provider interrupted');
+    OfficeAgent::fake([])->preventStrayPrompts();
+    expect($executor->executeRun($context, $run->runId)->state)->toBe('rejected');
+    OfficeAgent::assertPromptedTimes(1);
+});
+
+test('cancellation during generation stops the next tool and prompt', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    $context = $fixture->context;
+    $runs = $this->app->make(Runs::class);
+    $id = $runs->createOrFind($context, 'laravel-ai', 'evt-cancel', 'rev-1', ['prompt' => 'review'])->runId;
+    $db = $this->app->make(OfficeDatabase::class);
+    OfficeAgent::fake([static function () use ($db, $context, $id): ToolCall {
+        $db->transaction(fn () => $db->query('ai_runs')->where('run_id', $id)->update(['cancel_requested' => true]), $context->tenantId);
+
+        return new ToolCall('cancel-search', 'office_search', ['query' => 'invoice']);
+    }])->preventStrayPrompts();
+
+    $run = $this->app->make(LaravelOfficeExecutor::class)->executeRun($context, $id);
+    expect($run->state)->toBe('cancelled')
+        ->and($run->leaseToken)->toBeNull()
+        ->and($runs->listSteps($context, $id))->toBeEmpty();
+});
+
+test('recovery dispatches the configured Laravel AI job without prompting inline', function (): void {
+    Queue::fake();
+    $fixture = new TextCommandFixture($this->app, automatic: true);
+    configureDeterministicLaravelAi($this->app, $fixture);
+    Config::set('vaulter-ai-laravel-ai.worker_timeout_seconds', 91);
+    Config::set('vaulter-ai-laravel-ai.tries', 4);
+    Config::set('vaulter-ai-laravel-ai.backoff_seconds', [7, 17]);
+    $context = $fixture->context;
+    $run = $this->app->make(Runs::class)->createOrFind($context, 'laravel-ai', 'evt-recovery', 'rev-1', []);
+    OfficeAgent::fake([])->preventStrayPrompts();
+
+    $this->app->call([new ResumeOfficeRun($context->tenantId, $run->runId), 'handle']);
+
+    Queue::assertPushed(ExecuteOfficeRun::class, static fn (ExecuteOfficeRun $job): bool => $job->runId === $run->runId
+        && $job->tenantId === $context->tenantId && $job->timeout === 91 && $job->tries === 4 && $job->backoff === [7, 17]);
+    Config::set('vaulter-ai.profiles.documents.revision', 'rev-2');
+    $job = Queue::pushed(ExecuteOfficeRun::class)->first();
+    expect(fn () => $this->app->call([$job, 'handle']))
+        ->toThrow(static fn (OfficeException $e) => expect($e->errorCode)->toBe(ErrorCode::PreconditionFailed));
+    OfficeAgent::assertNeverPrompted();
+});
 
 test('queued OfficeAgent uses tenant credentials and clears the on-demand provider', function (bool $throws): void {
     $fixture = new TextCommandFixture($this->app, automatic: true);
@@ -126,16 +301,17 @@ test('queued OfficeAgent releases the lease without prompting when tenant decryp
     expect($released->state)->toBe('reconcile')->and($released->leaseToken)->toBeNull();
 });
 
-test('deterministic OfficeAgent completes full search->read->describe->prepare->commit->verify flow without secrets', function (): void {
+test('deterministic OfficeAgent completes full search->read->describe->prepare->commit->verify flow without secrets', function (int $budget, string $state): void {
     $fixture = new TextCommandFixture($this->app, automatic: true);
     configureDeterministicLaravelAi($this->app, $fixture);
 
     $executor = $this->app->make(LaravelOfficeExecutor::class);
     $runs = $this->app->make(Runs::class);
+    Config::set('vaulter-ai.profiles.documents.max_tokens', $budget);
     $sourceEventId = 'evt-full-flow-1';
 
     $turn = 0;
-    OfficeAgent::fake(function () use (&$turn, $fixture, $runs, $sourceEventId): mixed {
+    OfficeAgent::fake(function () use (&$turn, $fixture, $runs, $sourceEventId, $state): mixed {
         $run = $runs->createOrFind($fixture->context, 'laravel-ai', $sourceEventId, 'rev-1', ['prompt' => 'update p42']);
         $steps = $runs->listSteps($fixture->context, $run->runId);
 
@@ -166,12 +342,12 @@ test('deterministic OfficeAgent completes full search->read->describe->prepare->
                 'proposal_id' => (string) ($latestOf(OfficeOperation::Prepare)['result']['proposal_id'] ?? ''),
                 'digest' => (string) ($latestOf(OfficeOperation::Prepare)['result']['digest'] ?? ''),
             ]),
-            6 => new ToolCall('tc-verify-1', 'office_verify', [
+            6 => $state === 'reconcile' ? new TextResponse('Committed', new TextUsage(8, 3), new Meta) : new ToolCall('tc-verify-1', 'office_verify', [
                 'resource_id' => $fixture->node->id,
                 'receipt_id' => (string) ($latestOf(OfficeOperation::Commit)['result']['receipt_id'] ?? ''),
                 'mode' => 'at_commit',
             ]),
-            default => 'Updated payment term to 30 working days and verified receipt.',
+            default => new TextResponse('Updated payment term to 30 working days and verified receipt.', new TextUsage(8, 3), new Meta),
         };
     })->preventStrayPrompts();
 
@@ -182,6 +358,11 @@ test('deterministic OfficeAgent completes full search->read->describe->prepare->
     ]);
 
     $run = $runs->createOrFind($fixture->context, 'laravel-ai', $sourceEventId, 'rev-1', ['prompt' => '']);
+    expect($run->state)->toBe($state);
+    if ($state === 'reconcile') {
+        OfficeAgent::fake([])->preventStrayPrompts();
+        expect($executor->executeRun($fixture->context, $run->runId)->state)->toBe('completed');
+    }
     $steps = $runs->listSteps($fixture->context, $run->runId);
     $commitStep = null;
     $verifyStep = null;
@@ -193,8 +374,7 @@ test('deterministic OfficeAgent completes full search->read->describe->prepare->
             $verifyStep = $s;
         }
     }
-    expect($run->state)->toBe('completed')
-        ->and($steps)->toHaveCount(7)
+    expect($steps)->toHaveCount(8)
         ->and($verifyStep)->not->toBeNull()
         ->and($verifyStep?->state)->toBe('verified')
         ->and($verifyStep?->receiptId)->toBe($commitStep?->receiptId)
@@ -216,7 +396,7 @@ test('deterministic OfficeAgent completes full search->read->describe->prepare->
     $encodedSteps = json_encode($steps, JSON_THROW_ON_ERROR);
     expect($encodedSteps)->not->toContain('sk-test-agent-secret-only')
         ->and((string) $db->query('ai_run_inputs')->value('encrypted_request'))->not->toContain('sk-test-agent-secret-only');
-});
+})->with([[11, 'completed'], [10, 'partially_applied'], [10, 'reconcile']]);
 
 test('worker SIGKILL after owner commit resumes via office.status with a new toolCallId and never duplicates the write or step', function (): void {
     expect((int) config('vaulter-ai-laravel-ai.worker_timeout_seconds'))->toBeLessThan(

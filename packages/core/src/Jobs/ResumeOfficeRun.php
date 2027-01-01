@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Jobs;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\QueuedOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\ResumableOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\RunContextResolver;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -51,6 +52,11 @@ final readonly class ResumeOfficeRun implements ShouldQueue
             : ($registry->executor($run->channel) ?? $registry->executor($profile->executor));
         if (! $executor instanceof ResumableOfficeExecutor) {
             throw OfficeException::preconditionFailed();
+        }
+        if ($executor instanceof QueuedOfficeExecutor) {
+            $bus->dispatch($executor->resumeJob($this->tenantId, $this->runId));
+
+            return;
         }
         $executor->executeRun($context, $this->runId);
     }

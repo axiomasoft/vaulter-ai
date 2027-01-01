@@ -17,8 +17,8 @@ use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\Office;
 use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
+use Vaulter\Ai\Core\Contracts\QueuedOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
-use Vaulter\Ai\Core\Contracts\ResumableOfficeExecutor;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Data\OfficeRun;
@@ -40,7 +40,7 @@ use Vaulter\Ai\Core\Workspace\ChannelChatBridge;
  * Laravel AI executor binding all seven Office tools from the core catalog into an isolated OfficeAgent
  * and restoring interrupted runs via v_ai_runs / v_ai_run_steps.
  */
-final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
+final readonly class LaravelOfficeExecutor implements QueuedOfficeExecutor
 {
     public const string KEY = 'laravel-ai';
 
@@ -258,6 +258,11 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             Context::add('vaulter.ai.run_id', $runId);
             $run = $this->runs->find($context, $runId) ?? throw OfficeException::resourceUnavailable();
 
+            $profile = $this->policy->profile($context);
+            if ($run->profileRevision !== $profile->revision) {
+                throw OfficeException::preconditionFailed();
+            }
+
             // Reconcile any previously recorded commit steps BEFORE invoking the model
             // so a crash recovery never re-prompts the model to plan another mutation.
             $priorSteps = $this->runs->listSteps($context, $runId);
@@ -296,7 +301,6 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
             $resourceId = is_string($run->input['resource_id'] ?? null) && $run->input['resource_id'] !== ''
                 ? $run->input['resource_id']
                 : null;
-            $profile = $this->policy->profile($context);
             $connection = $profile->providerConnection ?? 'office_model';
             $cleanup = null;
             $model = null;
@@ -313,7 +317,9 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                     throw OfficeException::temporarilyUnavailable();
                 }
             }
+            $stopped = false;
             try {
+                $guard = new AgentRunGuard($this->runs, $this->db, $context, $profile, $runId, $lease, $this->workerTimeout());
                 // On-demand names live in AiManager, outside OfficeAgent's config mappings.
                 $agent = new OfficeAgent(
                     context: $context,
@@ -324,24 +330,36 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                     modelName: $model,
                     timeoutSeconds: $this->toolTimeout(),
                     priorSteps: $priorSteps,
+                    guard: $guard,
                 );
-                $agent->prompt($prompt);
+                $maximum = $this->config->get('vaulter-ai.chat.max_generation_attempts', 5);
+                $guard->check(maximum: is_int($maximum) ? max(1, min($maximum, 2147483647)) : 5);
+                $response = $agent->prompt($prompt);
+                $guard->recordResponse($response->usage, $response->text);
+            } catch (AgentRunStopped) {
+                $stopped = true;
             } finally {
                 if ($cleanup !== null) {
                     $cleanup();
                 }
             }
 
-            $steps = $this->runs->listSteps($context, $runId);
-            foreach ($steps as $step) {
-                if ($step->operation === OfficeOperation::Commit && $step->state === 'dispatched') {
-                    $this->commits->resumeStep($context, $runId, $step->stepId);
+            if (! $stopped) {
+                foreach ($this->runs->listSteps($context, $runId) as $step) {
+                    if ($step->operation === OfficeOperation::Commit && $step->state === 'dispatched') {
+                        $this->commits->resumeStep($context, $runId, $step->stepId);
+                    }
                 }
             }
 
             $steps = $this->runs->listSteps($context, $runId);
             $expectedResources = $this->expectedResourcesFromRun($run);
-            $nextState = $this->stateReducer->reduce($steps, expectedResources: $expectedResources, completion: $run->completion);
+            $nextState = $this->stateReducer->reduce($steps, executionFailed: $stopped, expectedResources: $expectedResources, completion: $run->completion);
+            // Only reconcile is automatically retried after a stop. Leave outstanding
+            // dispatches and unverified receipts for the pre-prompt recovery path.
+            if ($stopped && $this->needsCommitRecovery($steps)) {
+                $nextState = 'reconcile';
+            }
             $this->runs->finishRun($context, $runId, $lease, $nextState);
             $this->channelChat?->syncLinkedRunEvents($context, $runId);
 
@@ -415,16 +433,39 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
 
     /**
      * @param  list<OfficeRunStep>  $steps
+     * @return array<string, true>
+     */
+    private function verifiedReceipts(array $steps): array
+    {
+        $verified = [];
+        foreach ($steps as $step) {
+            if ($step->operation === OfficeOperation::Verify && $step->state === 'verified' && $step->receiptId !== null) {
+                $verified[$step->receiptId] = true;
+            }
+        }
+
+        return $verified;
+    }
+
+    /**
+     * @param  list<OfficeRunStep>  $steps
+     */
+    private function needsCommitRecovery(array $steps): bool
+    {
+        $verified = $this->verifiedReceipts($steps);
+
+        return array_any($steps, static fn (OfficeRunStep $step): bool => $step->operation === OfficeOperation::Commit
+            && (in_array($step->state, ['pending', 'dispatched'], true)
+                || ($step->state === 'waiting' && $step->safeError !== 'approval_required')
+                || (in_array($step->state, ['finished', 'verified'], true) && ($step->receiptId === null || ! isset($verified[$step->receiptId])))));
+    }
+
+    /**
+     * @param  list<OfficeRunStep>  $steps
      */
     private function verifyUnverifiedCommittedSteps(CallContext $context, string $runId, array $steps): void
     {
-        /** @var array<string, true> $verifiedReceipts */
-        $verifiedReceipts = [];
-        foreach ($steps as $step) {
-            if ($step->operation === OfficeOperation::Verify && $step->state === 'verified' && $step->receiptId !== null) {
-                $verifiedReceipts[$step->receiptId] = true;
-            }
-        }
+        $verifiedReceipts = $this->verifiedReceipts($steps);
 
         foreach ($steps as $step) {
             if ($step->operation !== OfficeOperation::Commit
@@ -529,6 +570,11 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
         return $this->container->bound(Dispatcher::class)
             ? $this->container->make(Dispatcher::class)
             : $this->bus;
+    }
+
+    public function resumeJob(string $tenantId, string $runId): ExecuteOfficeRun
+    {
+        return $this->buildJob($tenantId, $runId);
     }
 
     private function buildJob(string $tenantId, string $runId, ?int $resumeStepId = null, ?int $delaySeconds = null): ExecuteOfficeRun

@@ -9,6 +9,7 @@ use Illuminate\Support\Str;
 use RuntimeException;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Data\RunCompletionContract;
@@ -566,6 +567,28 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
+    public function renewLease(CallContext $context, string $runId, string $leaseToken, int $seconds = 75): bool
+    {
+        if (! $this->isLowerUuid($runId) || ! $this->isLowerUuid($leaseToken) || $seconds < 1) {
+            return false;
+        }
+
+        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $seconds): bool {
+            $query = $this->scopedRunQuery($context)->where('run_id', $runId)
+                ->where('lease_token', $leaseToken)->where('state', 'running')->where('cancel_requested', false);
+            if ($this->db->driver() === 'pgsql' && (clone $query)->lockForUpdate()->first(['run_id']) === null) {
+                return false;
+            }
+            $now = $this->db->clockNow($this->clock);
+            $stamp = $this->db->utcTimestamp($now);
+
+            return $query->where('lease_until', '>', $stamp)->update([
+                'lease_until' => $this->db->utcTimestamp($now->modify("+{$seconds} seconds")),
+                'updated_at' => $stamp,
+            ]) === 1;
+        }, $context->tenantId);
+    }
+
     /**
      * @param  'queued'|'running'|'awaiting_approval'|'partially_applied'|'completed'|'rejected'|'reconcile'  $state
      */
@@ -600,7 +623,7 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
-    /** Called under the chat run fence. Returns null when no more calls are allowed. */
+    /** Called under the run lock. Returns null when no more calls are allowed. */
     public function incrementGenerationAttempts(CallContext $context, string $runId, int $maximum): ?int
     {
         $query = $this->scopedRunQuery($context)->where('run_id', $runId);
@@ -674,7 +697,21 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
-    /** Called under the same run lock as the final chat event. */
+    /** Check usage under the run lock without decrypting every tool result. */
+    public function exceedsUsageBudgetInTransaction(CallContext $context, string $runId, HostProfile $profile): bool
+    {
+        if ($profile->maxTokens === null && $profile->maxCostMicros === null) {
+            return false;
+        }
+        $usage = $this->db->query('ai_run_steps')
+            ->whereIn('run_id', $this->scopedRunQuery($context)->where('run_id', $runId)->select('run_id'))
+            ->selectRaw('COALESCE(SUM(input_tokens), 0) AS inputs, COALESCE(SUM(output_tokens), 0) AS outputs')
+            ->first() ?? throw OfficeException::resourceUnavailable();
+
+        return $profile->exceedsUsageBudget(QueryRecord::int($usage, 'inputs'), QueryRecord::int($usage, 'outputs'));
+    }
+
+    /** Called under the run lock. */
     public function stopBudgetInTransaction(CallContext $context, string $runId, string $reason): void
     {
         $row = $this->scopedRunQuery($context)->where('run_id', $runId)->lockForUpdate()->first()
