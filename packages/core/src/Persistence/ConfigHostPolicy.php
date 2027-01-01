@@ -58,10 +58,12 @@ final readonly class ConfigHostPolicy implements HostPolicy
             : $context->policyRevision;
 
         $maxTokens = $raw['max_tokens'] ?? null;
+        $maxOutputTokens = $raw['max_output_tokens'] ?? null;
         $maxCost = $raw['max_cost_micros'] ?? null;
         $inputRate = $raw['input_cost_micros_per_million'] ?? null;
         $outputRate = $raw['output_cost_micros_per_million'] ?? null;
         if (($maxTokens !== null && (! is_int($maxTokens) || $maxTokens < 1))
+            || ($maxOutputTokens !== null && (! is_int($maxOutputTokens) || $maxOutputTokens < 1))
             || ($maxCost !== null && (! is_int($maxCost) || $maxCost < 0
                 || ! is_int($inputRate) || $inputRate < 0 || ! is_int($outputRate) || $outputRate < 0))) {
             throw OfficeException::invalidInput('Invalid chat profile budget.');
@@ -117,6 +119,7 @@ final readonly class ConfigHostPolicy implements HostPolicy
             consentRequired: $consentRequired,
             allowedConnections: $allowedConnections,
             connectionRecipients: $normalizedRecipients,
+            maxOutputTokens: $maxOutputTokens,
         );
     }
 

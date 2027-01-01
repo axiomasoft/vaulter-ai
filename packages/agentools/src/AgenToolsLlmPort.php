@@ -510,8 +510,8 @@ final readonly class AgenToolsLlmPort implements LlmPort
                 'stream' => true,
                 'stream_options' => ['include_usage' => true],
             ];
-            if ($profile->maxTokens !== null) {
-                $payload['max_completion_tokens'] = $profile->maxTokens;
+            if ($profile->maxOutputTokens !== null || $profile->maxTokens !== null) {
+                $payload['max_completion_tokens'] = $profile->requestMaxOutputTokens($this->intConfig('vaulter-ai-agentools.chat.max_tokens', 4096, 1, 65536));
             }
             if ($toolSpecs !== []) {
                 $payload['tools'] = $toolSpecs;
@@ -543,7 +543,7 @@ final readonly class AgenToolsLlmPort implements LlmPort
 
             $payload = [
                 'model' => $model,
-                'max_tokens' => min($profile->maxTokens ?? PHP_INT_MAX, $this->intConfig('vaulter-ai-agentools.chat.max_tokens', 4096, 1, 65536)),
+                'max_tokens' => $profile->requestMaxOutputTokens($this->intConfig('vaulter-ai-agentools.chat.max_tokens', 4096, 1, 65536)),
                 'system' => $instructions,
                 'messages' => $this->mapAnthropicMessages($messages),
                 'stream' => true,
@@ -580,7 +580,9 @@ final readonly class AgenToolsLlmPort implements LlmPort
             'input' => $this->mapHttpInput($messages),
             'tools' => $toolSpecs,
             'stream' => true,
-        ] + ($profile->maxTokens === null ? [] : ['max_output_tokens' => $profile->maxTokens]);
+        ] + ($profile->maxOutputTokens === null && $profile->maxTokens === null
+            ? []
+            : ['max_output_tokens' => $profile->requestMaxOutputTokens($this->intConfig('vaulter-ai-agentools.chat.max_tokens', 4096, 1, 65536))]);
     }
 
     /**

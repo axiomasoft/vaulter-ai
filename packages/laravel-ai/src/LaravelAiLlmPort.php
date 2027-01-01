@@ -103,6 +103,9 @@ final readonly class LaravelAiLlmPort implements LlmPort
                 /** @var array<string, int> $toolInputBytes */
                 $toolInputBytes = [];
 
+                $maxOutputTokens = $profile->maxOutputTokens !== null || $profile->maxTokens !== null
+                    ? $profile->requestMaxOutputTokens($this->intConfig('vaulter-ai-laravel-ai.chat.max_output_tokens', 4096, 1, 65536))
+                    : null;
                 $stepStream = $gateway->generateStreamStep(
                     invocationId: (string) Str::uuid7(),
                     provider: $provider,
@@ -111,7 +114,7 @@ final readonly class LaravelAiLlmPort implements LlmPort
                     messages: $mappedMessages,
                     tools: $catalogTools,
                     schema: null,
-                    options: new TextGenerationOptions(maxTokens: $profile->maxTokens, agent: $fakeAgent),
+                    options: new TextGenerationOptions(maxTokens: $maxOutputTokens, agent: $fakeAgent),
                     timeout: $timeout,
                     stepContext: new StepContext(stepNumber: 0, isFinalStep: false),
                 );

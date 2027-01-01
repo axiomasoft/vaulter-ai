@@ -22,6 +22,7 @@ use Vaulter\Ai\Core\Contracts\RunContextResolver;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\HostProfile;
+use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -1424,4 +1425,18 @@ test('chat feeds out-of-scope tool errors back to the model and emits terminal e
         ->first(fn (array $event): bool => $event['type'] === 'run.finished' && ($event['data']['run_id'] ?? null) === $cancelledRun);
     expect($lease)->not->toBeNull()
         ->and($finished['data']['state'] ?? null)->toBe('cancelled');
+});
+
+test('host profile clamps per-request output tokens separately from run budget', function (): void {
+    $runBudget = new HostProfile('documents', 'laravel-ai', 'office_model', [], ApprovalMode::Human, maxTokens: 300_000);
+    expect($runBudget->requestMaxOutputTokens(4096))->toBe(4096);
+
+    $explicit = new HostProfile('documents', 'laravel-ai', 'office_model', [], ApprovalMode::Human, maxTokens: 300_000, maxOutputTokens: 2048);
+    expect($explicit->requestMaxOutputTokens(4096))->toBe(2048);
+
+    $tight = new HostProfile('documents', 'laravel-ai', 'office_model', [], ApprovalMode::Human, maxTokens: 512, maxOutputTokens: 2048);
+    expect($tight->requestMaxOutputTokens(4096))->toBe(512);
+
+    Config::set('vaulter-ai.profiles.documents.max_output_tokens', 1536);
+    expect($this->app->make(HostPolicy::class)->profile((new TextCommandFixture($this->app))->context)->maxOutputTokens)->toBe(1536);
 });

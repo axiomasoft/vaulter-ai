@@ -34,7 +34,18 @@ final readonly class HostProfile
         public bool $consentRequired = false,
         public array $allowedConnections = [],
         public array $connectionRecipients = [],
+        public ?int $maxOutputTokens = null,
     ) {}
+
+    public function requestMaxOutputTokens(int $portDefault): int
+    {
+        $cap = $this->maxOutputTokens ?? $portDefault;
+        if ($this->maxTokens === null) {
+            return max(1, $cap);
+        }
+
+        return max(1, min($cap, $this->maxTokens));
+    }
 
     public function withProviderConnection(string $connection): self
     {
