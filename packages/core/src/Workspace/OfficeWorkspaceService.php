@@ -326,6 +326,7 @@ final readonly class OfficeWorkspaceService
             ],
             completionContract: $completionContract,
             expectedResourceIds: $expectedResourceIds,
+            workerManaged: false,
         );
 
         if ($executeImmediately) {

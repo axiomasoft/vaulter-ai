@@ -247,7 +247,15 @@ its 413 error response if clients require the Office JSON error body at that bou
 
 ## Recovering an interrupted Office run
 
-Recover expired leases with `php artisan office:recover-runs --limit=100`.
+Schedule `php artisan office:recover-runs --limit=100` **every minute** and run
+a worker for `office-agent`. Both are required. The command recovers expired
+leases, retries due worker-managed queued and reconcile runs, and republishes ready dispatches
+after a 60-second grace period. Each pass processes up to the specified limit.
+The migration marks existing chat runs for recovery. Existing non-chat runs
+need explicit resumption because their channels may also contain caller-managed drafts.
+The worker checks for an existing owner outcome before exhausting an expired
+proposal or one over `vaulter-ai.limits.max_dispatch_attempts` (default 5).
+
 Each new commit step keeps the original command ID, owner key, proposal,
 digest and expected generation and position in its encrypted resume input.
 Existing steps remain readable. A worker checks the owner outcome under the

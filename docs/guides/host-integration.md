@@ -307,8 +307,8 @@ receipt through the owner under the normal subject policy when necessary.
 Schedule `office:prune-data --limit=100` at the host's retention interval.
 Expired, unleased runs discard encrypted inputs and step payloads. An unresolved
 owner dispatch or retryable waiting commit keeps its recovery material until
-settlement. Run `office:recover-runs` and reconcile unknown writes before the next
-prune. Chat bodies and event fragments follow session expiry. The run ledger,
+settlement. Schedule `office:recover-runs` every minute and reconcile unknown
+writes before the next prune. Chat bodies and event fragments follow session expiry. The run ledger,
 approval audit and receipt IDs remain subject to the host and owner retention
 policies. Keep prompts, message bodies, cell values and full report payloads
 out of operational logs.

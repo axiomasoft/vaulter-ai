@@ -36,6 +36,8 @@ use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Core\Workspace\ChatEventWakeup;
 use Vaulter\Ai\Core\Workspace\ChatTurn;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
+use Vaulter\Ai\Core\Workspace\ExternalDraftRun;
+use Vaulter\Ai\Core\Workspace\OfficeWorkspaceService;
 use Vaulter\Ai\Core\Workspace\RunReport;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
@@ -291,8 +293,8 @@ test('office recovery queues expired leases and resumes a persisted AgenTools sc
     $profile = $policy->profile($context);
     $input = ['profile' => $profile->name, 'executor' => 'agentools',
         'scenario' => ['spec_rev' => 'v1', 'scenario_id' => 'resume-test', 'steps' => []], 'scenario_context' => []];
-    $expired = $runs->createOrFind($context, 'agentools', 'expired', $profile->revision, $input);
-    $live = $runs->createOrFind($context, 'agentools', 'live', $profile->revision, $input);
+    $expired = $runs->createOrFind($context, 'agentools', 'expired', $profile->revision, $input, workerManaged: true);
+    $live = $runs->createOrFind($context, 'agentools', 'live', $profile->revision, $input, workerManaged: true);
     $oldLease = $runs->claimLease($context, $expired->runId);
     $liveLease = $runs->claimLease($context, $live->runId);
     $stamp = $db->utcTimestamp($db->clockNow($this->fixedClock)->modify('-1 second'));
@@ -1160,4 +1162,92 @@ test('generation attempts migration initializes existing runs and preserves coun
     $query->update(['generation_attempts' => 2]);
     $migration->up();
     expect((clone $query)->value('generation_attempts'))->toBe(2);
+});
+
+test('office recovery leaves external reservations and caller-managed drafts queued', function (): void {
+    Bus::fake();
+    $fixture = new TextCommandFixture($this->app);
+    $targets = [['resource_id' => $fixture->node->id, 'command' => 'text.replace_exact@1']];
+    app(ExternalDraftRun::class)->reserve($fixture->context, 'external', $targets);
+    app(OfficeWorkspaceService::class)->createDraftRun($fixture->context, 'laravel-ai', 'manual', 'Draft', $targets, executeImmediately: false);
+    $this->fixedClock->advanceSeconds(120);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Bus::assertNotDispatched(ResumeOfficeRun::class);
+    expect(app(OfficeDatabase::class)->query('ai_runs')->where('state', 'queued')->count())->toBe(2);
+});
+
+test('chat tool polling renews the recovery grace without blocking the next poll', function (): void {
+    Bus::fake();
+    $fixture = new TextCommandFixture($this->app);
+    $context = $fixture->context;
+    $chat = app(ChatWorkspace::class);
+    $id = $chat->post($context, $chat->open($context), 'poll', 'Read a block', [$fixture->node->id]);
+    $runs = app(Runs::class);
+    $lease = $runs->claimLease($context, $id);
+    $db = app(OfficeDatabase::class);
+    $ledger = app(ToolCallLedger::class);
+    $input = json_encode(['resource_id' => $fixture->node->id, 'selector' => ['kind' => 'text_block', 'block_id' => 'p42']], JSON_THROW_ON_ERROR);
+    $call = $db->transaction(fn (): array => $ledger->request($context, $id, $lease, 1, OfficeOperation::Read, $input), $context->tenantId);
+    $ledger->claim($context, $id, $lease, $call['id']);
+    $runs->releaseLease($context, $id, $lease);
+    $turn = app(ChatTurn::class);
+    $llm = new ScriptedChatLlm(fn () => []);
+    foreach ([0, 5] as $seconds) {
+        $this->fixedClock->advanceSeconds($seconds);
+        expect($turn->execute($context, $id, $llm))->toBe(5)
+            ->and($db->parseUtcTimestamp($db->query('ai_runs')->where('run_id', $id)->value('next_attempt_at')))
+            ->toEqual($this->fixedClock->now()->modify('+60 seconds'));
+        $this->artisan('office:recover-runs')->assertSuccessful();
+        Bus::assertNotDispatched(ResumeOfficeRun::class);
+    }
+    $this->fixedClock->advanceSeconds(60);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Bus::assertDispatchedTimes(ResumeOfficeRun::class, 1);
+});
+
+test('office recovery republishes only due lease-less runs once per reservation', function (string $state): void {
+    Bus::fake();
+    $context = (new TextCommandFixture($this->app))->context;
+    $runs = $this->app->make(Runs::class);
+    $db = $this->app->make(OfficeDatabase::class);
+    $run = $runs->createOrFind($context, 'chat', 'missing-job', 'v1', []);
+    $lease = $runs->claimLease($context, $run->runId);
+    $runs->releaseLease($context, $run->runId, $lease, $state, 30);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Bus::assertNotDispatched(ResumeOfficeRun::class);
+    $this->fixedClock->advanceSeconds(30);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Bus::assertDispatchedTimes(ResumeOfficeRun::class, 1);
+    $job = Bus::dispatched(ResumeOfficeRun::class)->first();
+    expect($job->runId)->toBe($run->runId)
+        ->and($db->parseUtcTimestamp($job->reservedUntil))->toEqual($this->fixedClock->now()->modify('+60 seconds'))
+        ->and($runs->claimLease($context, $run->runId))->toBeNull();
+    $this->fixedClock->advanceSeconds(61);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Bus::assertDispatchedTimes(ResumeOfficeRun::class, 2);
+    $job->handle($runs, app(HostPolicy::class), new OfficeRegistry, app(Dispatcher::class), new ChatTestContext($context));
+    Bus::assertDispatchedTimes(ExecuteChatRun::class, 1);
+    Bus::dispatched(ResumeOfficeRun::class)->last()->handle($runs, app(HostPolicy::class), new OfficeRegistry, app(Dispatcher::class), new ChatTestContext($context));
+    Bus::assertDispatchedTimes(ExecuteChatRun::class, 1);
+    Bus::assertDispatched(ExecuteChatRun::class, fn (ExecuteChatRun $chat): bool => $chat->runId === $run->runId);
+    expect($runs->claimLease($context, $run->runId))->not->toBeNull();
+})->with(['queued', 'reconcile']);
+
+test('office recovery migration extends the ready index and rolls back cleanly', function (): void {
+    $db = app(OfficeDatabase::class);
+    $connection = $db->connection();
+    $index = $db->table('ai_runs_ready');
+    $definition = fn () => $db->driver() === 'pgsql'
+        ? $connection->table('pg_indexes')->where('indexname', $index)->value('indexdef')
+        : $connection->table('sqlite_master')->where('name', $index)->value('sql');
+    $migration = require __DIR__.'/../database/migrations/0001_01_01_000714_add_office_dispatch_recovery.php';
+    $migration->down();
+    expect($definition())->not->toContain('reconcile')
+        ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_runs'), 'worker_managed'))->toBeFalse()
+        ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_dispatches'), 'last_error'))->toBeFalse();
+    $migration->up();
+    expect($definition())->toContain('reconcile', 'queued', 'running', 'partially_applied')
+        ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_runs'), 'worker_managed'))->toBeTrue()
+        ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_dispatches'), 'last_error'))->toBeTrue();
 });

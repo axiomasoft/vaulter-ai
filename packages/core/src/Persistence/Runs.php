@@ -44,6 +44,7 @@ final readonly class Runs
         int $inputTtlSeconds = 86400,
         string $completionContract = RunCompletionContract::LEGACY,
         array $expectedResourceIds = [],
+        ?bool $workerManaged = null,
     ): OfficeRun {
         if ($channel === '' || $sourceEventId === '' || $profileRevision === '') {
             throw OfficeException::invalidInput('Run channel, source_event_id, and profile_revision are required.');
@@ -62,6 +63,7 @@ final readonly class Runs
             $profileRevision,
             $inputPayload,
             $inputTtlSeconds,
+            $workerManaged,
             $contract,
         ): OfficeRun {
             $existing = $this->scopedRunQuery($context)
@@ -102,6 +104,7 @@ final readonly class Runs
                 'completion_target_hash' => $contract->targetHash,
                 'created_at' => $stamp,
                 'updated_at' => $stamp,
+                'worker_managed' => $workerManaged ?? $channel === 'chat',
                 'next_attempt_at' => $stamp,
             ]);
 
@@ -506,13 +509,28 @@ final readonly class Runs
         return array_values(array_unique($resources));
     }
 
-    public function claimLease(CallContext $context, string $runId, int $leaseSeconds = 90): ?string
+    public function consumeRecovery(CallContext $context, string $runId, string $reservedUntil, ?string $runUpdatedAt = null): bool
+    {
+        $stamp = $this->db->utcTimestamp($this->db->clockNow($this->clock));
+
+        return $this->db->transaction(fn (): bool => $this->scopedRunQuery($context)
+            ->where('run_id', $runId)->whereIn('state', ['queued', 'reconcile'])
+            ->whereNull('lease_token')->where('cancel_requested', false)
+            // Republishing extends the reservation without changing the run version.
+            ->where('worker_managed', true)
+            ->when($runUpdatedAt !== null, fn (Builder $query): Builder => $query->where('updated_at', $runUpdatedAt))
+            ->where('next_attempt_at', $runUpdatedAt === null ? '=' : '>=', $reservedUntil)
+            ->update(['next_attempt_at' => $stamp, 'updated_at' => $stamp]) === 1,
+            $context->tenantId);
+    }
+
+    public function claimLease(CallContext $context, string $runId, int $leaseSeconds = 90, bool $pollTool = false): ?string
     {
         if (! $this->isLowerUuid($runId)) {
             return null;
         }
 
-        return $this->db->transaction(function () use ($context, $runId, $leaseSeconds): ?string {
+        return $this->db->transaction(function () use ($context, $runId, $leaseSeconds, $pollTool): ?string {
             $query = $this->scopedRunQuery($context)->where('run_id', $runId);
             if ($this->db->driver() === 'pgsql' && (clone $query)->lockForUpdate()->first(['run_id']) === null) {
                 return null;
@@ -525,7 +543,15 @@ final readonly class Runs
 
             $updated = $query
                 ->whereIn('state', self::ACTIVE_STATES)
-                ->where('next_attempt_at', '<=', $stamp)
+                ->where(function (Builder $due) use ($stamp, $pollTool, $runId): void {
+                    // A dispatched chat tool is polled every five seconds during the recovery grace period.
+                    $due->where('next_attempt_at', '<=', $stamp);
+                    if ($pollTool) {
+                        $due->orWhere(fn (Builder $poll): Builder => $poll->where('channel', 'chat')->where('state', 'reconcile')
+                            ->whereExists($this->db->query('ai_tool_calls')
+                                ->where('run_id', $runId)->where('state', 'dispatched')));
+                    }
+                })
                 ->where(static function (Builder $candidate) use ($stamp): void {
                     $candidate->whereNull('lease_until')->orWhere('lease_until', '<=', $stamp);
                 })
@@ -543,13 +569,13 @@ final readonly class Runs
     /**
      * @param  'queued'|'running'|'awaiting_approval'|'partially_applied'|'completed'|'rejected'|'reconcile'  $state
      */
-    public function finishRun(CallContext $context, string $runId, string $leaseToken, string $state): bool
+    public function finishRun(CallContext $context, string $runId, string $leaseToken, string $state, int $recoveryDelay = 0): bool
     {
         if (! $this->isLowerUuid($runId) || ! $this->isLowerUuid($leaseToken)) {
             return false;
         }
 
-        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $state): bool {
+        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $state, $recoveryDelay): bool {
             $query = $this->scopedRunQuery($context)
                 ->where('run_id', $runId)
                 ->where('lease_token', $leaseToken);
@@ -564,6 +590,7 @@ final readonly class Runs
                 ->where('lease_until', '>', $stamp)
                 ->update([
                     'state' => $state,
+                    'next_attempt_at' => $this->db->utcTimestamp($now->modify('+'.$recoveryDelay.' seconds')),
                     'lease_token' => null,
                     'lease_until' => null,
                     'updated_at' => $stamp,

@@ -43,6 +43,7 @@ return [
         ],
     ],
     'limits' => [
+        'max_dispatch_attempts' => 5,
         'search_default_limit' => 5,
         'search_max_limit' => 50,
         'search_max_candidates' => 500,

@@ -105,6 +105,7 @@ final readonly class LaravelOfficeExecutor implements ResumableOfficeExecutor
                     'resource_id' => $resourceId,
                     'profile' => $profile->name,
                 ],
+                workerManaged: true,
             );
 
             if (in_array($run->state, ['completed', 'rejected'], true)) {

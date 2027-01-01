@@ -736,3 +736,101 @@ test('multi-resource draft run across text and spreadsheet resumes cleanly when 
     expect($snap['content'][2]['content'][1]['text'])->toBe('30')
         ->and($snap['content'][5]['content'][0]['text'])->toBe('Updated legal annex.');
 });
+
+test('office recovery reserves stale approvals after commit and checks owner outcome before exhaustion', function (int $attempts, int $age, string $expected): void {
+    Bus::fake();
+    Config::set('vaulter-ai.limits.max_dispatch_attempts', 2);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    bindWorkspaceActors($this->app, [], $context);
+    $proposal = $fixture->prepare();
+    $id = $proposal->proposal_id;
+    $scope = new CommandScope($context, $fixture->node->id, 'recover-approval');
+    $this->app->make(ResolveProposal::class)->resolve($scope, $id, $proposal->digest, $context, true);
+    $db = $this->app->make(OfficeDatabase::class);
+    $runs = $this->app->make(Runs::class);
+    $run = $runs->createOrFind($context, 'agentools', 'approval-recovery', 'v1', []);
+    $runs->recordStep($context, $run->runId, OfficeOperation::Commit, 'waiting', $scope->resourceId, $id, $scope->commandId);
+    $dispatch = $db->query('ai_dispatches')->where('proposal_id', $id);
+    $dispatch->update(['attempts' => $attempts]);
+
+    Bus::fake();
+    $this->fixedClock->advanceSeconds(59);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Bus::assertNotDispatched(DispatchApprovedCommand::class);
+    $this->fixedClock->advanceSeconds($age - 59);
+    $db->transaction(function () use ($dispatch, $db, $attempts): void {
+        $this->artisan('office:recover-runs')->assertSuccessful();
+        Bus::assertNotDispatched(DispatchApprovedCommand::class);
+        expect($dispatch->value('attempts'))->toBe($attempts)
+            ->and($db->parseUtcTimestamp($dispatch->value('available_at')))->toEqual($this->fixedClock->now()->modify('+'.(60 << $attempts).' seconds'));
+    });
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Bus::assertDispatchedTimes(DispatchApprovedCommand::class, 1);
+    $job = Bus::dispatched(DispatchApprovedCommand::class)->first();
+    $this->app->call([$job, 'handle']);
+    expect($dispatch->value('state'))->toBe($expected)
+        ->and($dispatch->value('attempts'))->toBe($attempts + 1);
+    if ($expected === 'exhausted') {
+        expect($db->query('ai_run_steps')->where('proposal_id', $id)->value('safe_error'))->toBe('dispatch_exhausted')
+            ->and($db->connection()->table('v_ai_text_commands')->count())->toBe(0);
+    } else {
+        // Simulate a lost acknowledgement with an owner receipt already recorded.
+        (clone $dispatch)->update(['state' => 'ready', 'attempts' => 2]);
+        $this->app->call([new DispatchApprovedCommand($context->tenantId, $id), 'handle']);
+        expect($dispatch->value('state'))->toBe('delivered')
+            ->and($db->connection()->table('v_ai_text_commands')->count())->toBe(1);
+    }
+})->with([[1, 61, 'delivered'], [2, 61, 'exhausted'], [0, 4000, 'exhausted']]);
+
+test('failed recovery publications preserve the last approval execution attempt', function (): void {
+    Bus::fake();
+    Config::set('vaulter-ai.limits.max_dispatch_attempts', 1);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    bindWorkspaceActors($this->app, [], $context);
+    $proposal = $fixture->prepare();
+    $scope = new CommandScope($context, $fixture->node->id, 'broker-outage');
+    app(ResolveProposal::class)->resolve($scope, $proposal->proposal_id, $proposal->digest, $context, true);
+    $db = app(OfficeDatabase::class);
+    $dispatch = $db->query('ai_dispatches')->where('proposal_id', $proposal->proposal_id);
+    $bus = app(Dispatcher::class);
+    $this->mock(Dispatcher::class)->shouldReceive('dispatch')->twice()->with(Mockery::type(DispatchApprovedCommand::class))
+        ->andThrow(new RuntimeException('Broker unavailable'));
+    foreach ([60, 120] as $seconds) {
+        $this->fixedClock->advanceSeconds($seconds);
+        $this->artisan('office:recover-runs')->assertFailed();
+        expect($dispatch->value('attempts'))->toBe(0)
+            ->and($dispatch->value('state'))->toBe('ready')
+            ->and($db->parseUtcTimestamp($dispatch->value('available_at')))->toEqual($this->fixedClock->now()->modify('+60 seconds'));
+    }
+    $this->app->instance(Dispatcher::class, $bus);
+    Bus::fake();
+    $this->fixedClock->advanceSeconds(120);
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    $this->app->call([Bus::dispatched(DispatchApprovedCommand::class)->first(), 'handle']);
+    expect($dispatch->value('attempts'))->toBe(1)
+        ->and($dispatch->value('state'))->toBe('delivered');
+});
+
+test('office recovery releases unresolved approvals and records only a safe failure code', function (): void {
+    Bus::fake();
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $proposal = $fixture->prepare();
+    $scope = new CommandScope($fixture->context, $fixture->node->id, 'unresolved-approval');
+    $this->app->make(ResolveProposal::class)->resolve($scope, $proposal->proposal_id, $proposal->digest, $fixture->context, true);
+    $job = new DispatchApprovedCommand($fixture->context->tenantId, $proposal->proposal_id);
+    $job->withFakeQueueInteractions();
+    $resolver = new class implements ApprovedCommandContextResolver
+    {
+        public function resolve(string $tenantId, string $proposalId): ?CallContext
+        {
+            return null;
+        }
+    };
+    $this->app->call([$job, 'handle'], ['resolver' => $resolver]);
+    $job->assertReleased(60);
+    $job->failed(new RuntimeException('secret token'));
+    $row = app(OfficeDatabase::class)->query('ai_dispatches')->where('proposal_id', $proposal->proposal_id)->first();
+    expect($row->state)->toBe('ready')->and($row->last_error)->toBe('dispatch_failed');
+});

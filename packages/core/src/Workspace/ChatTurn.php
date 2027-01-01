@@ -61,7 +61,7 @@ final readonly class ChatTurn
             || in_array($run->state, ['completed', 'rejected', 'cancelled'], true)) {
             return null;
         }
-        $lease = $this->runs->claimLease($context, $runId, ToolCallLedger::LEASE_SECONDS);
+        $lease = $this->runs->claimLease($context, $runId, ToolCallLedger::LEASE_SECONDS, pollTool: $run->state === 'reconcile');
         if ($lease === null) {
             return 1;
         }
@@ -481,7 +481,7 @@ final readonly class ChatTurn
                 return 0;
             }
             $waiting = $state === 'awaiting_approval';
-            $this->runs->finishRun($context, $runId, $lease, $waiting ? 'awaiting_approval' : 'reconcile');
+            $this->runs->finishRun($context, $runId, $lease, $waiting ? 'awaiting_approval' : 'reconcile', recoveryDelay: $waiting ? 0 : 60);
 
             return $waiting ? 30 : 5;
         }, $context->tenantId);

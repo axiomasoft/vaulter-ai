@@ -17,7 +17,7 @@ final readonly class ResumeOfficeRun implements ShouldQueue
 {
     public string $queue;
 
-    public function __construct(public string $tenantId, public string $runId)
+    public function __construct(public string $tenantId, public string $runId, public ?string $reservedUntil = null, public ?string $runUpdatedAt = null)
     {
         $this->queue = 'office-agent';
     }
@@ -30,6 +30,10 @@ final readonly class ResumeOfficeRun implements ShouldQueue
         }
         $run = $runs->find($context, $this->runId) ?? throw OfficeException::resourceUnavailable();
         if (in_array($run->state, ['completed', 'rejected', 'cancelled'], true)) {
+            return;
+        }
+        $reservation = $this->reservedUntil ?? null;
+        if ($reservation !== null && ! $runs->consumeRecovery($context, $this->runId, $reservation, $this->runUpdatedAt ?? null)) {
             return;
         }
         if ($run->channel === 'chat') {

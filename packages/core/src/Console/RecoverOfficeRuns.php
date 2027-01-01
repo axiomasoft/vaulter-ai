@@ -18,10 +18,10 @@ use Vaulter\Ai\Core\Persistence\QueryRecord;
 final class RecoverOfficeRuns extends Command
 {
     #[Override]
-    protected $signature = 'office:recover-runs {--limit=100 : Maximum expired leases per table}';
+    protected $signature = 'office:recover-runs {--limit=100 : Maximum rows per recovery pass}';
 
     #[Override]
-    protected $description = 'Release expired Office worker leases and queue recovery';
+    protected $description = 'Recover expired Office leases and retry due work';
 
     public function handle(OfficeDatabase $db, Clock $clock, Dispatcher $bus): int
     {
@@ -31,10 +31,43 @@ final class RecoverOfficeRuns extends Command
 
             return self::INVALID;
         }
-        $stamp = $db->utcTimestamp($db->clockNow($clock));
+        $now = $db->clockNow($clock);
+        $stamp = $db->utcTimestamp($now);
         $expired = ['lease_token' => null, 'lease_until' => null];
         $queueFailures = 0;
-        $counts = $db->transaction(function () use ($db, $bus, $limit, $stamp, $expired, &$queueFailures): array {
+        $counts = $db->transaction(function () use ($db, $bus, $limit, $now, $stamp, $expired, &$queueFailures): array {
+            // Reserve due work before clearing expired leases, so a row is queued only once.
+            $due = $db->query('ai_runs')->where('worker_managed', true)->whereIn('state', ['queued', 'reconcile'])
+                ->whereNull('lease_token')->where('cancel_requested', false)->where('next_attempt_at', '<=', $stamp);
+            $reserved = $db->utcTimestamp($now->modify('+60 seconds'));
+            $dueCount = 0;
+            foreach ($this->candidates($db, $due, $limit, 'run_id', 'next_attempt_at')->get() as $row) {
+                $id = QueryRecord::str($row, 'run_id');
+                if ((clone $due)->where('run_id', $id)->update(['next_attempt_at' => $reserved]) === 1) {
+                    $dueCount++;
+                    $this->dispatch($db, $bus, new ResumeOfficeRun(
+                        QueryRecord::str($row, 'tenant_id'), $id, $reserved, QueryRecord::str($row, 'updated_at'),
+                    ), $queueFailures);
+                }
+            }
+
+            $ready = $db->query('ai_dispatches')->where('state', 'ready')
+                ->where('available_at', '<=', $db->utcTimestamp($now->modify('-60 seconds')));
+            $readyCount = 0;
+            foreach ($this->candidates($db, $ready, $limit, 'event_id', 'available_at')->get() as $row) {
+                $attempts = QueryRecord::int($row, 'attempts');
+                $delay = 60 * (1 << min($attempts, 6));
+                $available = $db->utcTimestamp($now->modify("+{$delay} seconds"));
+                $changed = (clone $ready)->where('event_id', QueryRecord::str($row, 'event_id'))
+                    ->where('attempts', $attempts)->update(['available_at' => $available]);
+                if ($changed === 1) {
+                    $readyCount++;
+                    $this->dispatch($db, $bus, new DispatchApprovedCommand(
+                        QueryRecord::str($row, 'tenant_id'), QueryRecord::str($row, 'proposal_id'), $available,
+                    ), $queueFailures);
+                }
+            }
+
             $runs = $db->query('ai_runs')->where('lease_until', '<=', $stamp);
             $calls = $db->query('ai_tool_calls')->where('lease_until', '<=', $stamp);
             $dispatches = $db->query('ai_dispatches')->where('lease_until', '<=', $stamp)->where('state', 'leased');
@@ -47,11 +80,11 @@ final class RecoverOfficeRuns extends Command
                 $changed = (clone $runs)->where('run_id', $runId)->where('lease_token', QueryRecord::str($row, 'lease_token'))
                     ->update($expired + ['state' => $nextState, 'updated_at' => $stamp]);
                 $runCount += $changed;
-                if ($changed === 1 && ! $cancelled && ! in_array($state, ['completed', 'rejected'], true)) {
+                if ($changed === 1 && QueryRecord::bool($row, 'worker_managed') && ! $cancelled && ! in_array($state, ['completed', 'rejected'], true)) {
                     $restore = $db->query('ai_runs')->where('run_id', $runId)
                         ->where('state', $nextState)->where('updated_at', $stamp)->whereNull('lease_token');
                     $this->dispatch($db, $bus, new ResumeOfficeRun(QueryRecord::str($row, 'tenant_id'), $runId),
-                        $restore, $row, $state, $queueFailures);
+                        $queueFailures, $restore, $row, $state);
                 }
             }
             $callCount = 0;
@@ -73,15 +106,15 @@ final class RecoverOfficeRuns extends Command
                 if ($changed === 1 && is_string($tenant)) {
                     $restore = $db->query('ai_dispatches')->where('proposal_id', $proposal)->where('state', 'ready')
                         ->where('available_at', $stamp)->where('attempts', QueryRecord::int($row, 'attempts'))->whereNull('lease_token');
-                    $this->dispatch($db, $bus, new DispatchApprovedCommand($tenant, $proposal), $restore, $row, 'leased', $queueFailures);
+                    $this->dispatch($db, $bus, new DispatchApprovedCommand($tenant, $proposal), $queueFailures, $restore, $row, 'leased');
                 }
             }
 
-            return [$runCount, $callCount, $dispatchCount];
+            return [$runCount, $callCount, $dispatchCount, $dueCount, $readyCount];
         });
-        $this->info(sprintf('Recovered %d run, %d tool and %d dispatch leases.', ...$counts));
+        $this->info(sprintf('Recovered %d run, %d tool and %d dispatch leases. Retried %d runs and %d ready dispatches.', ...$counts));
         if ($queueFailures > 0) {
-            $this->error("Could not queue {$queueFailures} recoveries. Their expired leases can be recovered again.");
+            $this->error("Could not queue {$queueFailures} recoveries. They remain eligible for later recovery.");
 
             return self::FAILURE;
         }
@@ -91,13 +124,16 @@ final class RecoverOfficeRuns extends Command
 
     private function dispatch(
         OfficeDatabase $db, Dispatcher $bus, ResumeOfficeRun|DispatchApprovedCommand $job,
-        Builder $restore, object $row, string $state, int &$failures,
+        int &$failures, ?Builder $restore = null, ?object $row = null, ?string $state = null,
     ): void {
         $db->afterCommit(static function () use ($bus, $job, $restore, $row, $state, &$failures): void {
             try {
                 $bus->dispatch($job);
             } catch (Throwable) {
                 $failures++;
+                if ($restore === null || $row === null) {
+                    return;
+                }
                 // A concurrent claimant may have taken the work since the transaction committed.
                 $restore->update([
                     'state' => $state,
@@ -108,9 +144,9 @@ final class RecoverOfficeRuns extends Command
         });
     }
 
-    private function candidates(OfficeDatabase $db, Builder $query, int $limit, string $id): Builder
+    private function candidates(OfficeDatabase $db, Builder $query, int $limit, string $id, string $order = 'lease_until'): Builder
     {
-        $candidates = (clone $query)->orderBy('lease_until')->orderBy($id)->limit($limit);
+        $candidates = (clone $query)->orderBy($order)->orderBy($id)->limit($limit);
 
         return $db->driver() === 'pgsql' ? $candidates->lock('for update skip locked') : $candidates;
     }
