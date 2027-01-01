@@ -87,7 +87,7 @@ final readonly class ChatWorkspace
         if ($retentionSeconds < 1 || $revision === '' || mb_strlen($revision) > 128) {
             throw OfficeException::invalidInput();
         }
-        if ($resourceId !== null && (! Str::isUuid($resourceId) || strtolower($resourceId) !== $resourceId)) {
+        if ($resourceId !== null && ! $this->isValidBoundedToken($resourceId, 255)) {
             throw OfficeException::invalidInput();
         }
         $cleanTitle = $title !== null ? mb_substr(trim(strip_tags($title)), 0, 160) : null;
@@ -103,7 +103,7 @@ final readonly class ChatWorkspace
             if (! $hasMemory && ($resourceId !== null || $clientRequestId !== null)) {
                 throw OfficeException::preconditionFailed();
             }
-            if ($resourceId !== null && ! $this->canRead([$resourceId], $this->accessible($context, [$resourceId]))) {
+            if ($resourceId !== null && $this->resources->findAccessible($context, $resourceId)?->resourceId !== $resourceId) {
                 throw OfficeException::resourceUnavailable();
             }
             $now = $this->db->clockNow($this->clock);
@@ -223,7 +223,7 @@ final readonly class ChatWorkspace
         if ($cursor !== null && (! Str::isUuid($cursor) || $cursor !== strtolower($cursor))) {
             throw OfficeException::invalidInput();
         }
-        if ($resourceId !== null && (! Str::isUuid($resourceId) || $resourceId !== strtolower($resourceId))) {
+        if ($resourceId !== null && ! $this->isValidBoundedToken($resourceId, 255)) {
             throw OfficeException::invalidInput();
         }
         if ($state !== null && ! in_array($state, ['active', 'archived'], true)) {

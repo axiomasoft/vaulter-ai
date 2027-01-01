@@ -115,7 +115,9 @@ final readonly class ChatWorkspaceController
         try {
             $context = $this->context($request, $resolver);
             $cursor = $request->query('cursor');
-            $resourceId = $request->query('resource_id');
+            // TrimStrings removes significant whitespace and trailing NULs from the query bag.
+            parse_str($request->server->getString('QUERY_STRING'), $query);
+            $resourceId = $query['resource_id'] ?? null;
             $state = $request->query('state');
             if (($cursor !== null && ! is_string($cursor))
                 || ($resourceId !== null && ! is_string($resourceId))
