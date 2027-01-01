@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Workspace;
 
 use Illuminate\Contracts\Bus\Dispatcher;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
@@ -31,6 +32,7 @@ use Vaulter\Ai\Core\Persistence\RunControls;
 use Vaulter\Ai\Core\Persistence\RunRetention;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
+use WeakMap;
 
 final readonly class ChatWorkspace
 {
@@ -48,6 +50,9 @@ final readonly class ChatWorkspace
 
     private const int MAX_SELECTION_ITEMS = 20;
 
+    /** @var WeakMap<Connection, array<string, bool>> */
+    private WeakMap $schemaChecks;
+
     public function __construct(
         private OfficeDatabase $db,
         private Runs $runs,
@@ -60,7 +65,9 @@ final readonly class ChatWorkspace
         private ?ChatEventWakeup $wakeup = null,
         private ?OwnerRoutes $routes = null,
         private ?RunControls $controls = null,
-    ) {}
+    ) {
+        $this->schemaChecks = new WeakMap;
+    }
 
     /** Host entry point for opening a chat in an already authenticated workspace. */
     public function open(
@@ -947,6 +954,7 @@ final readonly class ChatWorkspace
             $allScopeIds = array_values(array_unique($allScopeIds));
             $allowed = $this->accessible($context, $allScopeIds);
 
+            $hasMemory = $this->hasMemoryColumns();
             $completedAssistantRuns = [];
             foreach ($rows->reverse() as $row) {
                 $scope = $this->storedScope($row);
@@ -970,7 +978,7 @@ final readonly class ChatWorkspace
                 if ($decoded['selection'] !== null) {
                     $item['selection'] = $decoded['selection'];
                 }
-                if ($this->hasMemoryColumns()) {
+                if ($hasMemory) {
                     $rawProp = QueryRecord::raw($row, 'proposal_json');
                     if ($rawProp !== null) {
                         $item['proposal'] = is_string($rawProp) ? json_decode($rawProp, true) : $rawProp;
@@ -1098,7 +1106,6 @@ final readonly class ChatWorkspace
                 ];
             }
 
-            $hasMemory = $this->hasMemoryColumns();
             $selectedProvider = $hasMemory ? QueryRecord::nullableString($session, 'selected_provider') : null;
             $effectiveConnection = $this->sessionProviderConnection($profile, $selectedProvider);
             $provider = $effectiveConnection !== null && $this->secretStore !== null
@@ -1556,17 +1563,29 @@ final readonly class ChatWorkspace
 
     private function hasMemoryColumns(): bool
     {
-        return $this->db->connection()->getSchemaBuilder()->hasColumn($this->db->table('ai_chat_sessions'), 'resource_id');
+        return $this->hasChatSchema('ai_chat_sessions', 'resource_id');
     }
 
     private function hasRulesTable(): bool
     {
-        return $this->db->connection()->getSchemaBuilder()->hasTable($this->db->table('ai_chat_rules'));
+        return $this->hasChatSchema('ai_chat_rules');
     }
 
     private function hasSummariesTable(): bool
     {
-        return $this->db->connection()->getSchemaBuilder()->hasTable($this->db->table('ai_chat_summaries'));
+        return $this->hasChatSchema('ai_chat_summaries');
+    }
+
+    private function hasChatSchema(string $logicalTable, ?string $column = null): bool
+    {
+        $connection = $this->db->connection();
+        $table = $this->db->table($logicalTable);
+        $key = $connection->getTablePrefix().$table.'.'.$column;
+        $this->schemaChecks[$connection] ??= [];
+
+        return $this->schemaChecks[$connection][$key] ??= $column === null
+            ? $connection->getSchemaBuilder()->hasTable($table)
+            : $connection->getSchemaBuilder()->hasColumn($table, $column);
     }
 
     /** @return list<array{rule_id:string, body:string, pinned:bool, updated_at:mixed}> */
