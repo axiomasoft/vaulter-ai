@@ -1,6 +1,7 @@
 import { Extension, type Editor } from '@tiptap/core'
+import { closeHistory } from '@tiptap/pm/history'
 import { DOMSerializer, Slice, type Mark } from '@tiptap/pm/model'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { Mapping } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { normalizeChatSelection, type ChatEventSubscription } from '../api/client'
@@ -256,6 +257,38 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
       internal.activeRunId = null
     }
 
+    const restoreInitialSlice = (editor: Editor, tr: Transaction) => {
+      const internal = getInternal()
+      if (!internal.insertMode || !internal.initialSlice || editor.isDestroyed) return null
+      const range = internal.streamContent?.getMappedRange() ?? this.storage.generatedRange
+      if (!range) return null
+
+      const docSize = tr.doc.content.size
+      const from = Math.max(0, Math.min(docSize, range.from))
+      const to = Math.max(from, Math.min(docSize, range.to))
+      const generated = tr.doc.slice(from, to)
+      if (generated.eq(internal.initialSlice)) return null
+      tr.replace(from, to, internal.initialSlice)
+        .setMeta('addToHistory', false)
+        .setMeta(PREVIEW_META, Date.now())
+      const restoredTo = Math.max(from, Math.min(tr.doc.content.size, to + (tr.doc.content.size - docSize)))
+      return { from, to: restoredTo, generated }
+    }
+
+    const commitInsertToHistory = (editor: Editor) => {
+      if (editor.isDestroyed) return false
+      const restore = editor.state.tr
+      const result = restoreInitialSlice(editor, restore)
+      if (!result) return false
+      // History must see the original document before recording the replacement.
+      editor.view.dispatch(restore)
+      const { from, to, generated } = result
+      editor.view.dispatch(closeHistory(editor.state.tr.replace(from, to, generated))
+        .setMeta('addToHistory', true)
+        .setMeta(PREVIEW_META, Date.now()))
+      return true
+    }
+
     const runAiTextCommand = (
       editor: Editor,
       action: VaulterAiAction,
@@ -371,6 +404,9 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
         this.storage.isStreaming = false
         this.storage.state = shouldAutoAccept ? 'idle' : 'preview'
         if (shouldAutoAccept) {
+          commitInsertToHistory(editor)
+          cleanupTransport(internal)
+          this.storage.generatedRange = null
           internal.initialSlice = null
           internal.initialRange = null
         }
@@ -387,12 +423,17 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
       const handleError = (err: unknown) => {
         if (abortController.signal.aborted) return
         const error = err instanceof Error ? err : new Error(String(err))
-        streamContent?.destroy()
-        internal.streamContent = null
+        const restore = editor.isDestroyed ? null : editor.state.tr
+        if (restore) restoreInitialSlice(editor, restore)
+        cleanupTransport(internal)
+        internal.initialSlice = null
+        internal.initialRange = null
+        this.storage.response = null
         this.storage.state = 'error'
         this.storage.isStreaming = false
         this.storage.error = error
         this.storage.generatedRange = null
+        if (restore) editor.view.dispatch(restore.setMeta(PREVIEW_META, Date.now()))
         this.options.onError?.({ action, error })
       }
 
@@ -613,17 +654,20 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
           }
         }
 
+        if (!dispatch) return true
         const acceptedAction = this.storage.action
         const acceptedResponse = this.storage.response
+        this.storage.state = 'idle'
+        this.storage.isStreaming = false
+        if (internal.insertMode && commitInsertToHistory(editor)) {
+          // The two history transactions supersede the command's original transaction.
+          tr.setMeta('preventDispatch', true)
+        }
+        cleanupTransport(internal)
         internal.initialSlice = null
         internal.initialRange = null
         this.storage.generatedRange = null
-        this.storage.state = 'idle'
-        this.storage.isStreaming = false
-
-        if (dispatch) {
-          tr.setMeta(PREVIEW_META, Date.now())
-        }
+        tr.setMeta(PREVIEW_META, Date.now())
         this.options.onAccept?.({ action: acceptedAction, response: acceptedResponse })
         return true
       },
@@ -631,19 +675,10 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
       aiReject: (_rejectOptions?: VaulterAiRejectOptions) => ({ editor, tr, dispatch }) => {
         const internal = getInternal()
         const rejectedAction = this.storage.action
+        if (!dispatch) return true
+        restoreInitialSlice(editor, tr)
         cleanupTransport(internal)
-
-        if (dispatch && internal.insertMode && internal.initialSlice && this.storage.generatedRange) {
-          const docSize = editor.state.doc.content.size
-          const from = Math.max(0, Math.min(docSize, this.storage.generatedRange.from))
-          const to = Math.max(from, Math.min(docSize, this.storage.generatedRange.to))
-          tr.replace(from, to, internal.initialSlice)
-          tr.setMeta(PREVIEW_META, Date.now())
-          tr.setMeta('addToHistory', false)
-        } else if (dispatch) {
-          tr.setMeta(PREVIEW_META, Date.now())
-          tr.setMeta('addToHistory', false)
-        }
+        tr.setMeta(PREVIEW_META, Date.now()).setMeta('addToHistory', false)
 
         internal.initialSlice = null
         internal.initialRange = null
@@ -683,9 +718,17 @@ export const VaulterAiCommands = Extension.create<VaulterAiCommandsOptions, Vaul
         return true
       },
 
-      aiAbort: () => () => {
+      aiAbort: () => ({ editor, tr, dispatch }) => {
+        if (!dispatch) return true
         const internal = getInternal()
+        restoreInitialSlice(editor, tr)
         cleanupTransport(internal)
+        tr.setMeta(PREVIEW_META, Date.now()).setMeta('addToHistory', false)
+        internal.initialSlice = null
+        internal.initialRange = null
+        this.storage.generatedRange = null
+        this.storage.response = null
+        this.storage.error = null
         this.storage.state = 'idle'
         this.storage.isStreaming = false
         return true
