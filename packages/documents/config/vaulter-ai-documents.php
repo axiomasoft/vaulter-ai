@@ -15,6 +15,7 @@ return [
     ],
     'review_mirror' => [
         'enabled' => env('VAULTER_AI_REVIEW_MIRROR', false),
+        // Deprecated. Switch to 'enabled' with ProposalMirrorPort before the next major release.
         'legacy' => env('VAULTER_AI_REVIEW_LEGACY', false),
     ],
     'projection' => [

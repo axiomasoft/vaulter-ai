@@ -201,7 +201,14 @@ authoritative direct reads enabled. Keep the reader profile in published mode.
 | `read.live_fallback_on_lag` | `VAULTER_AI_DOCUMENTS_LIVE_FALLBACK_ON_LAG` | `false` | When the projection lags behind the working state or `after_receipt`, read the live document (authorized) instead of failing with `projection_pending` |
 | `read.snippet_max_chars` | — | 140 | Search snippet length |
 | `read.default_outline_limit` | — | 20 | Outline entries per read |
+| `review_mirror.enabled` | `VAULTER_AI_REVIEW_MIRROR` | `false` | Mirror proposals through Editor Pro Review's `ProposalMirrorPort`. Takes precedence over legacy mode. |
+| `review_mirror.legacy` | `VAULTER_AI_REVIEW_LEGACY` | `false` | **Deprecated**. The direct suggestion bridge will be removed in the next major release. |
 | `projection.auto_index` | `VAULTER_AI_DOCUMENTS_AUTO_INDEX` | `true` | Index text automatically on Vaulter Documents events |
+
+To migrate, run the AI and Editor Pro Review migrations, set
+`VAULTER_AI_REVIEW_MIRROR=true`, and remove `VAULTER_AI_REVIEW_LEGACY`.
+Run `php artisan vaulter-ai:review-reconcile --tenant=<id> --backfill`
+for each tenant to attach existing suggestions.
 
 Rebuild projections with
 `php artisan vaulter-ai:documents:rebuild-text-index <drive> [--node=] [--tenant=] [--project=]`.
