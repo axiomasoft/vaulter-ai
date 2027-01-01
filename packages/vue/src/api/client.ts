@@ -266,7 +266,9 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     return command
   }
 
-  async function requestAbsoluteJson<T>(fullUrl: string, init: RequestInit = {}): Promise<T> {
+  type WorkspaceRequestInit = RequestInit & { allowNoContent?: boolean }
+
+  async function requestAbsoluteJson<T>(fullUrl: string, { allowNoContent, ...init }: WorkspaceRequestInit = {}): Promise<T> {
     if (typeof fetchFn !== 'function') {
       throw new OfficeWorkspaceApiError('Fetch API is unavailable in this environment.', 0, 'temporarily_unavailable', true, 'retry')
     }
@@ -278,6 +280,9 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     }
     if (init.body !== undefined) {
       headers['Content-Type'] = 'application/json'
+    }
+    const method = (init.method ?? 'GET').toUpperCase()
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       const csrf = globalThis.document?.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
       if (csrf && !Object.keys(headers).some(name => ['x-csrf-token', 'x-xsrf-token'].includes(name.toLowerCase()))) {
         headers['X-CSRF-TOKEN'] = csrf
@@ -292,6 +297,8 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
         ...(init.headers as Record<string, string> | undefined),
       },
     })
+
+    if (allowNoContent && response.status === 204) return undefined as T
 
     const rawText = await response.text()
     let parsed: unknown = null
@@ -319,7 +326,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     return (parsed as { data: T }).data
   }
 
-  async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function requestJson<T>(path: string, init: WorkspaceRequestInit = {}): Promise<T> {
     return requestAbsoluteJson<T>(`${rootPath}${path}`, init)
   }
 
@@ -464,7 +471,8 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     async deleteChatRule(sessionId: string, ruleId: string): Promise<void> {
       await requestJson<unknown>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules/${encodeURIComponent(ruleId)}`, {
         method: 'DELETE',
-      }).catch(() => undefined)
+        allowNoContent: true,
+      })
     },
 
     async confirmChatProposal(sessionId: string, proposalId: string, input: { applied_revision_id: string; applied_block_id?: string | null; command_id?: string | null }) {
