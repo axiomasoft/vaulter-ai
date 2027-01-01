@@ -341,3 +341,33 @@ test('AI01 host-capabilities fixture published case excludes documents without a
         ->and($publishedCase['has_published_revision'])->toBeFalse()
         ->and($publishedCase['expected_commands'])->toBe([]);
 });
+
+test('protected projected, published and live outlines agree when a hidden heading closes the previous section', function (): void {
+    $fixture = new PublicationFixture;
+    $working = $fixture->working;
+    Config::set('vaulter-ai.content_protection.rules', [
+        ['mode' => 'hidden', 'attribute' => 'blockId', 'values' => ['h-42', 'h-claims']],
+    ]);
+    $outline = static function (CallContext $context, ?string $query = null) use ($working): array {
+        $response = $working->call(OfficeOperation::Read, [
+            'selector' => (object) ['kind' => 'text_outline', ...($query === null ? [] : ['query' => $query])],
+        ], $context);
+        expect($response->ok)->toBeTrue();
+
+        return array_column($response->result->data->blocks, 'path', 'block_id');
+    };
+
+    $expected = ['h-calc' => ['Расчёты'], 'p42' => ['Расчёты'], 'h-71' => ['7.1'], 'p71' => ['7.1']];
+    foreach ([$working->context, $fixture->reader] as $context) {
+        expect($outline($context))->toBe($expected)
+            ->and($outline($context, 'оплаты'))->toBe([])
+            ->and($outline($context, 'Расчёты working'))->toBe(['p42' => ['Расчёты']])
+            ->and(publicationRead($context, $working->node->id)->toJson())->not->toContain('оплаты');
+    }
+
+    Config::set('vaulter-ai-documents.read.live_fallback_on_lag', true);
+    Config::set('vaulter-ai-documents.projection.auto_index', false);
+    $fixture->draft();
+    expect($outline($working->context))->toBe($expected)
+        ->and($outline($working->context, 'оплаты'))->toBe([]);
+});

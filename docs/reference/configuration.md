@@ -188,7 +188,7 @@ authoritative direct reads enabled. Keep the reader profile in published mode.
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
-| `projector_version` | — | 1 | Version of the text projection; bump to force a rebuild |
+| `projector_version` | — | 2 | Minimum text projection version. Increase it to rebuild on the next indexing pass. |
 | `default_tenant_id` | `VAULTER_AI_DOCUMENTS_DEFAULT_TENANT_ID` | — | Tenant for projections built outside a request |
 | `default_project_scope` | `VAULTER_AI_DOCUMENTS_DEFAULT_PROJECT_SCOPE` | `default` | Project scope for the same |
 | `read.live_fallback_on_lag` | `VAULTER_AI_DOCUMENTS_LIVE_FALLBACK_ON_LAG` | `false` | When the projection lags behind the working state or `after_receipt`, read the live document (authorized) instead of failing with `projection_pending` |

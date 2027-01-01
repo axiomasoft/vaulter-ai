@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Documents\Writing;
 
+use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Documents\Content\TipTap\BlockIdentity;
@@ -219,9 +220,9 @@ final class TextReplacement
      * @param  Node  $document
      * @return list<string>
      */
-    public static function sectionPathFor(array $document, string $blockId): array
+    public static function sectionPathFor(array $document, string $blockId, ?ContentProtectionPolicy $policy = null): array
     {
-        foreach ((new RichTextBlockExtractor)->extract($document) as $extracted) {
+        foreach ((new RichTextBlockExtractor)->extract($document, $policy) as $extracted) {
             if ($extracted->blockId === $blockId) {
                 return $extracted->headingPath;
             }

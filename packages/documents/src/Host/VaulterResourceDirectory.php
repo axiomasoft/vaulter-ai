@@ -10,9 +10,11 @@ use Throwable;
 use Vaulter\Ai\Core\Contracts\PublicationDirectory;
 use Vaulter\Ai\Core\Contracts\PublicationVisibilityPolicy;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Documents\Contracts\DocumentScopeResolver;
+use Vaulter\Ai\Documents\Projection\RichTextBlockExtractor;
 use Vaulter\Ai\Documents\Projection\TextProjectionReader;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\DocumentsManager;
@@ -84,6 +86,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
             return array_values($found);
         }
+        $protection = ContentProtectionPolicy::resolve($context);
         $trimmed = trim($query);
         $isPgsql = $this->vaulterDb->driver() === 'pgsql';
         $searchTextProjection = $resourceType === null || $resourceType === ResourceType::Text;
@@ -122,6 +125,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                     tenantKey: $scope['tenant_id'],
                     projectScope: $scope['project_scope'],
                     query: $trimmed,
+                    includeMatches: $protection->hiddenTypes === [] && $protection->hiddenAttributes === [],
                 ) as $hit) {
                     if ($hit['node_id'] !== null) {
                         $provenanceByNode[(string) $hit['node_id']] = $hit;
@@ -161,8 +165,8 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                     if ($entry === null || ($resourceType !== null && $entry->resourceType !== $resourceType)) {
                         continue;
                     }
-                    $enriched = $this->withEntryMetadata($entry, $hit['publication_state'], $hit['matches']);
-                    if (! $this->allowsPublication($context, $enriched, $hit['publication_state'])) {
+                    $enriched = $this->withEntryMetadata($acting, $context, $query, $entry, $hit['publication_state'], $hit);
+                    if ($enriched === null || ! $this->allowsPublication($context, $enriched, $hit['publication_state'])) {
                         continue;
                     }
                     $found[$enriched->resourceId] = $enriched;
@@ -175,6 +179,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                     acting: $acting,
                     context: $context,
                     scope: $scope,
+                    query: $query,
                     queryLower: $needsUnicodeFallback ? mb_strtolower($trimmed) : null,
                     resourceType: $resourceType,
                     maxCandidates: $maxCandidates,
@@ -188,7 +193,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
             // 3. Rare pre-migration projection heads without node_id only.
             if ($legacyByDoc !== []) {
-                $this->collectLegacyDocMatches($acting, $context, $resourceType, $maxCandidates, $legacyByDoc, $found);
+                $this->collectLegacyDocMatches($acting, $context, $query, $resourceType, $maxCandidates, $legacyByDoc, $found);
                 if (count($found) >= $maxCandidates) {
                     return array_values($found);
                 }
@@ -362,7 +367,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                 }
             }
 
-            $this->appendFilteredEntries($context, $scope, $pageEntries, $provenanceByNode, $maxCandidates, $found);
+            $this->appendFilteredEntries($acting, $context, $query, $scope, $pageEntries, $provenanceByNode, $maxCandidates, $found);
             if (count($found) >= $maxCandidates) {
                 return;
             }
@@ -379,6 +384,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         DriveHandle $acting,
         CallContext $context,
         array $scope,
+        string $query,
         ?string $queryLower,
         ?ResourceType $resourceType,
         int $maxCandidates,
@@ -413,7 +419,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                 }
             }
 
-            $this->appendFilteredEntries($context, $scope, $candidates, $provenanceByNode, $maxCandidates, $found);
+            $this->appendFilteredEntries($acting, $context, $query, $scope, $candidates, $provenanceByNode, $maxCandidates, $found);
             if (count($found) >= $maxCandidates) {
                 return;
             }
@@ -428,7 +434,9 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
      * @param  array<string, ResourceEntry>  $found
      */
     private function appendFilteredEntries(
+        DriveHandle $acting,
         CallContext $context,
+        string $query,
         array $scope,
         array $entries,
         array $provenanceByNode,
@@ -453,15 +461,14 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         foreach ($entries as $entry) {
             $prov = $provenanceByNode[$entry->resourceId] ?? null;
             $pubState = $prov['publication_state'] ?? ($heads[$entry->resourceId]['publication_state'] ?? 'published');
-            $matches = $prov['matches'] ?? [];
 
-            $enriched = $this->withEntryMetadata($entry, $entry->resourceType === ResourceType::Text ? $pubState : null, $matches);
-            if (! $this->allowsPublication($context, $enriched, $pubState)) {
+            $enriched = $this->withEntryMetadata($acting, $context, $query, $entry, $entry->resourceType === ResourceType::Text ? $pubState : null, $prov);
+            if ($enriched === null || ! $this->allowsPublication($context, $enriched, $pubState)) {
                 continue;
             }
 
             $existing = $found[$enriched->resourceId] ?? null;
-            if ($existing !== null && ! isset($existing->metadata['search_matches']) && $matches !== []) {
+            if ($existing !== null && ! isset($existing->metadata['search_matches']) && isset($enriched->metadata['search_matches'])) {
                 $found[$enriched->resourceId] = $enriched;
             } elseif ($existing === null) {
                 $found[$enriched->resourceId] = $enriched;
@@ -479,6 +486,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
     private function collectLegacyDocMatches(
         DriveHandle $acting,
         CallContext $context,
+        string $query,
         ?ResourceType $resourceType,
         int $maxCandidates,
         array $legacyByDoc,
@@ -502,8 +510,8 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                 if (! self::currentHit($node, $hit)) {
                     continue;
                 }
-                $enriched = $this->withEntryMetadata($entry, $hit['publication_state'], $hit['matches']);
-                if ($this->allowsPublication($context, $enriched, $hit['publication_state'])) {
+                $enriched = $this->withEntryMetadata($acting, $context, $query, $entry, $hit['publication_state'], $hit);
+                if ($enriched !== null && $this->allowsPublication($context, $enriched, $hit['publication_state'])) {
                     $found[$enriched->resourceId] = $enriched;
                     if (count($found) >= $maxCandidates) {
                         return;
@@ -542,10 +550,37 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
     }
 
     /**
-     * @param  list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>  $matches
+     * @param  array{generation:int,position:int,matches:list<array<string,mixed>>}|null  $hit
      */
-    private function withEntryMetadata(ResourceEntry $entry, ?string $publicationState, array $matches = []): ResourceEntry
-    {
+    private function withEntryMetadata(
+        DriveHandle $acting,
+        CallContext $context,
+        string $query,
+        ResourceEntry $entry,
+        ?string $publicationState,
+        ?array $hit,
+    ): ?ResourceEntry {
+        $matches = $hit['matches'] ?? [];
+        if ($hit !== null) {
+            $policy = ContentProtectionPolicy::resolve($context, $entry);
+            if ($policy->hiddenTypes !== [] || $policy->hiddenAttributes !== []) {
+                // Recheck the authorized snapshot before the citation cap, including ancestor rules.
+                try {
+                    $snapshot = $this->documents->in($acting)->content($entry->resourceId);
+                } catch (Throwable) {
+                    return null;
+                }
+                if ($snapshot->epoch !== $hit['generation'] || $snapshot->stateVersion !== $hit['position']) {
+                    return null;
+                }
+                $blocks = (new RichTextBlockExtractor)->extract($snapshot->content->toArray(), $policy);
+                $matches = $this->projection->publishedMatches($blocks, $query);
+                if ($matches === [] && mb_stripos($entry->title, trim($query)) === false) {
+                    return null;
+                }
+            }
+        }
+
         if ($publicationState === null && $matches === []) {
             return $entry;
         }

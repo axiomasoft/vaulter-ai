@@ -112,7 +112,7 @@ final readonly class PublishedText
         }
         $query = trim($query ?? '');
         if ($query !== '') {
-            $matches = $this->projection->publishedMatches($this->blocks($context, $content), $query);
+            $matches = $this->projection->publishedMatches($this->blocks($context, $content, $entry), $query);
             if ($matches === [] && mb_stripos($copy->title, $query) === false) {
                 return null;
             }
@@ -129,37 +129,10 @@ final readonly class PublishedText
      * @param  array<string,mixed>  $document
      * @return list<ExtractedTextBlock>
      */
-    public function blocks(CallContext $context, array $document): array
+    public function blocks(CallContext $context, array $document, ?ResourceEntry $entry = null): array
     {
-        $protection = ContentProtectionPolicy::resolve($context);
+        $protection = ContentProtectionPolicy::resolve($context, $entry);
 
-        return $this->extractor->extract($protection->isEmpty() ? $document : self::visibleTree($document, $protection));
-    }
-
-    /**
-     * Remove hidden headings before computing paths, search text or ordinals.
-     *
-     * @param  array<string,mixed>  $node
-     * @return array<string,mixed>
-     */
-    private static function visibleTree(array $node, ContentProtectionPolicy $policy): array
-    {
-        if (! $policy->canReadNode($node)) {
-            return [];
-        }
-        if (is_array($node['content'] ?? null)) {
-            $visible = [];
-            foreach ($node['content'] as $child) {
-                if (is_array($child)) {
-                    $filtered = self::visibleTree(array_filter($child, is_string(...), ARRAY_FILTER_USE_KEY), $policy);
-                    if ($filtered !== []) {
-                        $visible[] = $filtered;
-                    }
-                }
-            }
-            $node['content'] = $visible;
-        }
-
-        return $node;
+        return $this->extractor->extract($protection->isEmpty() ? $document : RichTextBlockExtractor::visibleTree($document, $protection));
     }
 }

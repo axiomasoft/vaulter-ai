@@ -22,6 +22,8 @@ use Vaulter\Database\VaulterDatabase;
  */
 final readonly class TextProjectionReader
 {
+    private const string PG_MATCH = "to_tsvector('simple'::regconfig, b.search_text) @@ plainto_tsquery('simple'::regconfig, ?)";
+
     public function __construct(
         private VaulterDatabase $database,
         private DatabaseOptions $vaulterDbOptions,
@@ -128,6 +130,8 @@ final readonly class TextProjectionReader
     /**
      * Read outline / keyword-filtered entries bound to one published (generation, build_id) snapshot.
      *
+     * @param  array<string,true>  $hiddenIds
+     * @param  array<string,list<string>>  $visiblePaths
      * @return array{marker: Marker, build_id: string, blocks: list<array{block_id: string, path: list<string>, snippet: string, ordinal: int}>, truncated: bool, next_cursor: ?string}|null
      */
     public function readOutline(
@@ -139,6 +143,8 @@ final readonly class TextProjectionReader
         ?string $query,
         int $limit,
         ?string $cursor,
+        array $hiddenIds = [],
+        array $visiblePaths = [],
     ): ?array {
         $queryString = $query ?? '';
         $cursorData = null;
@@ -186,7 +192,7 @@ final readonly class TextProjectionReader
         // between a separate head() check and block query cannot silently return an empty page.
         $builder = $this->database->connection()
             ->table($headsTable.' as h')
-            ->leftJoin($blocksTable.' as b', static function (JoinClause $join) use ($afterOrdinal, $trimmedQuery, $driver): void {
+            ->leftJoin($blocksTable.' as b', static function (JoinClause $join) use ($afterOrdinal, $trimmedQuery, $driver, $hiddenIds): void {
                 $join->on('b.tenant_id', '=', 'h.tenant_id')
                     ->on('b.project_scope', '=', 'h.project_scope')
                     ->on('b.document_id', '=', 'h.document_id')
@@ -194,8 +200,10 @@ final readonly class TextProjectionReader
                     ->on('b.build_id', '=', 'h.build_id')
                     ->where('b.ordinal', '>', $afterOrdinal);
 
-                if ($trimmedQuery !== '' && $driver === 'pgsql') {
-                    $join->whereRaw("to_tsvector('simple'::regconfig, b.search_text) @@ plainto_tsquery('simple'::regconfig, ?)", [$trimmedQuery]);
+                if ($hiddenIds !== []) {
+                    $join->whereNotIn('b.block_id', array_keys($hiddenIds));
+                } elseif ($trimmedQuery !== '' && $driver === 'pgsql') {
+                    $join->whereRaw(self::PG_MATCH, [$trimmedQuery]);
                 }
             })
             ->where('h.tenant_id', $tenantKey)
@@ -211,11 +219,12 @@ final readonly class TextProjectionReader
             'b.ordinal',
             'b.node_kind',
             'b.heading_path',
+            'b.heading_block_ids',
             'b.search_text',
             'b.formatted_node',
         ];
 
-        $rows = ($trimmedQuery !== '' && $driver !== 'pgsql')
+        $rows = ($trimmedQuery !== '' && ($driver !== 'pgsql' || $hiddenIds !== []))
             ? $builder->get($cols)
             : $builder->limit($limit + 1)->get($cols);
 
@@ -240,8 +249,14 @@ final readonly class TextProjectionReader
             if (QueryRecord::raw($row, 'block_id') === null) {
                 continue;
             }
-            if ($trimmedQuery !== '' && $driver !== 'pgsql') {
-                $searchLower = mb_strtolower(QueryRecord::str($row, 'search_text'));
+            $entry = null;
+            if ($trimmedQuery !== '' && ($driver !== 'pgsql' || $hiddenIds !== [])) {
+                if ($hiddenIds !== []) {
+                    $entry = $this->formatOutlineEntry($row, $hiddenIds, $visiblePaths, $visibleText);
+                    $searchLower = mb_strtolower($visibleText);
+                } else {
+                    $searchLower = mb_strtolower(QueryRecord::str($row, 'search_text'));
+                }
                 if (! $this->matchesAllTerms($searchLower, $terms)) {
                     continue;
                 }
@@ -250,7 +265,7 @@ final readonly class TextProjectionReader
                 $hasMore = true;
                 break;
             }
-            $entries[] = $this->formatOutlineEntry($row);
+            $entries[] = $entry ?? $this->formatOutlineEntry($row, $hiddenIds, $visiblePaths);
             $lastOrdinal = QueryRecord::int($row, 'ordinal');
         }
 
@@ -359,6 +374,7 @@ final readonly class TextProjectionReader
         string $query,
         ?int $limit = null,
         int $maxMatchesPerDoc = 3,
+        bool $includeMatches = true,
     ): array {
         $trimmed = trim($query);
         if ($trimmed === '') {
@@ -403,7 +419,7 @@ final readonly class TextProjectionReader
 
         $isPgsql = $this->database->driver() === 'pgsql';
         if ($isPgsql) {
-            $builder->whereRaw("to_tsvector('simple'::regconfig, b.search_text) @@ plainto_tsquery('simple'::regconfig, ?)", [$trimmed]);
+            $builder->whereRaw(self::PG_MATCH, [$trimmed]);
             if ($limit !== null) {
                 $builder->limit(max(1, $limit) * max(1, $maxMatchesPerDoc) * 4);
             }
@@ -426,7 +442,7 @@ final readonly class TextProjectionReader
         $cap = max(1, $maxMatchesPerDoc);
 
         foreach ($rows as $row) {
-            if (! $isPgsql && ! $this->matchesAllTerms(mb_strtolower(QueryRecord::str($row, 'search_text')), $terms)) {
+            if (! $isPgsql && ! $this->matchesSearchTerms(QueryRecord::str($row, 'search_text'), $terms)) {
                 continue;
             }
 
@@ -455,7 +471,7 @@ final readonly class TextProjectionReader
                 ];
             }
 
-            if (count($grouped[$docKey]['matches']) >= $cap) {
+            if (! $includeMatches || count($grouped[$docKey]['matches']) >= $cap) {
                 continue;
             }
 
@@ -476,9 +492,14 @@ final readonly class TextProjectionReader
     }
 
     /**
+     * @param  array<string,true>  $hiddenIds
+     * @param  array<string,list<string>>  $visiblePaths
+     *
+     * @param-out string $visibleText
+     *
      * @return array{block_id: string, path: list<string>, snippet: string, ordinal: int}
      */
-    private function formatOutlineEntry(object $row): array
+    private function formatOutlineEntry(object $row, array $hiddenIds = [], array $visiblePaths = [], ?string &$visibleText = null): array
     {
         $headingRaw = json_decode(QueryRecord::str($row, 'heading_path', '[]'), true, 512, JSON_THROW_ON_ERROR);
         $path = [];
@@ -500,12 +521,19 @@ final readonly class TextProjectionReader
             }
         }
 
-        $fallbackSearch = QueryRecord::str($row, 'search_text');
+        if ($hiddenIds !== []) {
+            $ids = json_decode(QueryRecord::str($row, 'heading_block_ids', '[]'), true);
+            $ids = is_array($ids) && array_is_list($ids) ? $ids : [];
+            $path = count($ids) === count($path) && in_array(null, $ids, true) && isset($hiddenIds[''])
+                ? ($visiblePaths[QueryRecord::str($row, 'block_id')] ?? [])
+                : RichTextBlockExtractor::visiblePath($path, $ids, $hiddenIds);
+        }
+        $visibleText = trim(implode(' ', [...$path, $plain]));
 
         return [
             'block_id' => QueryRecord::str($row, 'block_id'),
             'path' => $path,
-            'snippet' => $this->buildSnippet($plain !== '' ? $plain : $fallbackSearch),
+            'snippet' => $this->buildSnippet($plain !== '' ? $plain : $visibleText),
             'ordinal' => QueryRecord::int($row, 'ordinal'),
         ];
     }
@@ -514,14 +542,33 @@ final readonly class TextProjectionReader
      * Recheck candidate hits against approved blocks, never the mutable working index.
      *
      * @param  list<ExtractedTextBlock>  $blocks
-     * @return list<array<string,mixed>>
+     * @return list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
      */
     public function publishedMatches(array $blocks, string $query): array
     {
+        $query = trim($query);
         $terms = $this->tokenize($query);
+        if ($terms === [] || $blocks === []) {
+            return [];
+        }
+
+        // Reuse the indexed predicate on visible text in one query per snapshot.
+        $isPgsql = $this->database->driver() === 'pgsql';
+        if ($isPgsql) {
+            $rows = $this->database->connection()->query()
+                ->fromRaw('jsonb_array_elements_text(?::jsonb) WITH ORDINALITY AS b(search_text, position)', [
+                    json_encode(array_column($blocks, 'searchText'), JSON_THROW_ON_ERROR),
+                ])
+                ->whereRaw(self::PG_MATCH, [$query])
+                ->orderBy('position')
+                ->limit(3)
+                ->get(['position']);
+            $blocks = $rows->map(static fn (object $row): ExtractedTextBlock => $blocks[QueryRecord::int($row, 'position') - 1]);
+        }
+
         $matches = [];
         foreach ($blocks as $block) {
-            if (! $this->matchesAllTerms(mb_strtolower($block->searchText), $terms)) {
+            if (! $isPgsql && ! $this->matchesSearchTerms($block->searchText, $terms)) {
                 continue;
             }
             $match = [
@@ -540,6 +587,12 @@ final readonly class TextProjectionReader
         }
 
         return $matches;
+    }
+
+    /** @param list<string> $terms */
+    private function matchesSearchTerms(string $text, array $terms): bool
+    {
+        return array_diff($terms, $this->tokenize($text)) === [];
     }
 
     private function buildSnippet(string $text): string

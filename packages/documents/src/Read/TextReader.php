@@ -151,7 +151,7 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
 
             return $this->serveBlocks(
                 $context, $entry->resourceId, $marker, (int) $entry->schemaRevision,
-                $this->published->blocks($context, $document), [], $kind, $selector, $limit, $cursor,
+                $this->published->blocks($context, $document, $entry), $kind, $selector, $limit, $cursor,
             );
         }
 
@@ -168,7 +168,7 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
             throw OfficeException::unsupportedContent('Document type does not support addressable rich text.');
         }
 
-        $loadLiveSnapshotAndBlocks = function () use ($actingDrive, $resource): array {
+        $loadLiveSnapshotAndBlocks = function () use ($actingDrive, $resource, $context): array {
             try {
                 $snapshot = $this->documents->in($actingDrive)->content($resource->resourceId);
             } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
@@ -184,7 +184,7 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
             }
 
             // Validate document block identity invariants on read (never writing).
-            $liveBlocks = $this->extractor->extract($snapshot->content->toArray());
+            $liveBlocks = $this->extractor->extract($snapshot->content->toArray(), ContentProtectionPolicy::resolve($context, $resource));
 
             return [$snapshot, $liveBlocks];
         };
@@ -277,81 +277,52 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
             $query = property_exists($selector, 'query') && is_string($selector->query) ? $selector->query : null;
             $effectiveLimit = $limit ?? $this->defaultOutlineLimit();
             $protection = ContentProtectionPolicy::resolve($context, $resource);
-            $hiddenIds = $protection->isEmpty() ? [] : $this->hiddenBlockIdsForResource($context, $resource, $protection);
+            $snapshot = $protection->isEmpty() ? null : $this->snapshotForResource($context, $resource);
+            $hiddenIds = $snapshot === null ? [] : RichTextBlockExtractor::hiddenBlockIds($snapshot->content->toArray(), $protection);
 
-            $visibleBlocks = [];
-            $pageCursor = $cursor;
-            $latestMarker = null;
-            $truncated = false;
-            $nextCursor = null;
-            $iterations = 0;
-
-            do {
-                $outline = $this->projection->readOutline(
-                    context: $context,
-                    tenantKey: $tenantKey,
-                    projectScope: $projectScope,
-                    documentId: $documentKey,
-                    resourceId: $resource->resourceId,
-                    query: $query,
-                    limit: $effectiveLimit,
-                    cursor: $pageCursor,
-                );
-                if ($outline === null) {
-                    throw OfficeException::projectionPending();
+            $visiblePaths = [];
+            if ($snapshot !== null && isset($hiddenIds[''])) {
+                foreach ($this->extractor->extract($snapshot->content->toArray(), $protection) as $block) {
+                    $visiblePaths[$block->blockId] = $block->headingPath;
                 }
+            }
 
-                $this->assertMarkerSatisfiesReceipt($requiredMarker, $outline['marker']);
-                $latestMarker = $outline['marker'];
-                $truncated = $outline['truncated'];
-                $nextCursor = $outline['next_cursor'];
+            $outline = $this->projection->readOutline(
+                context: $context,
+                tenantKey: $tenantKey,
+                projectScope: $projectScope,
+                documentId: $documentKey,
+                resourceId: $resource->resourceId,
+                query: $query,
+                limit: $effectiveLimit,
+                cursor: $cursor,
+                hiddenIds: $hiddenIds,
+                visiblePaths: $visiblePaths,
+            );
+            // Never apply one revision's hidden IDs to another revision's paths.
+            if ($outline === null || ($snapshot !== null && ! $outline['marker']->equals(new Marker($snapshot->epoch, $snapshot->stateVersion)))) {
+                throw OfficeException::projectionPending();
+            }
 
-                $lastVisibleOrdinal = null;
-                $stoppedMidPage = false;
-                foreach ($outline['blocks'] as $block) {
-                    if ($hiddenIds !== [] && isset($hiddenIds[$block['block_id']])) {
-                        continue;
-                    }
-                    if (count($visibleBlocks) >= $effectiveLimit) {
-                        $stoppedMidPage = true;
-                        break;
-                    }
-                    $visibleBlocks[] = $block;
-                    $lastVisibleOrdinal = $block['ordinal'];
-                }
-                if ($stoppedMidPage && $lastVisibleOrdinal !== null) {
-                    $truncated = true;
-                    $nextCursor = $this->projection->cursorAfter(
-                        $context,
-                        $resource->resourceId,
-                        $query,
-                        $latestMarker,
-                        $outline['build_id'],
-                        $lastVisibleOrdinal,
-                    );
-                }
-
-                $pageCursor = $nextCursor;
-                $iterations++;
-            } while ($hiddenIds !== [] && count($visibleBlocks) < $effectiveLimit && $truncated && $nextCursor !== null && $iterations < 20);
-
+            $this->assertMarkerSatisfiesReceipt($requiredMarker, $outline['marker']);
+            $truncated = $outline['truncated'];
             $blocksData = array_map(
                 static fn (array $b): stdClass => (object) [
                     'block_id' => $b['block_id'],
                     'path' => $b['path'],
                     'snippet' => $b['snippet'],
                 ],
-                $visibleBlocks,
+                $outline['blocks'],
             );
 
             return new ReadPage(
-                marker: $latestMarker,
+                marker: $outline['marker'],
                 data: (object) [
                     'kind' => 'text_outline',
                     'blocks' => $blocksData,
                 ],
                 truncated: $truncated,
-                nextCursor: $nextCursor,
+                nextCursor: $outline['next_cursor'],
                 selectorKind: 'text_outline',
                 schemaRevision: $schemaRevision,
                 completeScope: ! $truncated && $cursor === null,
@@ -383,7 +354,8 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
                 throw OfficeException::resourceUnavailable();
             }
             if ($protection->mayMatchContainers()) {
-                $hiddenIds = $this->hiddenBlockIdsForResource($context, $resource, $protection);
+                $snapshot = $this->snapshotForResource($context, $resource);
+                $hiddenIds = RichTextBlockExtractor::hiddenBlockIds($snapshot->content->toArray(), $protection);
                 if (isset($hiddenIds[$blockId])) {
                     throw OfficeException::resourceUnavailable();
                 }
@@ -435,20 +407,12 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
         $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
         $marker = $position ?? new Marker($snapshot->epoch, $snapshot->stateVersion);
         $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
-        $protection = ContentProtectionPolicy::resolve($context);
-        $hiddenModes = $protection->isEmpty()
-            ? []
-            : array_filter(
-                RichTextBlockExtractor::protectedBlockModes($snapshot->content->toArray(), $protection),
-                static fn (string $mode): bool => $mode === 'hidden',
-            );
 
-        return $this->serveBlocks($context, $snapshot->nodeId, $marker, $snapshot->schemaVersion, $blocks, $hiddenModes, $kind, $selector, $limit, $cursor);
+        return $this->serveBlocks($context, $snapshot->nodeId, $marker, $snapshot->schemaVersion, $blocks, $kind, $selector, $limit, $cursor);
     }
 
     /**
      * @param  list<ExtractedTextBlock>  $blocks
-     * @param  array<string,string>  $hiddenModes
      */
     private function serveBlocks(
         CallContext $context,
@@ -456,7 +420,6 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
         Marker $marker,
         int $schemaVersion,
         array $blocks,
-        array $hiddenModes,
         string $kind,
         stdClass $selector,
         ?int $limit,
@@ -470,9 +433,6 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
 
             $matched = [];
             foreach ($blocks as $block) {
-                if (isset($hiddenModes[$block->blockId])) {
-                    continue;
-                }
                 if ($query !== '') {
                     if ($terms === []) {
                         continue;
@@ -539,9 +499,6 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
         $blockId = property_exists($selector, 'block_id') && is_string($selector->block_id) ? $selector->block_id : '';
         if ($blockId === '') {
             throw OfficeException::invalidInput('text_block.block_id is required.');
-        }
-        if (isset($hiddenModes[$blockId])) {
-            throw OfficeException::resourceUnavailable();
         }
         $target = array_find($blocks, fn ($block): bool => $block->blockId === $blockId);
 
@@ -706,26 +663,6 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
         $items = RichTextBlockExtractor::sanitizedItemsForContext($snapshot->content->toArray(), $protection);
 
         return EditorContextSchema::fromSpecs($nodeSpecs, $markSpecs, $protection, $items);
-    }
-
-    /**
-     * @return array<string, true>
-     */
-    private function hiddenBlockIdsForResource(
-        CallContext $context,
-        ResourceEntry $resource,
-        ContentProtectionPolicy $protection,
-    ): array {
-        $snapshot = $this->snapshotForResource($context, $resource);
-        $modes = RichTextBlockExtractor::protectedBlockModes($snapshot->content->toArray(), $protection);
-        $hidden = [];
-        foreach ($modes as $id => $mode) {
-            if ($mode === 'hidden') {
-                $hidden[$id] = true;
-            }
-        }
-
-        return $hidden;
     }
 
     private function snapshotForResource(CallContext $context, ResourceEntry $resource): DocumentSnapshot
