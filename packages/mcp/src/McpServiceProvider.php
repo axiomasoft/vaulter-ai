@@ -14,6 +14,8 @@ use Illuminate\Support\ServiceProvider;
 use Override;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Mcp\Auth\IntrospectOfficeToken;
+use Vaulter\Ai\Mcp\Auth\OfficeMcpPrincipalResolver;
+use Vaulter\Ai\Mcp\Auth\UnconfiguredOfficeMcpPrincipalResolver;
 use Vaulter\Ai\Mcp\Http\McpHeaders;
 
 /**
@@ -32,6 +34,7 @@ final class McpServiceProvider extends ServiceProvider
             $this->app->make(Clock::class),
             $this->app->make(CacheRepository::class),
         ));
+        $this->app->scopedIf(OfficeMcpPrincipalResolver::class, UnconfiguredOfficeMcpPrincipalResolver::class);
         $this->app->scoped(ToolCatalog::class);
         $this->app->scoped(CallTool::class);
     }
