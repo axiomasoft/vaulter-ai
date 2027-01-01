@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Config;
 use Vaulter\Ai\Core\Contracts\Office;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\ContentProtectionPolicy;
 use Vaulter\Ai\Core\Data\OfficeRequest;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
@@ -20,6 +21,7 @@ uses(OfficeTestCase::class);
 
 test('section paths and legacy projection rows protect hidden headings until a same-position rebuild', function (): void {
     $fixture = new TextCommandFixture($this->app);
+    $resource = app(ResourceDirectory::class)->findAccessible($fixture->context, $fixture->node->id);
     $snapshot = $fixture->snapshot();
     $document = $snapshot->content->toArray();
     $outline = static fn () => $fixture->call(OfficeOperation::Read, [
@@ -32,7 +34,7 @@ test('section paths and legacy projection rows protect hidden headings until a s
         ->and(TextReplacement::sectionPathFor($document, 'p42'))->toBe($outline());
 
     Config::set('vaulter-ai.content_protection.rules', [['mode' => 'hidden', 'attribute' => 'level', 'value' => 2]]);
-    expect(TextReplacement::sectionPathFor($document, 'p42', ContentProtectionPolicy::resolve($fixture->context)))->toBe(['Расчёты'])
+    expect(TextReplacement::sectionPathFor($document, 'p42', ContentProtectionPolicy::resolve($fixture->context, $resource)))->toBe(['Расчёты'])
         ->and($outline())->toBe(['Расчёты']);
 
     $row->update(['heading_block_ids' => null]);
@@ -120,7 +122,8 @@ test('visible legacy headings survive unrelated hidden blocks across working, pr
         ['mode' => 'hidden', 'attribute' => 'blockId', 'value' => 'private'],
         ['mode' => 'hidden', 'attribute' => 'level', 'value' => 2],
     ]);
-    $policy = ContentProtectionPolicy::resolve($fixture->context);
+    $resource = app(ResourceDirectory::class)->findAccessible($fixture->context, $fixture->node->id);
+    $policy = ContentProtectionPolicy::resolve($fixture->context, $resource);
     $blocks = (new RichTextBlockExtractor)->extract($document, $policy);
     $outline = app(TextProjectionReader::class)->readOutline(
         $fixture->context, 61, 'default', $row->value('document_id'), $fixture->node->id, 'Body', 10, null,
@@ -129,5 +132,5 @@ test('visible legacy headings survive unrelated hidden blocks across working, pr
     );
     expect(TextReplacement::sectionPathFor($document, 'visible', $policy))->toBe(['Legacy'])
         ->and($outline['blocks'][0]['path'])->toBe(['Legacy'])
-        ->and(app(PublishedText::class)->blocks($fixture->context, $document)[0]->headingPath)->toBe(['Legacy']);
+        ->and(app(PublishedText::class)->blocks($fixture->context, $document, $resource)[0]->headingPath)->toBe(['Legacy']);
 })->with([false, true]);

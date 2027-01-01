@@ -151,7 +151,7 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
 
             return $this->serveBlocks(
                 $context, $entry->resourceId, $marker, (int) $entry->schemaRevision,
-                $this->published->blocks($context, $document, $entry), $kind, $selector, $limit, $cursor,
+                $this->published->blocks($context, $document, $resource), $kind, $selector, $limit, $cursor,
             );
         }
 
@@ -168,7 +168,7 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
             throw OfficeException::unsupportedContent('Document type does not support addressable rich text.');
         }
 
-        $loadLiveSnapshotAndBlocks = function () use ($actingDrive, $resource, $context): array {
+        $loadLiveSnapshot = function () use ($actingDrive, $resource): DocumentSnapshot {
             try {
                 $snapshot = $this->documents->in($actingDrive)->content($resource->resourceId);
             } catch (NodeNotFoundException|PermissionDeniedException|DriveArchivedException) {
@@ -183,10 +183,7 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
                 throw OfficeException::unsupportedContent('Document type does not support addressable rich text.');
             }
 
-            // Validate document block identity invariants on read (never writing).
-            $liveBlocks = $this->extractor->extract($snapshot->content->toArray(), ContentProtectionPolicy::resolve($context, $resource));
-
-            return [$snapshot, $liveBlocks];
+            return $snapshot;
         };
 
         $live = $this->live ?? $this->registry?->ownerFor(ReplaceExact::COMMAND, 'journal');
@@ -202,9 +199,7 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
                 throw OfficeException::generationChanged();
             }
             if ($projection !== null && ($afterReceipt === null || $liveReceipt !== null)) {
-                [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
-
-                return $this->serveFromLiveSnapshot($context, $resource, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $liveReceipt, $projection);
+                return $this->serveFromLiveSnapshot($context, $resource, $loadLiveSnapshot(), $kind, $selector, $limit, $cursor, $liveReceipt, $projection);
             }
             if ($liveReceipt !== null) {
                 throw OfficeException::projectionPending();
@@ -237,18 +232,14 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
 
         if ($head === null || $head['generation'] !== $meta->generation || $head['position'] !== $meta->stateVersion) {
             if ($useLiveFallback) {
-                [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
-
-                return $this->serveFromLiveSnapshot($context, $resource, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $requiredMarker);
+                return $this->serveFromLiveSnapshot($context, $resource, $loadLiveSnapshot(), $kind, $selector, $limit, $cursor, $requiredMarker);
             }
             throw OfficeException::projectionPending();
         }
 
         if ($requiredMarker !== null && $head['position'] < $requiredMarker->position) {
             if ($useLiveFallback) {
-                [$snapshot, $liveBlocks] = $loadLiveSnapshotAndBlocks();
-
-                return $this->serveFromLiveSnapshot($context, $resource, $snapshot, $liveBlocks, $kind, $selector, $limit, $cursor, $requiredMarker);
+                return $this->serveFromLiveSnapshot($context, $resource, $loadLiveSnapshot(), $kind, $selector, $limit, $cursor, $requiredMarker);
             }
             throw OfficeException::projectionPending();
         }
@@ -389,14 +380,11 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
 
     /**
      * Serve authorized blocks directly from current Documents snapshot when host enables live fallback on lag.
-     *
-     * @param  list<ExtractedTextBlock>  $blocks
      */
     private function serveFromLiveSnapshot(
         CallContext $context,
         ResourceEntry $resource,
         DocumentSnapshot $snapshot,
-        array $blocks,
         string $kind,
         stdClass $selector,
         ?int $limit,
@@ -407,6 +395,8 @@ final readonly class TextReader implements CurrentResourceMarker, ListsReadSelec
         $this->assertPublicationVisible($context, $resource, self::publicationStateForSnapshot($snapshot));
         $marker = $position ?? new Marker($snapshot->epoch, $snapshot->stateVersion);
         $this->assertMarkerSatisfiesReceipt($requiredMarker, $marker);
+
+        $blocks = $this->extractor->extract($snapshot->content->toArray(), ContentProtectionPolicy::resolve($context, $resource));
 
         return $this->serveBlocks($context, $snapshot->nodeId, $marker, $snapshot->schemaVersion, $blocks, $kind, $selector, $limit, $cursor);
     }

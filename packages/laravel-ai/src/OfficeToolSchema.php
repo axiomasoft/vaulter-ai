@@ -71,7 +71,7 @@ final class OfficeToolSchema
             ? array_values(array_unique($selectors))
             : self::ALL_SELECTORS;
 
-        $policy = $protection ?? ContentProtectionPolicy::resolve();
+        $policy = $protection ?? ContentProtectionPolicy::resolve(null, null);
         $fields = match ($operation) {
             OfficeOperation::Search => [
                 'query' => $schema->string()->description('Search query string.')->required(),
@@ -233,7 +233,7 @@ final class OfficeToolSchema
             OfficeOperation::Verify => 'Verify a committed Office receipt in at_commit or current mode.',
         };
 
-        $policy = $protection ?? ContentProtectionPolicy::resolve();
+        $policy = $protection ?? ContentProtectionPolicy::resolve(null, null);
         if (! $policy->isEmpty() && in_array($operation, [OfficeOperation::Read, OfficeOperation::Prepare, OfficeOperation::Commit, OfficeOperation::Describe], true)) {
             return $base.' Content protection: '.$policy->describe()['summary'];
         }

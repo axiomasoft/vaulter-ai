@@ -3,8 +3,16 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Config;
+use Vaulter\Ai\Core\Actions\ResolveProposal;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Data\CommandScope;
+use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Core\Persistence\Proposals;
+use Vaulter\Ai\Documents\Host\TextDocumentAccess;
+use Vaulter\Ai\Documents\Writing\SingleTextOwner;
+use Vaulter\Ai\Tests\Support\InMemoryResourceDirectory;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
 
@@ -70,4 +78,27 @@ test('replaying a commit after its idempotency window is refused instead of re-r
 
     expect($fixture->call(OfficeOperation::Commit, $input)->errorCode)->toBe(ErrorCode::IdempotencyWindowExpired)
         ->and($fixture->snapshot()->stateVersion)->toBe($after->stateVersion);
+});
+
+test('snapshot owner rejects protection tightened on the resource before approval', function (): void {
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $entry = app(ResourceDirectory::class)->findAccessible($context, $fixture->node->id);
+    $directory = new InMemoryResourceDirectory;
+    $directory->put($context->tenantId, $context->projectScope, $context->effectiveSubject, $entry);
+    $this->app->when(TextDocumentAccess::class)->needs(ResourceDirectory::class)->give(fn () => $directory);
+    $proposal = $fixture->prepare();
+    $before = $fixture->snapshot();
+
+    $protected = new ResourceEntry(...['metadata' => $entry->metadata + [
+        'content_protection' => ['read_only_types' => ['paragraph']],
+    ]] + (array) $entry);
+    $directory->put($context->tenantId, $context->projectScope, $context->effectiveSubject, $protected);
+    $scope = new CommandScope($context, $entry->resourceId, 'edit-1');
+    app(ResolveProposal::class)->resolve($scope, $proposal->proposal_id, $proposal->digest, $context, true);
+    $stored = app(Proposals::class)->find($context, $entry->resourceId, $proposal->proposal_id);
+    $outcome = app(SingleTextOwner::class)->commit($scope, $stored->plan);
+
+    expect($outcome->reason)->toBe(ErrorCode::UnsupportedContent)
+        ->and($fixture->snapshot()->stateVersion)->toBe($before->stateVersion);
 });

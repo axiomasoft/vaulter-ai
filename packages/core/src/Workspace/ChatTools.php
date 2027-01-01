@@ -75,7 +75,7 @@ final readonly class ChatTools
         $commands = [];
         $commandMetadata = [];
         $commandNames = [];
-        $protection = ContentProtectionPolicy::resolve($context);
+        $protection = ContentProtectionPolicy::resolve($context, null);
         foreach ($readable as $entry) {
             $descriptors = $this->allowedDescriptors($context, $entry);
             if ($descriptors !== []) {

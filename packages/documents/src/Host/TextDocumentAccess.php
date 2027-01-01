@@ -6,6 +6,7 @@ namespace Vaulter\Ai\Documents\Host;
 
 use Illuminate\Contracts\Auth\Access\Authorizable;
 use Illuminate\Contracts\Container\Container;
+use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ResourceEntry;
@@ -30,7 +31,7 @@ final readonly class TextDocumentAccess
     public function __construct(
         private Vaulter $vaulter,
         private DocumentsManager $documents,
-        private VaulterResourceDirectory $directory,
+        private ResourceDirectory $directory,
         private ?Container $container = null,
     ) {}
 

@@ -16,6 +16,7 @@ use Vaulter\Ai\Core\Data\PublishedRevision;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
+use Vaulter\Ai\Documents\Read\TextReader;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -371,3 +372,29 @@ test('protected projected, published and live outlines agree when a hidden headi
     expect($outline($working->context))->toBe($expected)
         ->and($outline($working->context, 'оплаты'))->toBe([]);
 });
+
+test('resource protection hides blocks on published copies and live snapshot fallback', function (bool $published): void {
+    if ($published) {
+        $fixture = new PublicationFixture;
+        $context = $fixture->reader;
+        $nodeId = $fixture->working->node->id;
+    } else {
+        $fixture = new TextCommandFixture($this->app);
+        $context = $fixture->context;
+        $nodeId = $fixture->node->id;
+        Config::set('vaulter-ai-documents.read.live_fallback_on_lag', true);
+        app(VaulterDatabase::class)->connection()->table('v_ai_text_projection_heads')->delete();
+    }
+
+    $entry = app(ResourceDirectory::class)->findAccessible($context, $nodeId);
+    $protected = new ResourceEntry(...['metadata' => $entry->metadata + [
+        'content_protection' => ['rules' => [['mode' => 'hidden', 'attribute' => 'blockId', 'value' => 'p42']]],
+    ]] + (array) $entry);
+    $reader = app(TextReader::class);
+    $outline = static fn (ResourceEntry $resource): array => array_column(
+        $reader->read($context, $resource, (object) ['kind' => 'text_outline'], null, null, null)->data->blocks, 'block_id',
+    );
+
+    expect($outline($entry))->toContain('p42')
+        ->and($outline($protected))->toContain('p71')->not->toContain('p42');
+})->with(['published release' => true, 'live fallback' => false]);
