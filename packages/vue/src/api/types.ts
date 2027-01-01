@@ -281,6 +281,7 @@ export interface CloudCreateFolderDiff {
   kind: 'cloud_create_folder'
   command?: string
   parent_id: string
+  parent_name?: string | null
   name: string
   summary?: string
 }
@@ -289,6 +290,9 @@ export interface CloudRenameNodeDiff {
   kind: 'cloud_rename_node'
   command?: string
   node_id: string
+  node_kind?: 'file' | 'folder' | null
+  parent_id?: string | null
+  parent_name?: string | null
   previous_name?: string | null
   new_name: string
   summary?: string
@@ -331,6 +335,10 @@ export type SupportedProposalDiffKind = (typeof SUPPORTED_PROPOSAL_DIFF_KINDS)[n
 const SUPPORTED_DIFF_KIND_SET: ReadonlySet<string> = new Set(SUPPORTED_PROPOSAL_DIFF_KINDS)
 
 export function isSupportedProposalDiff(diff: ProposalDiff | null | undefined): boolean {
+  if (diff?.kind === 'cloud_create_folder' || diff?.kind === 'cloud_rename_node') {
+    const name = diff.kind === 'cloud_create_folder' ? diff.parent_name : diff.previous_name
+    return typeof name === 'string' && name.trim() !== ''
+  }
   if (diff?.kind === 'mail_draft_reply') {
     return Array.isArray(diff.resolved_to) && diff.resolved_to.length > 0 && Array.isArray(diff.resolved_cc)
   }

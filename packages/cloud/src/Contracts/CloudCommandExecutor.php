@@ -15,6 +15,16 @@ use Vaulter\Ai\Core\Data\PreparedPlan;
  */
 interface CloudCommandExecutor
 {
+    /**
+     * The write must be idempotent on CommandScope::commandId. In one transaction,
+     * return any recorded outcome or recheck the initiator's node-level permission,
+     * the plan's base marker and the target preconditions before applying the write.
+     * Persist and return rejected(precondition_failed) on a mismatch.
+     *
+     * Compare previous_name, node_kind and parent_id for a rename. For creation
+     * compare the destination folder's previous_name, node_kind and previous_parent_id
+     * because parent_id identifies the destination itself.
+     */
     public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome;
 
     public function status(CommandScope $scope): CommandOutcome;

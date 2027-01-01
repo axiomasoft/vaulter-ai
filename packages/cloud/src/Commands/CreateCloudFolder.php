@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Cloud\Commands;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Str;
 use stdClass;
+use Vaulter\Ai\Cloud\Read\CloudReader;
 use Vaulter\Ai\Cloud\Writing\CloudCommandOwner;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
@@ -78,14 +79,9 @@ final readonly class CreateCloudFolder implements OfficeCommand
         }
         $name = self::validateNodeName($arguments->name ?? null);
 
-        $matchesTree = $token->selectorKind === 'cloud_folder_tree'
-            && is_array($token->dependencies['node_ids'] ?? null)
-            && in_array($parentId, $token->dependencies['node_ids'], true);
-        $matchesMeta = $token->selectorKind === 'cloud_node_meta'
-            && ($token->dependencies['node_id'] ?? null) === $parentId
-            && ($token->dependencies['node_kind'] ?? null) === 'folder';
-        if (! $token->completeScope || (! $matchesTree && ! $matchesMeta)) {
-            throw OfficeException::preconditionFailed('Read the target parent folder before preparing cloud.create_folder@1.');
+        $parent = CloudReader::nodeFromToken($token, $parentId);
+        if ($parent['kind'] !== 'folder') {
+            throw OfficeException::preconditionFailed('cloud.create_folder@1 requires a folder as its parent.');
         }
 
         $writeMode = $resource->writeMode ?? 'snapshot';
@@ -102,13 +98,16 @@ final readonly class CreateCloudFolder implements OfficeCommand
             resourceId: $resource->resourceId,
             base: $token->marker,
             approval: ApprovalMode::Human,
-            summary: "Create folder “{$name}” under {$parentId}",
+            summary: "Create folder “{$name}” under “{$parent['name']}”",
             targets: [$parentId],
             expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
             digest: '',
             ownerKey: $owner->key(),
             preconditions: [
                 'parent_id' => $parentId,
+                'previous_name' => $parent['name'],
+                'node_kind' => $parent['kind'],
+                'previous_parent_id' => $parent['parent_id'],
                 'name' => $name,
             ],
         );

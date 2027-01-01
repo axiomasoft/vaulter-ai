@@ -347,14 +347,17 @@ function normalizedSegments(segments: TextSegment[]): TextSegment[] {
     </div>
 
     <div v-else-if="diff.kind === 'cloud_create_folder'" class="vai-diff__cloud" data-testid="diff-cloud-create-folder">
-      <div class="vai-diff__location">Папка-родитель <code>{{ diff.parent_id }}</code></div>
+      <div class="vai-diff__location">Папка-родитель «{{ diff.parent_name || 'имя недоступно' }}» <code>{{ diff.parent_id }}</code></div>
       <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Новая папка:</span><span>{{ diff.name }}</span></div>
     </div>
 
     <div v-else-if="diff.kind === 'cloud_rename_node'" class="vai-diff__cloud" data-testid="diff-cloud-rename-node">
-      <div class="vai-diff__location">Элемент <code>{{ diff.node_id }}</code></div>
-      <div v-if="diff.previous_name !== null && diff.previous_name !== undefined" class="vai-diff__row vai-diff__row--before">
-        <span class="vai-diff__label">Было:</span><span>{{ diff.previous_name }}</span>
+      <div class="vai-diff__location">
+        {{ diff.node_kind === 'folder' ? 'Папка' : diff.node_kind === 'file' ? 'Файл' : 'Элемент' }} <code>{{ diff.node_id }}</code>
+        <template v-if="diff.parent_name"> · в папке «{{ diff.parent_name }}»</template>
+      </div>
+      <div class="vai-diff__row vai-diff__row--before">
+        <span class="vai-diff__label">Было:</span><span>{{ diff.previous_name || 'Имя недоступно' }}</span>
       </div>
       <div class="vai-diff__row vai-diff__row--after"><span class="vai-diff__label">Станет:</span><span>{{ diff.new_name }}</span></div>
     </div>

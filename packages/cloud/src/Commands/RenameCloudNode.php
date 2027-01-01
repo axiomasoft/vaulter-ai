@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Cloud\Commands;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Str;
 use stdClass;
+use Vaulter\Ai\Cloud\Read\CloudReader;
 use Vaulter\Ai\Cloud\Writing\CloudCommandOwner;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
@@ -78,14 +79,8 @@ final readonly class RenameCloudNode implements OfficeCommand
         }
         $newName = CreateCloudFolder::validateNodeName($arguments->new_name ?? null);
 
-        $matchesMeta = $token->selectorKind === 'cloud_node_meta'
-            && ($token->dependencies['node_id'] ?? null) === $nodeId;
-        $matchesTree = $token->selectorKind === 'cloud_folder_tree'
-            && is_array($token->dependencies['node_ids'] ?? null)
-            && in_array($nodeId, $token->dependencies['node_ids'], true);
-        if (! $token->completeScope || (! $matchesMeta && ! $matchesTree)) {
-            throw OfficeException::preconditionFailed('Read the target cloud_node_meta or containing cloud_folder_tree first.');
-        }
+        $node = CloudReader::nodeFromToken($token, $nodeId);
+        $location = $node['parent_name'] !== null ? " in “{$node['parent_name']}”" : '';
 
         $writeMode = $resource->writeMode ?? 'snapshot';
         $owner = $this->registry->ownerFor(self::COMMAND, $writeMode)
@@ -101,14 +96,17 @@ final readonly class RenameCloudNode implements OfficeCommand
             resourceId: $resource->resourceId,
             base: $token->marker,
             approval: ApprovalMode::Human,
-            summary: "Rename node {$nodeId} to “{$newName}”",
+            summary: "Rename {$node['kind']} “{$node['name']}”{$location} to “{$newName}”",
             targets: [$nodeId],
             expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
             digest: '',
             ownerKey: $owner->key(),
             preconditions: [
                 'node_id' => $nodeId,
-                'previous_name' => is_string($token->dependencies['name'] ?? null) ? $token->dependencies['name'] : null,
+                'previous_name' => $node['name'],
+                'node_kind' => $node['kind'],
+                'parent_id' => $node['parent_id'],
+                'parent_name' => $node['parent_name'],
                 'new_name' => $newName,
             ],
         );
