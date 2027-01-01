@@ -33,6 +33,12 @@ Each package merges its own file; publish one with
 | `chat.max_output_bytes` | — | 65536 | Assistant output per run, clamped to 1024–65536 bytes |
 | `chat.delta_batch_bytes` / `chat.delta_batch_ms` | — | 512 / 100 (not in the published file) | How assistant text is batched into `assistant.delta` events |
 
+AI tables currently rely on explicit `tenant_id` filters. For additional isolation,
+we recommend PostgreSQL row-level security (RLS) policies using the transaction-local
+`vaulter.tenant_id`. Set the same tenant on any outer transaction before reading
+provider secrets. If your host enables RLS, run maintenance commands per tenant,
+for example `php artisan vaulter-ai:secrets:rotate --tenant=acme`.
+
 Retries and request timeouts of model calls are executor settings; see the
 `chat.*` keys of the executor packages below. The published core file also
 carries `chat.max_retries`, `chat.retry_backoff_ms`,
