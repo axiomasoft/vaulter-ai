@@ -81,6 +81,25 @@ final readonly class ConfigHostPolicy implements HostPolicy
             throw OfficeException::invalidInput('Invalid model_tool_schema in host profile.');
         }
 
+        $consentRequired = $raw['consent_required'] ?? false;
+        $allowedConnections = $raw['allowed_connections'] ?? [];
+        $connectionRecipients = $raw['connection_recipients'] ?? [];
+        if (! is_bool($consentRequired) || ! is_array($allowedConnections) || ! array_is_list($allowedConnections) || ! is_array($connectionRecipients)) {
+            throw OfficeException::invalidInput('Invalid chat provider policy.');
+        }
+        foreach ($allowedConnections as $name) {
+            if (! is_string($name) || $name === '') {
+                throw OfficeException::invalidInput('Invalid chat provider connection.');
+            }
+        }
+        $normalizedRecipients = [];
+        foreach ($connectionRecipients as $conn => $recipient) {
+            if (! is_string($conn) || $conn === '' || ! is_string($recipient) || $recipient === '') {
+                throw OfficeException::invalidInput('Invalid chat provider recipient mapping.');
+            }
+            $normalizedRecipients[$conn] = $recipient;
+        }
+
         return new HostProfile(
             name: $context->profile,
             executor: $executor,
@@ -95,6 +114,9 @@ final readonly class ConfigHostPolicy implements HostPolicy
             requireHostRevision: ($raw['require_host_revision'] ?? false) === true,
             additionalReadSelectors: array_values(array_unique($additionalReadSelectors)),
             modelToolSchema: $modelToolSchema,
+            consentRequired: $consentRequired,
+            allowedConnections: $allowedConnections,
+            connectionRecipients: $normalizedRecipients,
         );
     }
 

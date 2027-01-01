@@ -20,6 +20,7 @@ enum ErrorCode: string
     case ProposalExpired = 'proposal_expired';
     case CursorExpired = 'cursor_expired';
     case ReadTokenExpired = 'read_token_expired';
+    case ConsentRequired = 'consent_required';
     case ApprovalRequired = 'approval_required';
     case ProjectionPending = 'projection_pending';
     case CalculationPending = 'calculation_pending';

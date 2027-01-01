@@ -1,7 +1,7 @@
 import { effectScope } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { useOfficeChat } from '../src/composables/useOfficeChat'
-import type { OfficeChatClient } from '../src/api/client'
+import { OfficeWorkspaceApiError, type OfficeChatClient } from '../src/api/client'
 import type { ChatSessionDetails } from '../src/api/types'
 
 function makeSession(overrides: Partial<ChatSessionDetails> = {}): ChatSessionDetails {
@@ -134,6 +134,22 @@ it('coalesces lazy opens and fences a late list and rule after a workspace reset
   expect(chat.draftsByThread.value).toEqual({})
   await chat.selectProvider('external', 'test', 'recipient')
   expect(chat.requiresReconsent.value).toBe(true)
+})
+
+it('clears consentedRecipient when sendMessage fails with consent_required', async () => {
+  const session = makeSession({ selected_provider: 'ext', selected_model: 'ext-model', consented_recipient: 'vendor-a' })
+  const chat = useOfficeChat({
+    createChatSession: async () => session,
+    getChatSession: async () => session,
+    postChatMessage: async () => {
+      throw new OfficeWorkspaceApiError('Consent required.', 409, 'consent_required', false, 'stop')
+    },
+    connectChatEvents: () => ({ close: vi.fn(), closed: false, lastSeq: 0 }),
+  })
+  await chat.refreshSession(session.session_id)
+  expect(chat.consentedRecipient.value).toBe('vendor-a')
+  await expect(chat.sendMessage('hello')).rejects.toMatchObject({ code: 'consent_required' })
+  expect(chat.consentedRecipient.value).toBeNull()
 })
 
 it('drops late document turns and closes the channel on disposal', async () => {

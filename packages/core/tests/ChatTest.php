@@ -22,6 +22,7 @@ use Vaulter\Ai\Core\Contracts\RunContextResolver;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\HostProfile;
+use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\DispatchApprovedCommand;
@@ -1251,3 +1252,137 @@ test('office recovery migration extends the ready index and rolls back cleanly',
         ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_runs'), 'worker_managed'))->toBeTrue()
         ->and($connection->getSchemaBuilder()->hasColumn($db->table('ai_dispatches'), 'last_error'))->toBeTrue();
 });
+
+function chatInvalidPreference(OfficeException $exception): void
+{
+    expect($exception->errorCode)->toBe(ErrorCode::InvalidInput);
+}
+
+test('chat rejects missing and stale recipient consent before dispatch', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    $fixture->authorizeHttp();
+    $chat = $this->app->make(ChatWorkspace::class);
+    $context = $fixture->context;
+    $missing = $chat->open($context);
+    $stale = $chat->open($context, consentedRecipient: 'other');
+    Config::set('vaulter-ai.profiles.documents.consent_required', true);
+
+    foreach ([$missing, $stale] as $session) {
+        $this->withToken('scenario-test-token')->postJson("/office/chat/sessions/{$session}/messages", [
+            'message_id' => 'no-consent', 'content' => 'Private', 'resource_ids' => [$fixture->node->id],
+        ])->assertConflict()->assertJsonPath('error.code', 'consent_required');
+    }
+    Bus::assertNotDispatched(ExecuteChatRun::class);
+    expect(fn () => $chat->open($context, consentedRecipient: 'other'))->toThrow(chatInvalidPreference(...))
+        ->and(fn () => $chat->updatePreferences($context, $missing, null, null, 'other', 'other'))->toThrow(chatInvalidPreference(...));
+});
+
+test('chat pins the consented provider for execution and retries', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $context = (new TextCommandFixture($this->app))->context;
+    Config::set('vaulter-ai.profiles.documents.consent_required', true);
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model', 'second']);
+    $chat = $this->app->make(ChatWorkspace::class);
+    $runs = $this->app->make(Runs::class);
+    $session = $chat->open($context, provider: 'second');
+    $chat->updatePreferences($context, $session, null, null, 'second', 'second');
+    $run = $chat->post($context, $session, 'first', 'Question', []);
+    expect($runs->find($context, $run)->input['provider_connection'])->toBe('second');
+    $chat->cancel($context, $session, $run);
+    $retry = $chat->retry($context, $session, $run);
+    expect($runs->find($context, $retry)->input['provider_connection'])->toBe('second');
+
+    $this->app->make(ChatTurn::class)->execute($context, $retry, new ScriptedChatLlm(function (array $messages, array $tools, HostProfile $profile): iterable {
+        expect($profile->providerConnection)->toBe('second');
+        yield ['type' => 'textDelta', 'text' => 'Answer'];
+        yield ['type' => 'finish'];
+    }));
+    expect($runs->find($context, $retry)->state)->toBe('completed');
+
+    $pending = $chat->post($context, $session, 'pending', 'Private', []);
+    $chat->updatePreferences($context, $session, 'office_model', null, 'office_model', 'office_model');
+    $this->app->make(ChatTurn::class)->execute($context, $pending, new ScriptedChatLlm(fn (): never => throw new RuntimeException('Consent revoked')));
+    expect($runs->find($context, $pending)->state)->toBe('rejected');
+});
+
+test('chat separates connection ids from recipients, rechecks consent before each round, and reports effective provider status', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    $context = $fixture->context;
+    Config::set('vaulter-ai.profiles.documents.consent_required', true);
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model', 'ext']);
+    Config::set('vaulter-ai.profiles.documents.connection_recipients', ['ext' => 'vendor-a']);
+    Config::set('vaulter-ai.secret_store.connections.ext', [
+        'driver' => 'openai',
+        'key' => 'ext-secret-key',
+        'model' => 'ext-model',
+    ]);
+
+    $chat = $this->app->make(ChatWorkspace::class);
+    $runs = $this->app->make(Runs::class);
+    expect(fn () => $chat->open($context, provider: 'ext', consentedRecipient: 'ext'))
+        ->toThrow(chatInvalidPreference(...));
+
+    $session = $chat->open($context, provider: 'ext', consentedRecipient: 'vendor-a');
+    expect($chat->show($context, $session)['provider']['connection'])->toBe('ext');
+
+    $run = $chat->post($context, $session, 'multi-step', 'Check doc', [$fixture->node->id]);
+    $llmCalls = 0;
+    $this->app->make(ChatTurn::class)->execute($context, $run, new ScriptedChatLlm(
+        function () use (&$llmCalls, $chat, $context, $session, $fixture): iterable {
+            $llmCalls++;
+            if ($llmCalls === 1) {
+                $chat->updatePreferences($context, $session, 'office_model', null, 'office_model', 'office_model');
+                yield ['type' => 'toolInputComplete', 'tool' => 'office_read', 'input' => json_encode([
+                    'resource_id' => $fixture->node->id,
+                    'selector' => ['kind' => 'text_block', 'block_id' => 'p71'],
+                ], JSON_THROW_ON_ERROR)];
+
+                return;
+            }
+            throw new RuntimeException('Second provider call must not run after consent revocation');
+        },
+    ));
+    $events = $chat->events($context, $session, 0);
+    $finished = collect($events)
+        ->first(fn (array $event): bool => $event['type'] === 'run.finished' && ($event['data']['run_id'] ?? null) === $run);
+    expect($llmCalls)->toBe(1)
+        ->and($runs->find($context, $run)->state)->toBe('rejected')
+        ->and($finished['data']['error'] ?? json_encode($events))->toBe('consent_required');
+
+    $staleSession = $chat->open($context, provider: 'ext', consentedRecipient: 'vendor-a');
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model']);
+    $staleSnapshot = $chat->show($context, $staleSession)['provider'];
+    expect($staleSnapshot['connection'])->toBe('ext')
+        ->and($staleSnapshot['configured'])->toBeFalse();
+});
+
+test('chat defaults to the profile connection without consent and rejects unlisted providers', function (): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $context = (new TextCommandFixture($this->app))->context;
+    $chat = $this->app->make(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $run = $chat->post($context, $session, 'first', 'Question', []);
+    expect($this->app->make(Runs::class)->find($context, $run)->input['provider_connection'])->toBe('office_model');
+    $chat->updatePreferences($context, $session, 'other', null, null, null);
+    expect(fn () => $chat->post($context, $session, 'second', 'Question', []))->toThrow(chatInvalidPreference(...));
+    Config::set('vaulter-ai.profiles.documents.allowed_connections', ['office_model', 'other']);
+    $chat->cancel($context, $session, $run);
+    $retry = $chat->retry($context, $session, $run);
+    expect($this->app->make(Runs::class)->find($context, $retry)->input['provider_connection'])->toBe('office_model');
+});
+
+test('chat bounds preference lengths on open and update', function (?string $provider, ?string $model, ?string $consent): void {
+    $context = (new TextCommandFixture($this->app))->context;
+    $chat = $this->app->make(ChatWorkspace::class);
+    $session = $chat->open($context);
+    expect(fn () => $chat->open($context, provider: $provider, model: $model, consentedRecipient: $consent))
+        ->toThrow(chatInvalidPreference(...))
+        ->and(fn () => $chat->updatePreferences($context, $session, $provider, $model, $consent, $consent))
+        ->toThrow(chatInvalidPreference(...));
+})->with([
+    'provider' => [str_repeat('p', 65), null, null],
+    'model' => [null, str_repeat('m', 129), null],
+    'recipient' => [null, null, str_repeat('r', 129)],
+]);

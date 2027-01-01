@@ -76,7 +76,7 @@ final readonly class ChatTurn
         $maximum = $this->limitInt('vaulter-ai.chat.max_generation_attempts', 5, 1, 2147483647);
         $scope = [];
         try {
-            $input = $this->chat->turnInput($context, $session, $runId);
+            $input = $this->chat->turnInput($context, $session, $run);
             $scope = $input['resource_ids'];
             $mandate = $this->authority?->current($context, $runId);
             if ($mandate !== null) {
@@ -113,7 +113,7 @@ final readonly class ChatTurn
                 $this->delta($context, $session, $runId, $lease, 'assistant.interrupted', [], $scope);
             }
 
-            return $this->generate($llm, $context, $session, $runId, $lease, $messages, $scope, $calls, $maximum, $attempts);
+            return $this->generate($llm, $context, $session, $runId, $lease, $messages, $scope, $calls, $maximum, $attempts, $input['provider_connection']);
         } catch (OfficeException $exception) {
             if (in_array($exception->errorCode, [ErrorCode::CursorExpired, ErrorCode::ResourceUnavailable], true)) {
                 $this->runs->finishRun($context, $runId, $lease, 'rejected');
@@ -166,11 +166,11 @@ final readonly class ChatTurn
      */
     private function generate(
         LlmPort $llm, CallContext $context, string $session, string $runId, string $lease,
-        array $messages, array $scope, array $calls, int $maximum, int &$attempts,
+        array $messages, array $scope, array $calls, int $maximum, int &$attempts, string $connection,
     ): ?int {
         $text = '';
         $outputBytes = 0;
-        $profile = $this->policy->profile($context);
+        $profile = $this->policy->profile($context)->withProviderConnection($connection);
         $budgeted = $profile->maxTokens !== null || $profile->maxCostMicros !== null;
         $inputTokens = 0;
         $outputTokens = 0;
@@ -185,7 +185,6 @@ final readonly class ChatTurn
                 return null;
             }
         }
-        $connection = $profile->providerConnection ?? 'office_model';
         $key = $this->secretStore?->status($connection)['configured'] === true
             ? $this->secretStore->resolve($connection)->apiKey()
             : '';
@@ -250,6 +249,7 @@ final readonly class ChatTurn
                 return null;
             }
             $attempts = $attempt;
+            $this->chat->verifyTurnConsent($context, $session, $connection);
             $expired = static fn (): bool => hrtime(true) >= $deadline;
             $stream = $this->providerEvents($llm, $messages, $catalog, $profile, $cancelled, $unavailable, $expired);
             foreach ($stream as $event) {

@@ -14,6 +14,8 @@ use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ProviderSecretStore;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\HostProfile;
+use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ErrorCode;
@@ -72,7 +74,9 @@ final readonly class ChatWorkspace
         ?string $consentedRecipient = null,
     ): string {
         $retentionSeconds = $this->controls?->retention($context, $retentionSeconds) ?? $retentionSeconds;
-        $revision = $this->policy->profile($context)->revision;
+        $profile = $this->policy->profile($context);
+        $this->validatePreferences($profile, $provider, $model, $consentedRecipient);
+        $revision = $profile->revision;
         if ($retentionSeconds < 1 || $revision === '' || mb_strlen($revision) > 128) {
             throw OfficeException::invalidInput();
         }
@@ -174,10 +178,12 @@ final readonly class ChatWorkspace
                 }
                 $run = $this->runs->find($context, QueryRecord::str($message, 'run_id')) ?? throw OfficeException::resourceUnavailable();
             } else {
+                $profile = $this->policy->profile($context);
                 $revision = QueryRecord::str($session, 'profile_revision');
-                if (QueryRecord::str($session, 'state') !== 'active' || $revision !== $this->policy->profile($context)->revision) {
+                if (QueryRecord::str($session, 'state') !== 'active' || $revision !== $profile->revision) {
                     throw OfficeException::preconditionFailed();
                 }
+                $connection = $this->turnConnection($profile, $session, QueryRecord::nullableString($session, 'selected_provider'));
                 $now = $this->db->clockNow($this->clock);
                 $until = $this->db->parseUtcTimestamp(QueryRecord::raw($session, 'retention_until'));
                 $run = $this->runs->createOrFind(
@@ -185,7 +191,7 @@ final readonly class ChatWorkspace
                     'chat',
                     hash('sha256', $sessionId.':'.$messageId),
                     $revision,
-                    ['session_id' => $sessionId, 'profile' => $context->profile],
+                    ['session_id' => $sessionId, 'profile' => $context->profile, 'provider_connection' => $connection],
                     max(1, ($until?->getTimestamp() ?? 0) - $now->getTimestamp()),
                 );
                 $this->insertMessage($context, $sessionId, $messageId, $run->runId, 'user', $content, $scope, $digest, $normalizedSelection);
@@ -359,6 +365,7 @@ final readonly class ChatWorkspace
             if ($consentedRecipient !== null && ($recipient === '' || $recipient !== $consentedRecipient)) {
                 throw OfficeException::invalidInput();
             }
+            $this->validatePreferences($this->policy->profile($context), $provider ?? QueryRecord::nullableString($row, 'selected_provider'), $model, $consentedRecipient);
             $nextConsent = $consentedRecipient;
             $now = $this->db->utcTimestamp($this->db->clockNow($this->clock));
             $this->sessionQuery($context, $sessionId)->update([
@@ -664,13 +671,13 @@ final readonly class ChatWorkspace
             if (! in_array($run->state, ['cancelled', 'rejected'], true)) {
                 throw OfficeException::preconditionFailed();
             }
-            $input = $this->turnInput($context, $sessionId, $runId);
+            $input = $this->turnInput($context, $sessionId, $run);
             $source = $this->runMessage($sessionId, $runId) ?? throw OfficeException::resourceUnavailable();
             $now = $this->db->clockNow($this->clock);
             $until = $this->db->parseUtcTimestamp(QueryRecord::raw($session, 'retention_until'));
             $retry = $this->runs->createOrFind($context, 'chat', hash('sha256', 'retry:'.$runId),
                 QueryRecord::str($session, 'profile_revision'),
-                ['session_id' => $sessionId, 'profile' => $context->profile, 'retry_of' => $runId],
+                ['session_id' => $sessionId, 'profile' => $context->profile, 'retry_of' => $runId, 'provider_connection' => $input['provider_connection']],
                 max(1, ($until?->getTimestamp() ?? 0) - $now->getTimestamp()));
             if ($this->runMessage($sessionId, $retry->runId) === null) {
                 $this->insertMessage($context, $sessionId, $this->db->newUuid(), $retry->runId, 'user',
@@ -1091,11 +1098,14 @@ final readonly class ChatWorkspace
                 ];
             }
 
-            $provider = $this->secretStore !== null
-                ? $this->withTenantSecretContext($context->tenantId, fn (): array => $this->secretStore->status($profile->providerConnection))
+            $hasMemory = $this->hasMemoryColumns();
+            $selectedProvider = $hasMemory ? QueryRecord::nullableString($session, 'selected_provider') : null;
+            $effectiveConnection = $this->sessionProviderConnection($profile, $selectedProvider);
+            $provider = $effectiveConnection !== null && $this->secretStore !== null
+                ? $this->withTenantSecretContext($context->tenantId, fn (): array => $this->secretStore->status($effectiveConnection))
                 : [
                     'configured' => false,
-                    'connection' => $profile->providerConnection ?? '',
+                    'connection' => $selectedProvider ?? $profile->providerConnection ?? '',
                     'driver' => null,
                     'model' => null,
                     'hint' => null,
@@ -1113,7 +1123,7 @@ final readonly class ChatWorkspace
                 'next_before' => $hasOlder && $oldest !== null ? QueryRecord::str($oldest, 'message_id') : null,
                 'live_fragments' => $this->liveFragments($context, $sessionId, $lastSeq, array_values($runIds), $completedAssistantRuns, $allowed),
             ];
-            if ($this->hasMemoryColumns()) {
+            if ($hasMemory) {
                 $result['resource_id'] = QueryRecord::raw($session, 'resource_id');
                 $result['title'] = QueryRecord::raw($session, 'title') ?? 'Новый диалог';
                 $result['selected_provider'] = QueryRecord::raw($session, 'selected_provider');
@@ -1128,16 +1138,20 @@ final readonly class ChatWorkspace
         }, $context->tenantId);
     }
 
-    /** @return array{content:string, resource_ids:list<string>, selection:?array<string,mixed>} */
-    public function turnInput(CallContext $context, string $sessionId, string $runId): array
+    /** @return array{content:string, resource_ids:list<string>, selection:?array<string,mixed>, provider_connection:string} */
+    public function turnInput(CallContext $context, string $sessionId, string|OfficeRun $runId): array
     {
         return $this->db->transaction(function () use ($context, $sessionId, $runId): array {
+            $run = is_string($runId) ? $this->runs->find($context, $runId) ?? throw OfficeException::resourceUnavailable() : $runId;
+            $connection = $run->input['provider_connection'] ?? null;
             $session = $this->session($context, $sessionId);
+            $profile = $this->policy->profile($context);
             if (QueryRecord::str($session, 'state') !== 'active'
-                || QueryRecord::str($session, 'profile_revision') !== $this->policy->profile($context)->revision) {
+                || QueryRecord::str($session, 'profile_revision') !== $profile->revision
+                || ($connection !== null && ! is_string($connection))) {
                 throw OfficeException::preconditionFailed();
             }
-            $row = $this->runMessage($sessionId, $runId) ?? throw OfficeException::resourceUnavailable();
+            $row = $this->runMessage($sessionId, $run->runId) ?? throw OfficeException::resourceUnavailable();
             $scope = $this->storedScope($row);
             if (! $this->canRead($scope, $this->accessible($context, $scope))) {
                 throw OfficeException::resourceUnavailable();
@@ -1146,6 +1160,7 @@ final readonly class ChatWorkspace
             $payload = $this->messagePayload($context, $sessionId, $row, $scope);
 
             return [
+                'provider_connection' => $this->turnConnection($profile, $session, $connection),
                 'content' => $payload['content'],
                 'resource_ids' => $scope,
                 'selection' => $payload['selection'],
@@ -1475,6 +1490,68 @@ final readonly class ChatWorkspace
         }
 
         return $row;
+    }
+
+    /**
+     * Revalidate session state, profile revision, and recipient consent before each outbound provider call.
+     */
+    public function verifyTurnConsent(CallContext $context, string $sessionId, string $connection): void
+    {
+        $this->db->transaction(function () use ($context, $sessionId, $connection): void {
+            $session = $this->session($context, $sessionId);
+            $profile = $this->policy->profile($context);
+            if (QueryRecord::str($session, 'state') !== 'active'
+                || QueryRecord::str($session, 'profile_revision') !== $profile->revision) {
+                throw OfficeException::preconditionFailed();
+            }
+            $this->turnConnection($profile, $session, $connection);
+        }, $context->tenantId);
+    }
+
+    private function validatePreferences(HostProfile $profile, ?string $provider, ?string $model, ?string $consent): void
+    {
+        if (mb_strlen($provider ?? '') > 64 || mb_strlen($model ?? '') > 128 || mb_strlen($consent ?? '') > 128) {
+            throw OfficeException::invalidInput();
+        }
+        if ($profile->consentRequired && $consent !== null) {
+            $connection = $this->chatConnection($profile, $provider);
+            if ($consent !== $profile->recipientForConnection($connection)) {
+                throw OfficeException::invalidInput();
+            }
+        }
+    }
+
+    private function chatConnection(HostProfile $profile, ?string $provider): string
+    {
+        $default = $profile->providerConnection ?? 'office_model';
+        $connection = $provider ?? $default;
+        if ($connection === '' || ! in_array($connection, $profile->allowedConnections === [] ? [$default] : $profile->allowedConnections, true)) {
+            throw OfficeException::invalidInput();
+        }
+
+        return $connection;
+    }
+
+    private function sessionProviderConnection(HostProfile $profile, ?string $selectedProvider): ?string
+    {
+        $default = $profile->providerConnection;
+        if ($selectedProvider === null || $selectedProvider === '') {
+            return $default;
+        }
+        $allowed = $profile->allowedConnections === [] ? ($default !== null ? [$default] : []) : $profile->allowedConnections;
+
+        return in_array($selectedProvider, $allowed, true) ? $selectedProvider : null;
+    }
+
+    private function turnConnection(HostProfile $profile, object $session, ?string $provider): string
+    {
+        $connection = $this->chatConnection($profile, $provider);
+        $expectedRecipient = $profile->recipientForConnection($connection);
+        if ($profile->consentRequired && QueryRecord::nullableString($session, 'consented_recipient') !== $expectedRecipient) {
+            throw new OfficeException(ErrorCode::ConsentRequired);
+        }
+
+        return $connection;
     }
 
     private function hasMemoryColumns(): bool
