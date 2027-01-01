@@ -27,23 +27,22 @@ final readonly class DocumentsCommandWriteCapability implements CommandWriteCapa
 {
     private RegistryCommandWriteCapability $fallback;
 
+    private bool $useDocumentMetadata;
+
     public function __construct(
         private OfficeRegistry $registry,
         private TextDocumentAccess $access,
         private ?LiveTextJournal $live = null,
         ?RegistryCommandWriteCapability $fallback = null,
-        private ?ResourceDirectory $directory = null,
+        ?ResourceDirectory $directory = null,
     ) {
         $this->fallback = $fallback ?? new RegistryCommandWriteCapability($this->registry);
+        $this->useDocumentMetadata = $directory === null || $access->usesDirectory($directory);
     }
 
     public function canWrite(CallContext $context, ResourceEntry $resource, CommandDescriptor $descriptor): bool
     {
-        if ($this->directory !== null && ! $this->directory instanceof VaulterResourceDirectory) {
-            return $this->fallback->canWrite($context, $resource, $descriptor);
-        }
-
-        if ($resource->resourceType !== ResourceType::Text) {
+        if ($resource->resourceType !== ResourceType::Text || ! $this->useDocumentMetadata) {
             return $this->fallback->canWrite($context, $resource, $descriptor);
         }
 
@@ -82,7 +81,7 @@ final readonly class DocumentsCommandWriteCapability implements CommandWriteCapa
         if ($resource->writeMode !== null) {
             return $resource->writeMode;
         }
-        if ($resource->resourceType !== ResourceType::Text || ($this->directory !== null && ! $this->directory instanceof VaulterResourceDirectory)) {
+        if ($resource->resourceType !== ResourceType::Text || ! $this->useDocumentMetadata) {
             return null;
         }
 

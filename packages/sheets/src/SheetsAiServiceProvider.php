@@ -10,7 +10,6 @@ use Override;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\EstimateSource;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
-use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Sheets\Commands\FillFormula;
@@ -40,6 +39,8 @@ final class SheetsAiServiceProvider extends ServiceProvider
 
         $this->app->scoped(SheetDocumentAccess::class);
         $this->app->scoped(SheetResourceDirectory::class);
+        $this->app->bindIf('vaulter-ai.default.sheet_directory', static fn (Container $app): SheetResourceDirectory => $app->make(SheetResourceDirectory::class));
+        $this->app->tag(['vaulter-ai.default.sheet_directory'], 'office.resource_directory');
         $this->app->scoped(SheetsTransactionRunner::class);
         $this->app->scoped(SheetReader::class);
         if (interface_exists(WorkbookSemanticReferenceReader::class)) {
@@ -58,8 +59,6 @@ final class SheetsAiServiceProvider extends ServiceProvider
         ));
 
         // Yield to vaulter-ai-documents's authoritative VaulterTransactionRunner via the default slot.
-        $this->app->tag([SheetResourceDirectory::class], 'office.resource_directory');
-        $this->app->scopedIf(ResourceDirectory::class, SheetResourceDirectory::class);
         $this->app->bindIf('vaulter-ai.default.transaction_runner', static fn (Container $app): TransactionRunner => $app->make(SheetsTransactionRunner::class));
         $this->app->scopedIf(TransactionRunner::class, static fn (Container $app): TransactionRunner => $app->make(SheetsTransactionRunner::class));
 

@@ -19,7 +19,6 @@ use Vaulter\Ai\Core\Contracts\ProposalCommitGuard;
 use Vaulter\Ai\Core\Contracts\ProposalSuggestionPort;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
 use Vaulter\Ai\Core\Contracts\ProposalTargetVisibility;
-use Vaulter\Ai\Core\Contracts\ResourceDirectory;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Persistence\RegistryCommandWriteCapability;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
@@ -119,12 +118,13 @@ final class DocumentsAiServiceProvider extends ServiceProvider
 
         $this->app->scoped(VaulterResourceDirectory::class);
         $this->app->tag([VaulterResourceDirectory::class], 'office.resource_directory');
-        $this->app->scopedIf(ResourceDirectory::class, VaulterResourceDirectory::class);
+        // The Drive directory already covers spreadsheets under the same project scope.
+        $this->app->bind('vaulter-ai.default.sheet_directory', static fn (Container $app): VaulterResourceDirectory => $app->make(VaulterResourceDirectory::class));
         $this->app->scoped(DocumentsCommandWriteCapability::class, static fn (Container $app): DocumentsCommandWriteCapability => new DocumentsCommandWriteCapability(
             registry: $app->make(OfficeRegistry::class),
             access: $app->make(TextDocumentAccess::class),
             fallback: $app->make(RegistryCommandWriteCapability::class),
-            directory: $app->make(ResourceDirectory::class),
+            directory: $app->make(VaulterResourceDirectory::class),
         ));
         $this->app->bind('vaulter-ai.default.command_write_capability', static fn (Container $app): CommandWriteCapability => $app->make(DocumentsCommandWriteCapability::class));
         $this->app->scopedIf(CommandWriteCapability::class, static fn (Container $app): CommandWriteCapability => $app->make(DocumentsCommandWriteCapability::class));

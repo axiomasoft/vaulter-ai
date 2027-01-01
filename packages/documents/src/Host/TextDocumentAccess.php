@@ -11,6 +11,7 @@ use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\CompositeResourceDirectory;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 use Vaulter\Ai\Documents\Commands\ReplaceExact;
 use Vaulter\Ai\Documents\Contracts\LiveTextJournal;
@@ -34,6 +35,12 @@ final readonly class TextDocumentAccess
         private ResourceDirectory $directory,
         private ?Container $container = null,
     ) {}
+
+    public function usesDirectory(ResourceDirectory $directory): bool
+    {
+        return $this->directory === $directory
+            || ($this->directory instanceof CompositeResourceDirectory && in_array($directory, $this->directory->directories(), true));
+    }
 
     public function resource(CallContext $context, string $resourceId): ResourceEntry
     {
