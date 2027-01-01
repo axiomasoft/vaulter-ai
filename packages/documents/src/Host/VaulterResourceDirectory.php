@@ -33,6 +33,8 @@ use Vaulter\Support\Identity;
 /**
  * Resolves authorized Vaulter Drive document resources for AI SDK search, read, and describe operations
  * strictly through Vaulter's public #[Api] boundary (ADR-0030 compliant).
+ *
+ * @phpstan-import-type SearchHit from TextProjectionReader
  */
 final readonly class VaulterResourceDirectory implements PublicationDirectory
 {
@@ -61,7 +63,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         int $maxCandidates,
     ): array {
         $actor = $context->actor;
-        if (! $actor instanceof Authorizable) {
+        if (! $actor instanceof Authorizable || $maxCandidates < 1) {
             return [];
         }
 
@@ -86,74 +88,28 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
             return array_values($found);
         }
-        $protection = ContentProtectionPolicy::resolve($context, null);
         $trimmed = trim($query);
-        $isPgsql = $this->vaulterDb->driver() === 'pgsql';
-        $searchTextProjection = $resourceType === null || $resourceType === ResourceType::Text;
+        $searchText = $resourceType === null || $resourceType === ResourceType::Text;
+        $unicodeTitles = $this->vaulterDb->driver() !== 'pgsql' && preg_match('/[^\x00-\x7F]/', $trimmed) === 1;
+        $batches = $this->searchBatches($context, $actor, $searchText ? $trimmed : '', min(200, max(8, $maxCandidates)));
 
-        foreach ($this->candidateDrives($context, $actor) as $drive) {
-            $acting = $drive->actingAs($actor);
-            $scope = $this->scopes->forContext($context, $drive->snapshot()->id);
-
-            /**
-             * @var array<string, array{
-             *   document_id: string|int,
-             *   node_id: string|int|null,
-             *   revision_id: string|int|null,
-             *   generation: int,
-             *   position: int,
-             *   publication_state: string,
-             *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
-             * }> $provenanceByNode
-             */
-            $provenanceByNode = [];
-            /**
-             * @var array<string, array{
-             *   document_id: string|int,
-             *   node_id: string|int|null,
-             *   revision_id: string|int|null,
-             *   generation: int,
-             *   position: int,
-             *   publication_state: string,
-             *   matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>
-             * }> $legacyByDoc
-             */
-            $legacyByDoc = [];
-
-            if ($trimmed !== '' && $searchTextProjection) {
-                foreach ($this->projection->searchMatchingProvenance(
-                    tenantKey: $scope['tenant_id'],
-                    projectScope: $scope['project_scope'],
-                    query: $trimmed,
-                    includeMatches: $protection->hiddenTypes === [] && $protection->hiddenAttributes === [],
-                ) as $hit) {
-                    if ($hit['node_id'] !== null) {
-                        $provenanceByNode[(string) $hit['node_id']] = $hit;
-                    } else {
-                        $legacyByDoc[(string) $hit['document_id']] = $hit;
-                    }
+        foreach ($batches as [$acting, $scope, $firstPage, $provenanceByNode, $legacyByDoc]) {
+            if ($firstPage) {
+                $this->collectTitleMatches($acting, $context, $scope, $query, $resourceType, $maxCandidates, $provenanceByNode, $found);
+                if (count($found) >= $maxCandidates) {
+                    return array_values($found);
                 }
             }
 
-            // 1. Filename / title matches through Drive public search API.
-            $this->collectTitleMatches($acting, $context, $scope, $query, $resourceType, $maxCandidates, $provenanceByNode, $found);
-            if (count($found) >= $maxCandidates) {
-                return array_values($found);
-            }
-
-            if ($trimmed === '') {
-                continue;
-            }
-
-            // 2. Full-text projection provenance matches resolved directly via node_id (O(1) queries).
+            // A title from an earlier page may still need its body citations.
             $pendingNodeIds = [];
             foreach ($provenanceByNode as $nodeId => $hit) {
-                if (! isset($found[$nodeId])) {
+                if (! isset($found[$nodeId]->metadata['search_matches'])) {
                     $pendingNodeIds[$nodeId] = $hit;
                 }
             }
 
-            $needsUnicodeFallback = ! $isPgsql && preg_match('/[^\x00-\x7F]/', $trimmed) === 1;
+            $needsUnicodeFallback = $firstPage && $unicodeTitles;
 
             if ($pendingNodeIds !== [] && count($pendingNodeIds) <= 8 && ! $needsUnicodeFallback) {
                 foreach ($pendingNodeIds as $nodeId => $hit) {
@@ -191,7 +147,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
                 }
             }
 
-            // 3. Rare pre-migration projection heads without node_id only.
+            // Rare pre-migration projection heads without node_id only.
             if ($legacyByDoc !== []) {
                 $this->collectLegacyDocMatches($acting, $context, $query, $resourceType, $maxCandidates, $legacyByDoc, $found);
                 if (count($found) >= $maxCandidates) {
@@ -201,6 +157,50 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
         }
 
         return array_values($found);
+    }
+
+    /**
+     * Share each projection page across all drives in its scope before advancing past denied hits.
+     *
+     * @return Generator<int, array{DriveHandle, array{tenant_id: int|string, project_scope: string}, bool, array<string, SearchHit>, array<string, SearchHit>}>
+     */
+    private function searchBatches(CallContext $context, Authorizable $actor, string $query, int $limit): Generator
+    {
+        $groups = [];
+        foreach ($this->candidateDrives($context, $actor) as $drive) {
+            $scope = $this->scopes->forContext($context, $drive->snapshot()->id);
+            $key = serialize([(string) $scope['tenant_id'], $scope['project_scope']]);
+            $groups[$key]['scope'] = $scope;
+            $groups[$key]['drives'][] = $drive->actingAs($actor);
+        }
+
+        $protection = ContentProtectionPolicy::resolve($context, null);
+        foreach ($groups as ['scope' => $scope, 'drives' => $drives]) {
+            $after = null;
+            do {
+                $hits = $query === '' ? [] : $this->projection->searchMatchingProvenance(
+                    tenantKey: $scope['tenant_id'],
+                    projectScope: $scope['project_scope'],
+                    query: $query,
+                    limit: $limit,
+                    includeMatches: $protection->hiddenTypes === [] && $protection->hiddenAttributes === [],
+                    afterDocumentId: $after,
+                );
+                $provenanceByNode = [];
+                $legacyByDoc = [];
+                foreach ($hits as $hit) {
+                    if ($hit['node_id'] !== null) {
+                        $provenanceByNode[(string) $hit['node_id']] = $hit;
+                    } else {
+                        $legacyByDoc[(string) $hit['document_id']] = $hit;
+                    }
+                }
+                foreach ($drives as $acting) {
+                    yield [$acting, $scope, $after === null, $provenanceByNode, $legacyByDoc];
+                }
+                $after = array_last($hits)['document_id'] ?? null;
+            } while (count($hits) === $limit);
+        }
     }
 
     public function findAccessible(
@@ -331,7 +331,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
     /**
      * @param  array{tenant_id: int|string, project_scope: string}  $scope
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, SearchHit>  $provenanceByNode
      * @param  array<string, ResourceEntry>  $found
      */
     private function collectTitleMatches(
@@ -377,7 +377,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
     /**
      * @param  array{tenant_id: int|string, project_scope: string}  $scope
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, SearchHit>  $provenanceByNode
      * @param  array<string, ResourceEntry>  $found
      */
     private function collectFromDriveScan(
@@ -430,7 +430,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
     /**
      * @param  list<ResourceEntry>  $entries
      * @param  array{tenant_id: int|string, project_scope: string}  $scope
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $provenanceByNode
+     * @param  array<string, SearchHit>  $provenanceByNode
      * @param  array<string, ResourceEntry>  $found
      */
     private function appendFilteredEntries(
@@ -480,7 +480,7 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
     }
 
     /**
-     * @param  array<string, array{document_id: string|int, node_id: string|int|null, revision_id: string|int|null, generation: int, position: int, publication_state: string, matches: list<array{kind: 'document_block', block_id: string, snippet: string, ordinal: int, path?: list<string>}>}>  $legacyByDoc
+     * @param  array<string, SearchHit>  $legacyByDoc
      * @param  array<string, ResourceEntry>  $found
      */
     private function collectLegacyDocMatches(
