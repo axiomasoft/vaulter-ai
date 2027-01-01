@@ -8,10 +8,8 @@ use AgenTools\Contracts\LlmPort as AgenToolsSdkLlmPort;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\PendingRequest;
-use Illuminate\Http\Client\RequestException;
 use JsonException;
 use stdClass;
 use Throwable;
@@ -22,6 +20,7 @@ use Vaulter\Ai\Core\Data\ProviderSecret;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Exceptions\ProviderFailure;
 use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -196,6 +195,10 @@ final readonly class AgenToolsLlmPort implements LlmPort
             } catch (OfficeException $officeFailure) {
                 throw $officeFailure;
             } catch (Throwable $failure) {
+                $retryable = ProviderFailure::retryable($failure);
+                if ($retryable === false) {
+                    throw OfficeException::invalidInput();
+                }
                 if (! $yielded && $attempt < $maxRetries) {
                     $attempt++;
                     $this->sleepBackoff($backoffMs, $attempt, $cancelled);
@@ -320,7 +323,11 @@ final readonly class AgenToolsLlmPort implements LlmPort
             } catch (OfficeException $officeFailure) {
                 throw $officeFailure;
             } catch (Throwable $failure) {
-                if (! $yielded && $this->isRetryableHttpFailure($failure) && $attempt < $maxRetries) {
+                $retryable = ProviderFailure::retryable($failure);
+                if ($retryable === false) {
+                    throw OfficeException::invalidInput();
+                }
+                if (! $yielded && $retryable === true && $attempt < $maxRetries) {
                     $attempt++;
                     $this->sleepBackoff($backoffMs, $attempt, $cancelled);
 
@@ -1133,20 +1140,6 @@ final readonly class AgenToolsLlmPort implements LlmPort
 
         /** @var array<string, mixed> $decoded */
         return ['event' => $eventName, 'data' => $decoded];
-    }
-
-    private function isRetryableHttpFailure(Throwable $failure): bool
-    {
-        if ($failure instanceof ConnectionException) {
-            return true;
-        }
-        if ($failure instanceof RequestException && $failure->response !== null) {
-            $status = $failure->response->status();
-
-            return $status === 429 || $status >= 500;
-        }
-
-        return false;
     }
 
     /** @param Closure(): bool $cancelled */

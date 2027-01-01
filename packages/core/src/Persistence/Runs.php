@@ -525,6 +525,7 @@ final readonly class Runs
 
             $updated = $query
                 ->whereIn('state', self::ACTIVE_STATES)
+                ->where('next_attempt_at', '<=', $stamp)
                 ->where(static function (Builder $candidate) use ($stamp): void {
                     $candidate->whereNull('lease_until')->orWhere('lease_until', '<=', $stamp);
                 })
@@ -572,20 +573,42 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
-    public function releaseLease(CallContext $context, string $runId, string $leaseToken, string $nextState = 'reconcile'): bool
+    /** Called under the chat run fence. Returns null when no more calls are allowed. */
+    public function incrementGenerationAttempts(CallContext $context, string $runId, int $maximum): ?int
+    {
+        $query = $this->scopedRunQuery($context)->where('run_id', $runId);
+        $row = (clone $query)->lockForUpdate()->first(['generation_attempts']) ?? throw OfficeException::resourceUnavailable();
+        $attempts = QueryRecord::int($row, 'generation_attempts');
+        if ($attempts >= $maximum) {
+            return null;
+        }
+        $query->increment('generation_attempts');
+
+        return $attempts + 1;
+    }
+
+    /** Called in the tool settlement transaction under the chat run fence. */
+    public function resetGenerationAttempts(CallContext $context, string $runId): void
+    {
+        $this->scopedRunQuery($context)->where('run_id', $runId)->update(['generation_attempts' => 0]);
+    }
+
+    public function releaseLease(CallContext $context, string $runId, string $leaseToken, string $nextState = 'reconcile', int $delay = 0): bool
     {
         if (! $this->isLowerUuid($runId) || ! $this->isLowerUuid($leaseToken)) {
             return false;
         }
 
-        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $nextState): bool {
-            $stamp = $this->db->utcTimestamp($this->clock->now());
+        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $nextState, $delay): bool {
+            $now = $this->db->clockNow($this->clock);
+            $stamp = $this->db->utcTimestamp($now);
 
             return $this->scopedRunQuery($context)
                 ->where('run_id', $runId)
                 ->where('lease_token', $leaseToken)
                 ->update([
                     'state' => $nextState,
+                    'next_attempt_at' => $this->db->utcTimestamp($now->modify('+'.$delay.' seconds')),
                     'lease_token' => null,
                     'lease_until' => null,
                     'updated_at' => $stamp,

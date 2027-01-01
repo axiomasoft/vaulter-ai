@@ -224,6 +224,9 @@ final readonly class ToolCallLedger
             $changes['lease_until'] = null;
         }
         $query->update($changes);
+        if (! in_array($state, ['dispatched', 'awaiting_approval'], true)) {
+            $this->runs->resetGenerationAttempts($context, $runId);
+        }
     }
 
     private function call(string $runId, string $callId): Builder

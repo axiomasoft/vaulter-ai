@@ -71,6 +71,7 @@ return [
         ],
     ],
     'chat' => [
+        'max_generation_attempts' => 5,
         'max_tool_calls' => 32,
         'max_output_bytes' => 65536,
         'max_body_bytes' => 1_048_576,

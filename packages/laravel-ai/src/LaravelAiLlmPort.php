@@ -6,8 +6,6 @@ namespace Vaulter\Ai\LaravelAi;
 
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use JsonException;
@@ -38,6 +36,7 @@ use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Exceptions\ProviderFailure;
 use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -204,7 +203,11 @@ final readonly class LaravelAiLlmPort implements LlmPort
             } catch (OfficeException $officeFailure) {
                 throw $officeFailure;
             } catch (Throwable $failure) {
-                if (! $yielded && $this->isRetryableFailure($failure) && $attempt < $maxRetries) {
+                $retryable = ProviderFailure::retryable($failure);
+                if ($retryable === false) {
+                    throw OfficeException::invalidInput();
+                }
+                if (! $yielded && ($retryable === true || $failure instanceof FailoverableException) && $attempt < $maxRetries) {
                     $attempt++;
                     $this->sleepBackoff($backoffMs, $attempt, $cancelled);
 
@@ -381,20 +384,6 @@ final readonly class LaravelAiLlmPort implements LlmPort
         }
 
         return $count;
-    }
-
-    private function isRetryableFailure(Throwable $failure): bool
-    {
-        if ($failure instanceof FailoverableException || $failure instanceof ConnectionException) {
-            return true;
-        }
-        if ($failure instanceof RequestException && $failure->response !== null) {
-            $status = $failure->response->status();
-
-            return $status === 429 || $status >= 500;
-        }
-
-        return false;
     }
 
     /** @param Closure(): bool $cancelled */

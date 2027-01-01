@@ -53,6 +53,29 @@ final readonly class OfficeCoreSchema
 
         $this->addDispatchTenant();
         $this->addRunControls();
+        $this->addGenerationAttempts();
+    }
+
+    public function addGenerationAttempts(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        $runs = $this->db->table('ai_runs');
+        if (! $schema->hasColumn($runs, 'generation_attempts')) {
+            $schema->table($runs, static function (Blueprint $table): void {
+                $table->integer('generation_attempts')->default(0);
+            });
+        }
+    }
+
+    public function dropGenerationAttempts(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        $runs = $this->db->table('ai_runs');
+        if ($schema->hasColumn($runs, 'generation_attempts')) {
+            $schema->table($runs, static function (Blueprint $table): void {
+                $table->dropColumn('generation_attempts');
+            });
+        }
     }
 
     public function addRunControls(): void
