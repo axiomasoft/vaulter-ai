@@ -81,6 +81,7 @@ test('isolated Composer artifact installs verify core+documents, documents+colla
         // Pack first-party and local SDK ZIP dist archives without symlinks (offline Composer artifact repository).
         $localArchives = [
             [$root.'/packages/core', 'axiomasoft-vaulter-ai-core-1.0.0.zip', '1.0.0'],
+            [$root.'/packages/drive', 'axiomasoft-vaulter-ai-drive-1.0.0.zip', '1.0.0'],
             [$root.'/packages/documents', 'axiomasoft-vaulter-ai-documents-1.0.0.zip', '1.0.0'],
             [$root.'/packages/collaboration', 'axiomasoft-vaulter-ai-collaboration-1.0.0.zip', '1.0.0'],
             [$root.'/packages/sheets', 'axiomasoft-vaulter-ai-sheets-1.0.0.zip', '1.0.0'],
