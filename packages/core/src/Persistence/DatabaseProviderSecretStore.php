@@ -300,6 +300,8 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
             throw new InvalidArgumentException('Target key version must be >= 1.');
         }
 
+        $this->deriveVersionKey($targetVersion);
+
         $tenant = is_string($tenantId) && trim($tenantId) !== '' ? trim($tenantId) : null;
         $conn = is_string($connection) && trim($connection) !== '' ? trim($connection) : null;
 
@@ -556,12 +558,12 @@ final class DatabaseProviderSecretStore implements ProviderSecretStore
     private function deriveVersionKey(int $keyVersion): string
     {
         $keys = $this->config->get('vaulter-ai.secret_store.keys', []);
-        $configured = null;
-        if (is_array($keys)) {
-            $candidate = $keys[$keyVersion] ?? ($keys[(string) $keyVersion] ?? null);
-            if (is_string($candidate) && $candidate !== '') {
-                $configured = $candidate;
+        $configured = is_array($keys) ? ($keys[$keyVersion] ?? null) : null;
+        if (! is_string($configured) || trim($configured) === '') {
+            if ($keyVersion !== 1) {
+                throw new RuntimeException("A master key is required at vaulter-ai.secret_store.keys.{$keyVersion} for provider secret version {$keyVersion}.");
             }
+            $configured = null;
         }
 
         $raw = $configured ?? $this->config->get('app.key');

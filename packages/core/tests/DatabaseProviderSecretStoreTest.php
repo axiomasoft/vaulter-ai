@@ -141,3 +141,27 @@ test('nested provider secret reads preserve the PostgreSQL outer tenant even on 
         }, $tenant);
     }
 })->group('engine:pgsql');
+
+test('only provider secret version one can fall back to APP_KEY', function (array $keys): void {
+    config()->set('vaulter-ai.secret_store.keys', $keys);
+    config()->set('vaulter-ai.secret_store.key_version', 2);
+    $store = app(DatabaseProviderSecretStore::class);
+
+    expect(fn () => $store->rotate())->toThrow(RuntimeException::class, 'vaulter-ai.secret_store.keys.2');
+    expect(fn () => $store->put('tenant', 'provider', 'openai', 'test-secret'))
+        ->toThrow(RuntimeException::class, 'vaulter-ai.secret_store.keys.2');
+    expect($store->inspect('tenant', 'provider'))->toBeNull();
+
+    $store->put('tenant', 'provider', 'openai', 'test-secret', keyVersion: 1);
+    expect(fn () => $store->rotate(2))->toThrow(RuntimeException::class, 'vaulter-ai.secret_store.keys.2');
+    expect($store->resolve('provider', 'tenant')->apiKey())->toBe('test-secret');
+})->with([[[]], [[2 => '']], [[2 => '   ']]]);
+
+test('removing a provider master disables reads and rotation even with a cached derived key', function (): void {
+    $store = app(DatabaseProviderSecretStore::class);
+    $store->put('tenant', 'provider', 'openai', 'test-secret', keyVersion: 2);
+    config()->set('vaulter-ai.secret_store.keys', []);
+
+    expect(fn () => $store->resolve('provider', 'tenant'))->toThrow(OfficeException::class);
+    expect(fn () => $store->rotate(1))->toThrow(RuntimeException::class, 'vaulter-ai.secret_store.keys.2');
+});

@@ -61,9 +61,12 @@ return [
     ],
     'encryption' => [
         'key_id' => env('VAULTER_AI_KEY_ID', 'app-key-v1'),
+        // Master keys by payload key ID. Unmapped IDs use APP_KEY.
+        'keys' => [],
     ],
     'secret_store' => [
         'default_model' => env('VAULTER_AI_MODEL'),
+        // Versions above 1 require an explicit master key in keys.
         'key_version' => (int) env('VAULTER_AI_SECRET_KEY_VERSION', 1),
         'keys' => [],
         'connections' => [

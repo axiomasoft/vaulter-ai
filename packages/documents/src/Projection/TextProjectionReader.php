@@ -682,8 +682,7 @@ final readonly class TextProjectionReader
 
         [$payload, $encodedMac] = $parts;
         $mac = $this->b64uDecode($encodedMac);
-        $expectedMac = $this->cipher->signMac($this->macInput($context, $resourceId, $payload));
-        if ($mac === null || ! hash_equals($expectedMac, $mac)) {
+        if ($mac === null || ! $this->cipher->verifyMac($this->macInput($context, $resourceId, $payload), $mac)) {
             throw OfficeException::cursorExpired();
         }
 

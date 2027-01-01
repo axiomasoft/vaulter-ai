@@ -763,16 +763,16 @@ final readonly class SheetReader implements CurrentResourceMarker, ListsAddition
         }
 
         [$payload, $encodedMac] = $parts;
-        $expectedMac = rtrim(strtr(base64_encode($this->cipher->signMac(implode("\0", [
+        $message = implode("\0", [
             'sheet-read-cursor-v1',
             $payload,
             $context->tenantId,
             $context->projectScope,
             $context->effectiveSubject,
             $resourceId,
-        ]))), '+/', '-_'), '=');
+        ]);
 
-        if (! hash_equals($expectedMac, $encodedMac)) {
+        if (! $this->cipher->verifyMac($message, $encodedMac, base64Url: true)) {
             throw OfficeException::cursorExpired();
         }
 
