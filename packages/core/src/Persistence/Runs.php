@@ -42,7 +42,7 @@ final readonly class Runs
         string $sourceEventId,
         string $profileRevision,
         array $inputPayload,
-        int $inputTtlSeconds = 86400,
+        ?int $inputTtlSeconds = null,
         string $completionContract = RunCompletionContract::LEGACY,
         array $expectedResourceIds = [],
         ?bool $workerManaged = null,
@@ -87,10 +87,9 @@ final readonly class Runs
             $runId = $this->db->newUuid();
             $now = $this->db->clockNow($this->clock);
             $stamp = $this->db->utcTimestamp($now);
-            $expiresAt = $this->db->utcTimestamp($now->modify('+'.$inputTtlSeconds.' seconds'));
-
-            $controls = $this->controls?->initial($context, $now, $inputTtlSeconds) ?? [];
-            $expiresAt = $controls['context_until'] ?? $expiresAt;
+            $controls = $this->controls?->initial($context, $now, $inputTtlSeconds) ?? [
+                'context_until' => $this->db->utcTimestamp($now->modify('+'.($inputTtlSeconds ?? 604800).' seconds')),
+            ];
             $inserted = $this->db->query('ai_runs')->insertOrIgnore($controls + [
                 'run_id' => $runId,
                 'tenant_id' => $context->tenantId,
@@ -118,7 +117,7 @@ final readonly class Runs
                     'run_id' => $runId,
                     'key_id' => $encrypted['key_id'],
                     'encrypted_request' => $this->db->binaryLiteral($encrypted['ciphertext']),
-                    'expires_at' => $expiresAt,
+                    'expires_at' => $controls['context_until'],
                 ]);
             }
 
@@ -430,6 +429,7 @@ final readonly class Runs
                 if (! $alreadyVerified) {
                     $stepId = $this->nextStepIdInTransaction($rawRunId);
                     $enc = $this->cipher->encrypt($compactResult, $this->stepAad($rawRunId, $stepId));
+                    $this->lockStepProposal($proposalId);
                     $this->db->query('ai_run_steps')->insert([
                         'run_id' => $rawRunId,
                         'step_id' => $stepId,
@@ -881,6 +881,7 @@ final readonly class Runs
             ];
             $encrypted = $this->cipher->encrypt($resumePayload, $this->stepAad($runId, $stepId));
 
+            $this->lockStepProposal($proposalId);
             $this->db->query('ai_run_steps')->insert([
                 'run_id' => $runId,
                 'step_id' => $stepId,
@@ -985,6 +986,7 @@ final readonly class Runs
                 }
             }
 
+            $this->lockStepProposal($proposalId);
             $this->db->query('ai_run_steps')->insert([
                 'run_id' => $runId,
                 'step_id' => $stepId,
@@ -1463,6 +1465,15 @@ final readonly class Runs
         return null;
     }
 
+    // Steps have no proposal FK. Take the same parent lock as a tool-call FK check
+    // so ledger pruning waits for concurrent references before rechecking them.
+    private function lockStepProposal(?string $proposalId): void
+    {
+        if ($this->db->driver() !== 'sqlite' && $proposalId !== null && $this->isLowerUuid($proposalId)) {
+            $this->db->query('ai_proposals')->where('proposal_id', $proposalId)->sharedLock()->first(['proposal_id']);
+        }
+    }
+
     private function isLowerUuid(string $value): bool
     {
         return Str::isUuid($value) && $value === strtolower($value);
@@ -1724,6 +1735,7 @@ final readonly class Runs
         string $responseJson,
         array $compactResult,
     ): OfficeRunStep {
+        $this->lockStepProposal($proposalId);
         $stepQuery = $this->db->query('ai_run_steps')
             ->where('run_id', $runId)
             ->where('step_id', $stepId);

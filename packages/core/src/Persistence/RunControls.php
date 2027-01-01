@@ -41,7 +41,7 @@ final readonly class RunControls
     }
 
     /** @return array<string, string> */
-    public function initial(CallContext $context, DateTimeImmutable $now, int $ttl): array
+    public function initial(CallContext $context, DateTimeImmutable $now, ?int $ttl): array
     {
         $profile = $this->profile($context);
         $limits = [];
@@ -54,22 +54,33 @@ final readonly class RunControls
                 $limits[$field] = $value;
             }
         }
+        $seconds = $limits['run_context_ttl_seconds'] ?? $this->retentionSeconds('run_context_seconds', 604800);
+        $ttl = min($ttl ?? $seconds, $seconds);
+        $expiry = ['context_until' => $this->db->utcTimestamp($now->modify("+{$ttl} seconds"))];
         if ($limits === []) {
-            return [];
+            return $expiry;
         }
         $executor = $profile['executor'] ?? 'laravel-ai';
         if (! is_string($executor) || preg_match('/\A[a-zA-Z0-9._-]{1,64}\z/', $executor) !== 1) {
             throw OfficeException::invalidInput('Invalid executor key.');
         }
-        $ttl = min($ttl, $limits['run_context_ttl_seconds'] ?? $ttl);
 
-        return [
+        return $expiry + [
             'run_controls' => json_encode([
                 'profile' => $context->profile, 'executor' => $executor, 'steps' => 0, 'reads' => 0,
                 'stopped' => null, 'limits' => $limits,
             ], JSON_THROW_ON_ERROR),
-            'context_until' => $this->db->utcTimestamp($now->modify("+{$ttl} seconds")),
         ];
+    }
+
+    public function retentionSeconds(string $key, int $default): int
+    {
+        $seconds = $this->config->get('vaulter-ai.retention.'.$key, $default);
+        if (! is_int($seconds) || $seconds < 1 || $seconds > 2147483647) {
+            throw OfficeException::invalidInput("Invalid retention.{$key}.");
+        }
+
+        return $seconds;
     }
 
     public function retention(CallContext $context, int $requested): int

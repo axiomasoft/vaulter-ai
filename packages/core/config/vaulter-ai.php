@@ -13,6 +13,10 @@ return [
     'workspace_prefix' => env('VAULTER_AI_WORKSPACE_PREFIX', 'office'),
     'workspace_middleware' => ['web'],
     'default_profile' => env('VAULTER_AI_DEFAULT_PROFILE', 'documents'),
+    'retention' => [
+        'run_context_seconds' => 604800,
+        'run_ledger_seconds' => 7776000,
+    ],
     'profiles' => [
         // Use 'published' only with a host PublishedRevisionPolicy and a PublicationDirectory.
         // Validate the effective bindings with php artisan office:check-publications.
