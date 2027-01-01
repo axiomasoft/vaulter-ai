@@ -84,8 +84,12 @@ final readonly class ConnectBoardNodes implements OfficeCommand
             throw OfficeException::invalidInput('Invalid arguments for board.connect_nodes@1.');
         }
 
-        if (! $token->completeScope || ! in_array($token->selectorKind, ['board_frame', 'board_outline'], true)) {
-            throw OfficeException::preconditionFailed('Read board_frame or board_outline before preparing board.connect_nodes@1.');
+        $nodeIds = $token->dependencies['node_ids'] ?? null;
+        if (! $token->completeScope || $token->selectorKind !== 'board_frame'
+            || ! is_array($nodeIds)
+            || ! in_array($fromNodeId, $nodeIds, true)
+            || ! in_array($toNodeId, $nodeIds, true)) {
+            throw OfficeException::preconditionFailed('Read a board_frame containing both nodes before preparing board.connect_nodes@1.');
         }
 
         $writeMode = $resource->writeMode ?? 'snapshot';

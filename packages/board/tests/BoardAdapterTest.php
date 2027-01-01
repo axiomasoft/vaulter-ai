@@ -33,7 +33,7 @@ use Vaulter\Ai\Tests\Support\OfficeAdaptersTestCase;
 
 uses(OfficeAdaptersTestCase::class);
 
-test('Board adapter handles Octane flush, reads outline/frame, citations, and human-gated node/edge commands', function (): void {
+beforeEach(function (): void {
     $source = new class implements BoardSource
     {
         public function readOutline(CallContext $context, ResourceEntry $resource, ?string $query, ?int $limit, ?string $cursor): array
@@ -145,6 +145,35 @@ test('Board adapter handles Octane flush, reads outline/frame, citations, and hu
             return $this->ctx->tenantId === $tenantId ? $this->ctx : null;
         }
     });
+    $this->ctx = $ctx;
+    $this->executor = $executor;
+});
+
+test('Connecting board nodes requires a frame read covering both endpoints', function (array $selector, string $from, string $to): void {
+    $office = $this->app->make(Office::class);
+    $read = $office->handle($this->ctx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => 'board-1',
+        'selector' => (object) $selector,
+    ]));
+    expect($read->ok)->toBeTrue();
+
+    $prep = $office->handle($this->ctx, new OfficeRequest(1, OfficeOperation::Prepare, (object) [
+        'resource_id' => 'board-1',
+        'command' => ConnectBoardNodes::COMMAND,
+        'read_token' => $read->result->read_token,
+        'arguments' => (object) ['from_node_id' => $from, 'to_node_id' => $to],
+    ]));
+    expect($prep->ok)->toBeFalse()
+        ->and($prep->errorCode)->toBe(ErrorCode::PreconditionFailed);
+})->with([
+    'outline without node IDs' => [['kind' => 'board_outline'], 'n1', 'n2'],
+    'unread source' => [['kind' => 'board_frame', 'frame_id' => 'f1'], 'n3', 'n2'],
+    'unread destination' => [['kind' => 'board_frame', 'frame_id' => 'f1'], 'n1', 'n3'],
+]);
+
+test('Board adapter handles Octane flush, reads outline/frame, citations, and human-gated node/edge commands', function (): void {
+    $ctx = $this->ctx;
+    $executor = $this->executor;
     expect($this->app->make(OfficeRegistry::class)->reader(ResourceType::Board))->not->toBeNull();
     $this->app->forgetScopedInstances();
     expect($this->app->make(OfficeRegistry::class)->reader(ResourceType::Board))->not->toBeNull();
