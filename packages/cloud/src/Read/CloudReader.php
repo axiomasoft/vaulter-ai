@@ -9,11 +9,11 @@ use Vaulter\Ai\Cloud\Contracts\CloudSource;
 use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
-use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Read\SourceScope;
 
 /**
  * Authorized ResourceReader for Vaulter Cloud supporting cloud_folder_tree and cloud_node_meta selectors.
@@ -87,7 +87,7 @@ final readonly class CloudReader implements ListsReadSelectors, ResourceReader
         if ($resolved === null) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->assertScope($resolved, $context, $resource);
+        $marker = SourceScope::assert($resolved, $context, $resource);
 
         $nodes = [];
         $nodeIds = [$resolved['root_folder_id']];
@@ -114,7 +114,6 @@ final readonly class CloudReader implements ListsReadSelectors, ResourceReader
         $nextCursor = $truncated && is_string($resolved['next_cursor'] ?? null) && $resolved['next_cursor'] !== ''
             ? $resolved['next_cursor']
             : null;
-        $marker = new Marker($resolved['generation'] ?? 1, $resolved['position'] ?? 1);
 
         return new ReadPage(
             marker: $marker,
@@ -159,7 +158,7 @@ final readonly class CloudReader implements ListsReadSelectors, ResourceReader
         if ($resolved === null || $resolved['node_id'] !== $nodeId) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->assertScope($resolved, $context, $resource);
+        $marker = SourceScope::assert($resolved, $context, $resource);
 
         $data = [
             'kind' => 'cloud_node_meta',
@@ -180,8 +179,6 @@ final readonly class CloudReader implements ListsReadSelectors, ResourceReader
             $data['updated_at'] = $resolved['updated_at'];
         }
 
-        $marker = new Marker($resolved['generation'] ?? 1, $resolved['position'] ?? 1);
-
         return new ReadPage(
             marker: $marker,
             data: (object) $data,
@@ -196,21 +193,5 @@ final readonly class CloudReader implements ListsReadSelectors, ResourceReader
                 'node_kind' => $resolved['node_kind'],
             ],
         );
-    }
-
-    /**
-     * @param  array<string, mixed>  $resolved
-     */
-    private function assertScope(array $resolved, CallContext $context, ResourceEntry $resource): void
-    {
-        if (array_key_exists('resource_id', $resolved) && $resolved['resource_id'] !== $resource->resourceId) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (array_key_exists('tenant_id', $resolved) && $resolved['tenant_id'] !== $context->tenantId) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (array_key_exists('subject', $resolved) && $resolved['subject'] !== $context->effectiveSubject) {
-            throw OfficeException::resourceUnavailable();
-        }
     }
 }

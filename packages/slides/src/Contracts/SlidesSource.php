@@ -14,11 +14,11 @@ interface SlidesSource
 {
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
-     *     generation?: int,
-     *     position?: int,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
+     *     generation: int,
+     *     position: int,
      *     truncated?: bool,
      *     next_cursor?: ?string,
      *     slides: list<array{slide_id: string, index: int, title: string, layout?: string, has_notes?: bool}>
@@ -34,15 +34,15 @@ interface SlidesSource
 
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
      *     slide_id: string,
      *     index: int,
      *     title: string,
      *     layout?: string,
-     *     generation?: int,
-     *     position?: int,
+     *     generation: int,
+     *     position: int,
      *     shapes: list<array{shape_id: string, type: string, text: string}>
      * }|null
      */
@@ -54,13 +54,13 @@ interface SlidesSource
 
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
      *     slide_id: string,
      *     notes: string,
-     *     generation?: int,
-     *     position?: int
+     *     generation: int,
+     *     position: int
      * }|null
      */
     public function readNotes(

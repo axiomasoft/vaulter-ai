@@ -14,11 +14,11 @@ interface MailSource
 {
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
-     *     generation?: int,
-     *     position?: int,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
+     *     generation: int,
+     *     position: int,
      *     truncated?: bool,
      *     next_cursor?: ?string,
      *     folders: list<array{folder_id: string, name: string, unread_count: int, message_count: int}>
@@ -33,13 +33,13 @@ interface MailSource
 
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
      *     thread_id: string,
      *     mail_subject: string,
-     *     generation?: int,
-     *     position?: int,
+     *     generation: int,
+     *     position: int,
      *     truncated?: bool,
      *     next_cursor?: ?string,
      *     messages: list<array{message_id: string, from: string, sent_at: string, snippet: string}>
@@ -55,9 +55,9 @@ interface MailSource
 
     /**
      * @return array{
-     *     resource_id?: string,
-     *     tenant_id?: string,
-     *     subject?: string,
+     *     resource_id: string,
+     *     tenant_id: string,
+     *     subject: string,
      *     message_id: string,
      *     thread_id: string,
      *     mail_subject: string,
@@ -66,8 +66,8 @@ interface MailSource
      *     cc?: list<string>,
      *     sent_at: string,
      *     text_body: string,
-     *     generation?: int,
-     *     position?: int,
+     *     generation: int,
+     *     position: int,
      *     attachments?: list<array{attachment_id: string, filename: string, mime_type: string, size_bytes: int}>
      * }|null
      */

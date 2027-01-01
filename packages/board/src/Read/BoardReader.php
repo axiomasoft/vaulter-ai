@@ -9,11 +9,11 @@ use Vaulter\Ai\Board\Contracts\BoardSource;
 use Vaulter\Ai\Core\Contracts\ListsReadSelectors;
 use Vaulter\Ai\Core\Contracts\ResourceReader;
 use Vaulter\Ai\Core\Data\CallContext;
-use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Read\SourceScope;
 
 /**
  * Authorized ResourceReader for Vaulter boards supporting board_outline and board_frame selectors.
@@ -82,7 +82,7 @@ final readonly class BoardReader implements ListsReadSelectors, ResourceReader
         if ($resolved === null) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->assertScope($resolved, $context, $resource);
+        $marker = SourceScope::assert($resolved, $context, $resource);
 
         $frames = [];
         foreach ($resolved['frames'] as $frame) {
@@ -97,7 +97,6 @@ final readonly class BoardReader implements ListsReadSelectors, ResourceReader
         $nextCursor = $truncated && is_string($resolved['next_cursor'] ?? null) && $resolved['next_cursor'] !== ''
             ? $resolved['next_cursor']
             : null;
-        $marker = new Marker($resolved['generation'] ?? 1, $resolved['position'] ?? 1);
 
         return new ReadPage(
             marker: $marker,
@@ -140,7 +139,7 @@ final readonly class BoardReader implements ListsReadSelectors, ResourceReader
         if ($resolved === null || $resolved['frame_id'] !== $frameId) {
             throw OfficeException::resourceUnavailable();
         }
-        $this->assertScope($resolved, $context, $resource);
+        $marker = SourceScope::assert($resolved, $context, $resource);
 
         $nodes = [];
         $nodeIds = [];
@@ -172,8 +171,6 @@ final readonly class BoardReader implements ListsReadSelectors, ResourceReader
             $edges[] = (object) $item;
         }
 
-        $marker = new Marker($resolved['generation'] ?? 1, $resolved['position'] ?? 1);
-
         return new ReadPage(
             marker: $marker,
             data: (object) [
@@ -193,21 +190,5 @@ final readonly class BoardReader implements ListsReadSelectors, ResourceReader
                 'node_ids' => $nodeIds,
             ],
         );
-    }
-
-    /**
-     * @param  array<string, mixed>  $resolved
-     */
-    private function assertScope(array $resolved, CallContext $context, ResourceEntry $resource): void
-    {
-        if (array_key_exists('resource_id', $resolved) && $resolved['resource_id'] !== $resource->resourceId) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (array_key_exists('tenant_id', $resolved) && $resolved['tenant_id'] !== $context->tenantId) {
-            throw OfficeException::resourceUnavailable();
-        }
-        if (array_key_exists('subject', $resolved) && $resolved['subject'] !== $context->effectiveSubject) {
-            throw OfficeException::resourceUnavailable();
-        }
     }
 }
