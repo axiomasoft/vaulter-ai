@@ -27,7 +27,7 @@ final readonly class OfficeDatabase
     public function __construct(
         private DatabaseManager $db,
         private ConfigRepository $config,
-        private ?TransactionRunner $transactions = null,
+        private TransactionRunner $transactions = new DefaultTransactionRunner,
     ) {}
 
     public function connection(): Connection
@@ -65,7 +65,7 @@ final readonly class OfficeDatabase
      */
     public function transaction(Closure $callback, ?string $tenantId = null, int $attempts = 3): mixed
     {
-        return $this->runner()->run(
+        return $this->transactions->run(
             connection: $this->connection(),
             callback: static fn (Connection $_connection): mixed => $callback(),
             tenantId: $tenantId,
@@ -78,12 +78,7 @@ final readonly class OfficeDatabase
      */
     public function afterCommit(Closure $callback): void
     {
-        $this->runner()->afterCommit($this->connection(), $callback);
-    }
-
-    private function runner(): TransactionRunner
-    {
-        return $this->transactions ?? new DefaultTransactionRunner;
+        $this->transactions->afterCommit($this->connection(), $callback);
     }
 
     public function newUuid(): string

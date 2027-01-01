@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Console;
 
 use Illuminate\Console\Command;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Override;
 use RuntimeException;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\PrunesOfficeData;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\PruneBatch;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Core\Persistence\RunControls;
 use Vaulter\Ai\Core\Persistence\RunRetention;
@@ -23,7 +25,7 @@ final class PruneOfficeData extends Command
     #[Override]
     protected $description = 'Prune expired Office data and retain command identity for reconciliation';
 
-    public function handle(OfficeDatabase $db, Clock $clock, ConfigRepository $config, RunControls $controls): int
+    public function handle(OfficeDatabase $db, Clock $clock, Container $app, RunControls $controls): int
     {
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 1000]]);
         if ($limit === false) {
@@ -33,7 +35,15 @@ final class PruneOfficeData extends Command
         }
         $now = $db->clockNow($clock);
         $stamp = $db->utcTimestamp($now);
-        $total = $db->transaction(function () use ($db, $config, $now, $stamp, $limit, $controls): int {
+        $batch = new PruneBatch($stamp, $limit, $this->option('dry-run'));
+        $pruners = [];
+        foreach ($app->tagged(PrunesOfficeData::TAG) as $pruner) {
+            if ($pruner instanceof PrunesOfficeData) {
+                $pruners[] = $pruner;
+            }
+        }
+
+        $total = $db->transaction(function () use ($db, $pruners, $batch, $now, $stamp, $limit, $controls): int {
             $total = 0;
             $hasControls = $db->connection()->getSchemaBuilder()->hasColumn($db->table('ai_runs'), 'context_until');
             if ($hasControls) {
@@ -43,7 +53,7 @@ final class PruneOfficeData extends Command
                 $this->info("Expired run contexts: {$contexts}");
                 $total += $contexts;
             } else {
-                $total += $this->deleteBatch($db->query('ai_run_inputs')->where('expires_at', '<=', $stamp), 'run_id', 'expires_at', $limit);
+                $total += $batch->delete($db->query('ai_run_inputs')->where('expires_at', '<=', $stamp), 'run_id', 'expires_at');
             }
             foreach ([
                 ['ai_read_tokens', 'token_hash', 'expires_at'],
@@ -51,44 +61,33 @@ final class PruneOfficeData extends Command
                 ['ai_chat_sessions', 'session_id', 'retention_until'],
             ] as [$table, $id, $expiry]) {
                 $query = $db->query($table)->where($expiry, '<=', $stamp);
-                $total += $this->deleteBatch($query, $id, $expiry, $limit);
+                $total += $batch->delete($query, $id, $expiry);
             }
 
             $proposals = $db->query('ai_proposals')->where('expires_at', '<=', $stamp);
             $activeDispatches = $db->query('ai_dispatches')->select('proposal_id')->whereIn('state', ['ready', 'leased']);
-            if ($db->connection()->getSchemaBuilder()->hasTable($db->table('ai_review_projections'))) {
-                $needed = $db->query('ai_review_projections')->select('proposal_id')->where(static function (Builder $query): void {
-                    $query->whereIn('phase', ['prepared', 'approved'])->orWhereColumn('delivered_version', '<', 'source_version');
-                });
-                $proposals->whereNotIn('proposal_id', $needed);
+            foreach ($pruners as $pruner) {
+                $protected = $pruner->protectedProposalIds();
+                if ($protected !== null) {
+                    $proposals->whereNotIn('proposal_id', $protected);
+                }
             }
             $proposalIds = (clone $proposals)->select('proposal_id')->whereNotIn('proposal_id', $activeDispatches);
             $payloads = $db->query('ai_proposal_payloads')->whereIn('proposal_id', $proposalIds);
-            $total += $this->deleteBatch($payloads, 'proposal_id', 'proposal_id', $limit);
+            $total += $batch->delete($payloads, 'proposal_id', 'proposal_id');
             $unreferenced = (clone $proposals)
                 ->whereNotIn('proposal_id', $db->query('ai_owner_routes')->select('proposal_id'))
                 ->whereNotIn('proposal_id', $db->query('ai_tool_calls')->select('proposal_id')->whereNotNull('proposal_id'))
                 ->whereNotIn('proposal_id', $db->query('ai_run_steps')->select('proposal_id')->whereNotNull('proposal_id'));
-            $batch = (clone $unreferenced)->orderBy('expires_at')->orderBy('proposal_id')->limit($limit)->pluck('proposal_id');
-            $total += $this->option('dry-run') ? $batch->count() : $unreferenced->whereIn('proposal_id', $batch)->delete();
+            $selected = (clone $unreferenced)->orderBy('expires_at')->orderBy('proposal_id')->limit($limit)->pluck('proposal_id');
+            $total += $batch->dryRun ? $selected->count() : $unreferenced->whereIn('proposal_id', $selected)->delete();
 
-            if ($db->connection()->getSchemaBuilder()->hasTable($db->table('ai_review_backfills'))) {
-                // Proposal deletion cascades to projections. Checkpoints have only a logical tenant key.
-                $tenants = $db->query('ai_proposals')->select('tenant_id');
-                if ($this->option('dry-run')) {
-                    $tenants->whereNotIn('proposal_id', $batch);
-                }
-                $orphaned = $db->query('ai_review_backfills')->whereNotIn('tenant_id', $tenants);
-                $total += $this->deleteBatch($orphaned, 'tenant_id', 'tenant_id', $limit);
+            $remaining = $db->query('ai_proposals');
+            if ($batch->dryRun) {
+                $remaining->whereNotIn('proposal_id', $selected);
             }
-
-            $prefix = $config->get('vaulter.database.table_prefix', 'v_');
-            $evidence = is_string($prefix) && preg_match('/\A[a-z][a-z0-9_]*_\z/', $prefix) === 1
-                ? $prefix.'ai_text_command_evidence'
-                : $db->table('ai_text_command_evidence');
-            if ($db->connection()->getSchemaBuilder()->hasTable($evidence)) {
-                $total += $this->deleteBatch($db->connection()->table($evidence)->where('expires_at', '<=', $stamp),
-                    'receipt_id', 'expires_at', $limit);
+            foreach ($pruners as $pruner) {
+                $total += $pruner->prune($batch, clone $remaining);
             }
 
             if ($hasControls) {
@@ -213,17 +212,5 @@ final class PruneOfficeData extends Command
         $this->info("Expired owner routes: {$routeCount}");
 
         return $ids->count() + $routeCount;
-    }
-
-    private function deleteBatch(Builder $query, string $id, string $order, int $limit): int
-    {
-        $batch = (clone $query)->select($id)->orderBy($order)->limit($limit);
-        if ($order !== $id) {
-            $batch->orderBy($id);
-        }
-
-        $query->whereIn($id, $batch);
-
-        return $this->option('dry-run') ? $query->count() : $query->delete();
     }
 }

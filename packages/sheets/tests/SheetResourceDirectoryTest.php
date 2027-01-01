@@ -2,15 +2,21 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 use Vaulter\Ai\Core\Contracts\ResourceDirectory;
+use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Enums\ResourceType;
+use Vaulter\Ai\Core\Persistence\DefaultTransactionRunner;
+use Vaulter\Ai\Drive\VaulterTransactionRunner;
 use Vaulter\Ai\Sheets\Host\SheetResourceDirectory;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
+use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Drive\Enums\Access\InheritanceRestriction;
+use Vaulter\Exceptions\Database\ConcurrentUpdateException;
 
 abstract class StandaloneSheetDirectoryTestCase extends OfficeTestCase
 {
@@ -54,4 +60,29 @@ test('standalone Sheets enforces Drive visibility, type and edit rights for look
     expect($bound->findAccessible($fixture->context, $second->id))->toBeNull()
         ->and($bound->filterAccessible($context, $ids))->toBe([])
         ->and($directory->findAccessible($context, $second->id)?->resourceId)->toBe($second->id);
+});
+
+test('standalone Sheets uses Vaulter retries and only publishes the successful attempt', function (): void {
+    $runner = app(TransactionRunner::class);
+    $connection = app(VaulterDatabase::class)->connection();
+    expect($runner)->toBeInstanceOf(VaulterTransactionRunner::class);
+
+    $attempts = 0;
+    $committed = [];
+    $result = $runner->run($connection, static function (Connection $tx) use ($connection, $runner, &$attempts, &$committed): int {
+        expect($tx)->toBe($connection)->and($tx->transactionLevel())->toBe(1);
+        $attempt = ++$attempts;
+        $runner->afterCommit($tx, static function () use ($attempt, &$committed): void {
+            $committed[] = $attempt;
+        });
+        expect($committed)->toBe([]);
+        if ($attempt === 1) {
+            throw new ConcurrentUpdateException;
+        }
+
+        return $attempt;
+    }, tenantId: '61', attempts: 2);
+
+    expect($result)->toBe(2)->and($committed)->toBe([2])
+        ->and(app()->resolved(DefaultTransactionRunner::class))->toBeFalse();
 });

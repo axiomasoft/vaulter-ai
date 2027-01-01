@@ -14,7 +14,7 @@ providers register after package providers, so a plain `singleton()` wins).
 | `CommandWriteCapability` | registry-based; documents binds its own | Writes depend on host state (for example a strict collaboration profile) |
 | `ProviderSecretStore` | `DatabaseProviderSecretStore` (per-tenant, encrypted) | Secrets come from a vault |
 | `ProposalSuggestionPort` | documents: tracked-change suggestions | Proposals should appear somewhere else in the editor |
-| `TransactionRunner` | owner-specific | Never, unless you replace the database layer |
+| `TransactionRunner` | Documents and Sheets share `VaulterTransactionRunner` on the Vaulter connection. Standalone Office connections use `DefaultTransactionRunner`. | You replace the database layer |
 | `Clock` | `SystemClock` | Tests |
 
 ## Call context
@@ -309,6 +309,14 @@ Preview each batch with `office:prune-data --dry-run --limit=100` and schedule
 backfills missing deadlines from run creation using
 `vaulter-ai.retention.run_context_seconds` (7 days). New runs use the profile
 TTL when set. A shorter explicit input or session lifetime still applies.
+
+Packages can tag a `PrunesOfficeData` implementation with `PrunesOfficeData::TAG`.
+The command protects proposals and payloads selected by `protectedProposalIds()`
+before pruning. It then calls `prune()` in the same transaction with a query for
+the surviving proposals. During a dry run this query excludes the proposed
+deletions. Use `PruneBatch::delete()` for the shared preview and per-table limit.
+Documents uses these hooks to retain pending reviews and remove orphaned
+review checkpoints and expired command evidence.
 
 Expired, unleased runs discard encrypted inputs and step payloads. Deleting a
 chat removes its run inputs immediately. Unresolved dispatches and retryable

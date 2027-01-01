@@ -12,10 +12,7 @@ use Throwable;
 use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use WeakMap;
 
-/**
- * Standalone TransactionRunner matching VaulterDatabase::transaction() guarantees
- * (transaction-local tenant context, SET CONSTRAINTS ALL IMMEDIATE, and #61964 failed-COMMIT cleanup).
- */
+/** Standalone transactions for connections without a VaulterDatabase. */
 final class DefaultTransactionRunner implements TransactionRunner
 {
     /** @var WeakMap<Connection, stdClass> */
@@ -49,10 +46,7 @@ final class DefaultTransactionRunner implements TransactionRunner
                     $this->attempts[$txConnection] = $attempt;
                 }
 
-                if ($tenantId !== null && $tenantId !== '' && $txConnection->getDriverName() === 'pgsql') {
-                    $txConnection->select("SELECT set_config('vaulter.tenant_id', ?, true)", [$tenantId]);
-                }
-
+                TransactionTenant::apply($txConnection, $tenantId);
                 $result = $callback($txConnection);
 
                 if ($txConnection->transactionLevel() === 1 && $txConnection->getDriverName() === 'pgsql') {
