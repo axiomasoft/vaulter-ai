@@ -27,8 +27,8 @@ test('default profiles get a deadline and pruning previews and backfills legacy 
     $id = $runs->createOrFind($ctx, 'agentools', 'legacy', '1', ['text' => 'private'])->runId;
     $runs->recordStep($ctx, $id, OfficeOperation::Read, 'finished', compactResult: ['text' => 'private']);
     $run = $db->query('ai_runs')->where('run_id', $id);
-    $until = $db->utcTimestamp($this->fixedClock->now()->modify('+42 seconds'));
-    expect((clone $run)->value('context_until'))->toBe($until);
+    $until = $this->fixedClock->now()->modify('+42 seconds');
+    expect($db->parseUtcTimestamp((clone $run)->value('context_until'))?->getTimestamp())->toBe($until->getTimestamp());
     $run->update(['context_until' => null]);
     $db->query('ai_run_inputs')->update(['expires_at' => $db->utcTimestamp($this->fixedClock->now()->modify('+1 day'))]);
     $this->fixedClock->advanceSeconds(43);
@@ -39,7 +39,7 @@ test('default profiles get a deadline and pruning previews and backfills legacy 
         ->and($runs->find($ctx, $id)->input)->toBe(['text' => 'private'])
         ->and($db->query('ai_run_steps')->value('encrypted_compact_result'))->not->toBeNull();
     $this->artisan('office:prune-data')->assertSuccessful();
-    expect((clone $run)->value('context_until'))->toBe($until)
+    expect($db->parseUtcTimestamp((clone $run)->value('context_until'))?->getTimestamp())->toBe($until->getTimestamp())
         ->and((clone $run)->value('context_pruned_at'))->not->toBeNull()
         ->and($db->query('ai_run_inputs')->count())->toBe(0)
         ->and($db->query('ai_run_steps')->value('encrypted_compact_result'))->toBeNull();
@@ -79,7 +79,7 @@ test('chat erasure defers only unsettled recovery and ledger pruning respects ow
     $steps = $db->query('ai_run_steps')->where('run_id', $id);
     expect($db->query('ai_runs')->where('cancel_requested', true)->count())->toBe(2)
         ->and($db->query('ai_run_inputs')->count())->toBe(0)
-        ->and((clone $run)->value('context_until'))->toBe($db->utcTimestamp($this->fixedClock->now()));
+        ->and($db->parseUtcTimestamp((clone $run)->value('context_until'))?->getTimestamp())->toBe($this->fixedClock->now()->getTimestamp());
     foreach (['key_id', 'encrypted_resume_input', 'encrypted_compact_result'] as $column) {
         expect((clone $steps)->value($column))->not->toBeNull()
             ->and($db->query('ai_run_steps')->where('run_id', $plain)->value($column))->toBeNull();
