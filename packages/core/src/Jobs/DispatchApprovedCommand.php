@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Jobs;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\Log;
 use stdClass;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\ApprovedCommandContextResolver;
@@ -39,7 +40,15 @@ final class DispatchApprovedCommand implements ShouldQueue
 
     public int $backoff = 60;
 
-    public function __construct(public readonly string $tenantId, public readonly string $proposalId) {}
+    public function __construct(public readonly string $tenantId, public readonly string $proposalId, public readonly ?string $reservedUntil = null) {}
+
+    public function failed(Throwable $exception): void
+    {
+        $db = app(OfficeDatabase::class);
+        $db->transaction(fn (): int => $db->query('ai_dispatches')
+            ->where('tenant_id', $this->tenantId)->where('proposal_id', $this->proposalId)
+            ->where('state', 'ready')->update(['last_error' => 'dispatch_failed']), $this->tenantId);
+    }
 
     public function handle(
         ApprovedDispatches $dispatches,
@@ -56,6 +65,9 @@ final class DispatchApprovedCommand implements ShouldQueue
     ): void {
         $context = $resolver?->resolve($this->tenantId, $this->proposalId);
         if ($context === null || $context->tenantId !== $this->tenantId) {
+            Log::warning('Approved command context unavailable.', ['proposal_id' => $this->proposalId]);
+            $this->release($this->backoff);
+
             return;
         }
         $route = $routes->forProposal($context, $this->proposalId);
@@ -67,7 +79,7 @@ final class DispatchApprovedCommand implements ShouldQueue
         if ($proposal === null) {
             return;
         }
-        $lease = $dispatches->claim($scope, $this->proposalId);
+        $lease = $dispatches->claim($scope, $this->proposalId, $this->reservedUntil ?? null);
         if ($lease === null) {
             return;
         }
@@ -80,6 +92,15 @@ final class DispatchApprovedCommand implements ShouldQueue
                     throw $failure;
                 }
                 $dispatches->finish($scope, $this->proposalId, $lease, 'ready');
+
+                return;
+            }
+            if ($outcome === null && $dispatches->exhausted($scope, $this->proposalId, $lease, $proposal->plan->expiresAt)) {
+                if ($dispatches->finish($scope, $this->proposalId, $lease, 'exhausted')) {
+                    $runs?->syncProposalOutcome($context, $this->proposalId, 'failed', safeError: 'dispatch_exhausted');
+                    $this->dispatchLinkedChatRuns($context, $db, $bus, $wakeup);
+                    $this->syncExternalLinkedChats($context, $runs, $db, $channelBridge);
+                }
 
                 return;
             }

@@ -64,6 +64,7 @@ CREATE TABLE v_ai_text_blocks (
     ordinal integer NOT NULL CHECK (ordinal >= 0),
     node_kind varchar(16) NOT NULL CHECK (node_kind IN ('paragraph','heading')),
     heading_path jsonb NOT NULL CHECK (jsonb_typeof(heading_path) = 'array'),
+    heading_block_ids jsonb,
     search_text text NOT NULL,
     formatted_node jsonb NOT NULL CHECK (jsonb_typeof(formatted_node) = 'object'),
     source_hash bytea NOT NULL CHECK (octet_length(source_hash) = 32),

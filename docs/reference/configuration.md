@@ -188,7 +188,7 @@ authoritative direct reads enabled. Keep the reader profile in published mode.
 
 | Key | Env | Default | Meaning |
 | --- | --- | --- | --- |
-| `projector_version` | — | 1 | Version of the text projection; bump to force a rebuild |
+| `projector_version` | — | 2 | Minimum text projection version. Increase it to rebuild on the next indexing pass. |
 | `default_tenant_id` | `VAULTER_AI_DOCUMENTS_DEFAULT_TENANT_ID` | — | Tenant for projections built outside a request |
 | `default_project_scope` | `VAULTER_AI_DOCUMENTS_DEFAULT_PROJECT_SCOPE` | `default` | Project scope for the same |
 | `read.live_fallback_on_lag` | `VAULTER_AI_DOCUMENTS_LIVE_FALLBACK_ON_LAG` | `false` | When the projection lags behind the working state or `after_receipt`, read the live document (authorized) instead of failing with `projection_pending` |
@@ -247,7 +247,15 @@ its 413 error response if clients require the Office JSON error body at that bou
 
 ## Recovering an interrupted Office run
 
-Recover expired leases with `php artisan office:recover-runs --limit=100`.
+Schedule `php artisan office:recover-runs --limit=100` **every minute** and run
+a worker for `office-agent`. Both are required. The command recovers expired
+leases, retries due worker-managed queued and reconcile runs, and republishes ready dispatches
+after a 60-second grace period. Each pass processes up to the specified limit.
+The migration marks existing chat runs for recovery. Existing non-chat runs
+need explicit resumption because their channels may also contain caller-managed drafts.
+The worker checks for an existing owner outcome before exhausting an expired
+proposal or one over `vaulter-ai.limits.max_dispatch_attempts` (default 5).
+
 Each new commit step keeps the original command ID, owner key, proposal,
 digest and expected generation and position in its encrypted resume input.
 Existing steps remain readable. A worker checks the owner outcome under the

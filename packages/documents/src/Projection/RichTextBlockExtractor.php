@@ -25,13 +25,13 @@ final readonly class RichTextBlockExtractor
      * @param  array<string, mixed>  $doc
      * @return list<ExtractedTextBlock>
      */
-    public function extract(array $doc): array
+    public function extract(array $doc, ?ContentProtectionPolicy $policy = null): array
     {
         if (($doc['type'] ?? null) !== 'doc') {
             throw OfficeException::unsupportedContent('Root document node must have type doc.');
         }
 
-        /** @var array<int, string> $headingStack */
+        /** @var array<int, array{label:string,id:?string}> $headingStack */
         $headingStack = [];
         /** @var array<string, true> $seenBlockIds */
         $seenBlockIds = [];
@@ -40,10 +40,45 @@ final readonly class RichTextBlockExtractor
 
         $children = $doc['content'] ?? [];
         if (is_array($children)) {
-            $this->walkChildren($children, null, $headingStack, $seenBlockIds, $blocks);
+            $hiddenIds = $policy === null ? [] : self::hiddenBlockIds($doc, $policy);
+            if ($policy !== null && isset($hiddenIds[''])) {
+                // IDs alone cannot distinguish visible and hidden legacy headings.
+                return $this->extract(self::visibleTree($doc, $policy));
+            }
+            $this->walkChildren($children, null, $headingStack, $seenBlockIds, $blocks, $hiddenIds);
         }
 
         return $blocks;
+    }
+
+    /**
+     * Retain only section boundaries from hidden subtrees so earlier headings cannot reappear.
+     *
+     * @param  array<string,mixed>  $node
+     * @return array<string,mixed>
+     */
+    public static function visibleTree(array $node, ContentProtectionPolicy $policy, bool $hidden = false): array
+    {
+        $hidden = $hidden || ! $policy->canReadNode($node);
+        if ($hidden && ($node['type'] ?? null) === 'heading') {
+            $attrs = is_array($node['attrs'] ?? null) ? $node['attrs'] : [];
+
+            return ['type' => 'heading', 'attrs' => ['level' => $attrs['level'] ?? 1]];
+        }
+        $visible = [];
+        if (is_array($node['content'] ?? null)) {
+            foreach ($node['content'] as $child) {
+                if (is_array($child)) {
+                    $filtered = self::visibleTree(array_filter($child, is_string(...), ARRAY_FILTER_USE_KEY), $policy, $hidden);
+                    if ($filtered !== []) {
+                        $visible[] = $filtered;
+                    }
+                }
+            }
+            $node['content'] = $visible;
+        }
+
+        return $hidden ? ($visible === [] ? [] : ['type' => 'doc', 'content' => $visible]) : $node;
     }
 
     /**
@@ -159,8 +194,9 @@ final readonly class RichTextBlockExtractor
 
     /**
      * @param  array<mixed>  $children
-     * @param  array<int, string>  $headingStack
+     * @param  array<int, array{label:string,id:?string}>  $headingStack
      * @param  array<string, true>  $seenBlockIds
+     * @param  array<string,true>  $hiddenIds
      * @param  list<ExtractedTextBlock>  $blocks
      */
     private function walkChildren(
@@ -169,6 +205,7 @@ final readonly class RichTextBlockExtractor
         array &$headingStack,
         array &$seenBlockIds,
         array &$blocks,
+        array $hiddenIds,
     ): void {
         foreach ($children as $child) {
             if (! is_array($child)) {
@@ -203,14 +240,20 @@ final readonly class RichTextBlockExtractor
                 $plainText = $this->plainText($normalized);
 
                 if ($type === 'heading') {
-                    $this->pushHeading($headingStack, $attrs['level'] ?? 1, $plainText);
+                    $this->pushHeading($headingStack, $attrs['level'] ?? 1, $plainText, $rawBlockId);
+                }
+
+                if (isset($hiddenIds[$rawBlockId])) {
+                    continue;
                 }
 
                 ksort($headingStack);
-                $headingPath = array_values(array_filter(
+                $visibleHeadings = $hiddenIds === [] ? $headingStack : array_filter(
                     $headingStack,
-                    static fn (string $label): bool => $label !== '',
-                ));
+                    static fn (array $heading): bool => $heading['id'] === null || ! isset($hiddenIds[$heading['id']]),
+                );
+                $headingPath = array_column($visibleHeadings, 'label');
+                $headingBlockIds = array_column($visibleHeadings, 'id');
 
                 $searchText = trim(implode(' ', [...$headingPath, $plainText]));
                 try {
@@ -229,6 +272,7 @@ final readonly class RichTextBlockExtractor
                     searchText: $searchText,
                     formattedNode: $normalized,
                     sourceHashBinary: hash('sha256', $encodedNode, true),
+                    headingBlockIds: $headingBlockIds,
                 );
 
                 continue;
@@ -236,15 +280,15 @@ final readonly class RichTextBlockExtractor
 
             if (isset($child['content']) && is_array($child['content'])) {
                 $childParent = is_string($rawBlockId) && $rawBlockId !== '' ? $rawBlockId : $parentId;
-                $this->walkChildren($child['content'], $childParent, $headingStack, $seenBlockIds, $blocks);
+                $this->walkChildren($child['content'], $childParent, $headingStack, $seenBlockIds, $blocks, $hiddenIds);
             }
         }
     }
 
     /**
-     * @param  array<int, string>  $stack
+     * @param  array<int, array{label:string,id:?string}>  $stack
      */
-    private function pushHeading(array &$stack, mixed $rawLevel, string $text): void
+    private function pushHeading(array &$stack, mixed $rawLevel, string $text, ?string $id = null): void
     {
         $level = is_numeric($rawLevel) ? (int) $rawLevel : 1;
         $level = max(1, min(6, $level));
@@ -255,7 +299,7 @@ final readonly class RichTextBlockExtractor
         }
         $trimmed = trim($text);
         if ($trimmed !== '') {
-            $stack[$level] = $trimmed;
+            $stack[$level] = ['label' => $trimmed, 'id' => $id];
         }
     }
 
@@ -326,6 +370,48 @@ final readonly class RichTextBlockExtractor
     public static function findBlockWithAncestors(array $document, string $blockId): ?array
     {
         return self::searchBlockWithAncestors($document, $blockId, [], []);
+    }
+
+    /**
+     * @param  array<string,mixed>  $document
+     * @return array<string,true>
+     */
+    public static function hiddenBlockIds(array $document, ContentProtectionPolicy $policy): array
+    {
+        $hidden = [];
+        foreach (self::protectedBlockModes($document, $policy) as $id => $mode) {
+            if ($mode === 'hidden') {
+                $hidden[$id] = true;
+            }
+        }
+
+        return $hidden;
+    }
+
+    /**
+     * @param  list<string>  $path
+     * @param  list<mixed>  $ids
+     * @param  array<string,true>  $hiddenIds
+     * @return list<string>
+     */
+    public static function visiblePath(array $path, array $ids, array $hiddenIds): array
+    {
+        if ($hiddenIds === []) {
+            return $path;
+        }
+        if (count($ids) !== count($path)) {
+            return [];
+        }
+
+        $visible = [];
+        foreach ($path as $index => $label) {
+            $id = $ids[$index];
+            if (($id === null && ! isset($hiddenIds[''])) || (is_string($id) && $id !== '' && ! isset($hiddenIds[$id]))) {
+                $visible[] = $label;
+            }
+        }
+
+        return $visible;
     }
 
     /**
@@ -447,6 +533,9 @@ final readonly class RichTextBlockExtractor
                 if ($mode !== 'editable') {
                     $modes[$blockId] = $mode;
                 }
+            } elseif ($type === 'heading' && ! $policy->canReadPath([...$nextAncestors, $typedChild])) {
+                // An unaddressable hidden heading requires conservative path filtering too.
+                $modes[''] = 'hidden';
             }
             self::collectProtectedModes($typedChild, $policy, $nextAncestors, $modes);
         }

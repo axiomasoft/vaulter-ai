@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 return [
-    'projector_version' => 1,
+    'projector_version' => 2,
     'default_tenant_id' => env('VAULTER_AI_DOCUMENTS_DEFAULT_TENANT_ID'),
     'default_project_scope' => env('VAULTER_AI_DOCUMENTS_DEFAULT_PROJECT_SCOPE', 'default'),
     'read' => [

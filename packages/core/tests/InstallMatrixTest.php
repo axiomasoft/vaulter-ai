@@ -441,7 +441,9 @@ if (getenv('RUN_AGENT_SMOKE') === '1') {
     $runs = $app->make(Runs::class);
     $run = $runs->createOrFind($ctx, 'laravel-ai', 'evt-matrix-1', 'rev-matrix', ['prompt' => 'search demo']);
     $finished = $executor->executeRun($ctx, $run->runId);
-    $agentSmokeOk = $finished->state === 'completed' && count($runs->listSteps($ctx, $run->runId)) === 1;
+    $steps = $runs->listSteps($ctx, $run->runId);
+    $agentSmokeOk = $finished->state === 'completed'
+        && array_column($steps, 'operation') === [\Vaulter\Ai\Core\Enums\OfficeOperation::Search, \Vaulter\Ai\Core\Enums\OfficeOperation::Status];
 }
 
 $descriptorNames = [];

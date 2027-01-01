@@ -116,7 +116,7 @@ final readonly class ReplaceExact implements OfficeCommand
         $protection = ContentProtectionPolicy::resolve($context, $resource);
         RichTextBlockExtractor::assertBlockEditable($docArray, $blockId, $protection);
         [, $block] = TextReplacement::find($docArray, $blockId);
-        $sectionPath = $this->sectionPathFor($docArray, $blockId);
+        $sectionPath = TextReplacement::sectionPathFor($docArray, $blockId, $protection);
         $identity = TextReplacement::identity($block);
         if ($identity !== TextReplacement::identity(TextReplacement::node($token->dependencies['formatted_node'] ?? null))) {
             throw OfficeException::preconditionFailed('The target block changed since the read.');
@@ -151,20 +151,5 @@ final readonly class ReplaceExact implements OfficeCommand
                 'length_utf16' => TextReplacement::length($expected),
             ],
         );
-    }
-
-    /**
-     * @param  array<string, mixed>  $docArray
-     * @return list<string>
-     */
-    private function sectionPathFor(array $docArray, string $blockId): array
-    {
-        foreach ((new RichTextBlockExtractor)->extract($docArray) as $extracted) {
-            if ($extracted->blockId === $blockId) {
-                return $extracted->headingPath;
-            }
-        }
-
-        return [];
     }
 }

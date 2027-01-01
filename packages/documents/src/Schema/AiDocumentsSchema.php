@@ -267,6 +267,28 @@ final readonly class AiDocumentsSchema
         // Core check parity runs directly against PostgreSQL 18.
     }
 
+    public function addHeadingBlockIds(): void
+    {
+        $schema = $this->helpers->schemaConnection();
+        $blocks = $this->vaulterDbOptions->table('ai_text_blocks');
+        if (! $schema->hasColumn($blocks, 'heading_block_ids')) {
+            $schema->table($blocks, static function (Blueprint $table): void {
+                $table->jsonb('heading_block_ids')->nullable();
+            });
+        }
+    }
+
+    public function dropHeadingBlockIds(): void
+    {
+        $schema = $this->helpers->schemaConnection();
+        $blocks = $this->vaulterDbOptions->table('ai_text_blocks');
+        if ($schema->hasColumn($blocks, 'heading_block_ids')) {
+            $schema->table($blocks, static function (Blueprint $table): void {
+                $table->dropColumn('heading_block_ids');
+            });
+        }
+    }
+
     public function addProjectionHeadProvenance(): void
     {
         $schema = $this->helpers->schemaConnection();

@@ -53,6 +53,65 @@ final readonly class OfficeCoreSchema
 
         $this->addDispatchTenant();
         $this->addRunControls();
+        $this->addGenerationAttempts();
+    }
+
+    public function updateDispatchRecovery(bool $enabled): void
+    {
+        $connection = $this->db->connection();
+        $schema = $connection->getSchemaBuilder();
+        $dispatches = $this->db->table('ai_dispatches');
+        $runs = $this->db->table('ai_runs');
+        if (! $schema->hasTable($dispatches) || ! $schema->hasTable($runs)) {
+            return;
+        }
+        if ($schema->hasColumn($dispatches, 'last_error') !== $enabled) {
+            $schema->table($dispatches, static function (Blueprint $table) use ($enabled): void {
+                if ($enabled) {
+                    $table->string('last_error', 64)->nullable();
+                } else {
+                    $table->dropColumn('last_error');
+                }
+            });
+        }
+        if ($schema->hasColumn($runs, 'worker_managed') !== $enabled) {
+            $schema->table($runs, static function (Blueprint $table) use ($enabled): void {
+                if ($enabled) {
+                    $table->boolean('worker_managed')->default(false);
+                } else {
+                    $table->dropColumn('worker_managed');
+                }
+            });
+            if ($enabled) {
+                // Custom executor channels can also contain caller-managed drafts.
+                $this->db->query('ai_runs')->where('channel', 'chat')->update(['worker_managed' => true]);
+            }
+        }
+        $extra = $enabled ? ",'reconcile'" : '';
+        $connection->statement("DROP INDEX IF EXISTS {$this->idx('ai_runs_ready')}");
+        $connection->statement("CREATE INDEX {$this->idx('ai_runs_ready')} ON {$this->q('ai_runs')} (next_attempt_at, run_id) WHERE state IN ('queued','running','partially_applied'{$extra})");
+    }
+
+    public function addGenerationAttempts(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        $runs = $this->db->table('ai_runs');
+        if (! $schema->hasColumn($runs, 'generation_attempts')) {
+            $schema->table($runs, static function (Blueprint $table): void {
+                $table->integer('generation_attempts')->default(0);
+            });
+        }
+    }
+
+    public function dropGenerationAttempts(): void
+    {
+        $schema = $this->db->connection()->getSchemaBuilder();
+        $runs = $this->db->table('ai_runs');
+        if ($schema->hasColumn($runs, 'generation_attempts')) {
+            $schema->table($runs, static function (Blueprint $table): void {
+                $table->dropColumn('generation_attempts');
+            });
+        }
     }
 
     public function addRunControls(): void
@@ -936,6 +995,7 @@ final readonly class OfficeCoreSchema
                 event_id uuid PRIMARY KEY DEFAULT uuidv7(),
                 proposal_id uuid NOT NULL UNIQUE REFERENCES {$ownerRoutes}(proposal_id) ON DELETE RESTRICT,
                 state varchar(12) NOT NULL DEFAULT 'ready' CHECK (state IN ('ready','leased','delivered','exhausted')),
+                last_error varchar(64),
                 attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
                 available_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 lease_token uuid,
@@ -961,6 +1021,7 @@ final readonly class OfficeCoreSchema
                 completion_target_hash char(64),
                 created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                worker_managed boolean NOT NULL DEFAULT FALSE,
                 next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 lease_token uuid,
                 lease_until timestamptz,
@@ -968,7 +1029,7 @@ final readonly class OfficeCoreSchema
                 UNIQUE (tenant_id, project_scope, effective_subject, channel, source_event_id)
             )
             SQL,
-            "CREATE INDEX {$this->idx('ai_runs_ready')} ON {$runs} (next_attempt_at, run_id) WHERE state IN ('queued','running','partially_applied')",
+            "CREATE INDEX {$this->idx('ai_runs_ready')} ON {$runs} (next_attempt_at, run_id) WHERE state IN ('queued','running','partially_applied','reconcile')",
             "CREATE INDEX {$this->idx('ai_runs_lease')} ON {$runs} (lease_until, run_id) WHERE lease_until IS NOT NULL",
             <<<SQL
             CREATE TABLE {$runInputs} (
@@ -1110,6 +1171,7 @@ final readonly class OfficeCoreSchema
                 event_id text PRIMARY KEY,
                 proposal_id text NOT NULL UNIQUE REFERENCES {$ownerRoutes}(proposal_id) ON DELETE RESTRICT,
                 state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready','leased','delivered','exhausted')),
+                last_error varchar(64),
                 attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
                 available_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 lease_token text,
@@ -1135,6 +1197,7 @@ final readonly class OfficeCoreSchema
                 completion_target_hash text,
                 created_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                worker_managed boolean NOT NULL DEFAULT FALSE,
                 next_attempt_at text NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 lease_token text,
                 lease_until text,
@@ -1142,7 +1205,7 @@ final readonly class OfficeCoreSchema
                 UNIQUE (tenant_id, project_scope, effective_subject, channel, source_event_id)
             )
             SQL,
-            "CREATE INDEX {$this->idx('ai_runs_ready')} ON {$runs} (next_attempt_at, run_id) WHERE state IN ('queued','running','partially_applied')",
+            "CREATE INDEX {$this->idx('ai_runs_ready')} ON {$runs} (next_attempt_at, run_id) WHERE state IN ('queued','running','partially_applied','reconcile')",
             "CREATE INDEX {$this->idx('ai_runs_lease')} ON {$runs} (lease_until, run_id) WHERE lease_until IS NOT NULL",
             <<<SQL
             CREATE TABLE {$runInputs} (

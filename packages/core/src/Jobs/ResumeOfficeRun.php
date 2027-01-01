@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Jobs;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\QueuedOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\ResumableOfficeExecutor;
 use Vaulter\Ai\Core\Contracts\RunContextResolver;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -17,7 +18,7 @@ final readonly class ResumeOfficeRun implements ShouldQueue
 {
     public string $queue;
 
-    public function __construct(public string $tenantId, public string $runId)
+    public function __construct(public string $tenantId, public string $runId, public ?string $reservedUntil = null, public ?string $runUpdatedAt = null)
     {
         $this->queue = 'office-agent';
     }
@@ -30,6 +31,10 @@ final readonly class ResumeOfficeRun implements ShouldQueue
         }
         $run = $runs->find($context, $this->runId) ?? throw OfficeException::resourceUnavailable();
         if (in_array($run->state, ['completed', 'rejected', 'cancelled'], true)) {
+            return;
+        }
+        $reservation = $this->reservedUntil ?? null;
+        if ($reservation !== null && ! $runs->consumeRecovery($context, $this->runId, $reservation, $this->runUpdatedAt ?? null)) {
             return;
         }
         if ($run->channel === 'chat') {
@@ -47,6 +52,11 @@ final readonly class ResumeOfficeRun implements ShouldQueue
             : ($registry->executor($run->channel) ?? $registry->executor($profile->executor));
         if (! $executor instanceof ResumableOfficeExecutor) {
             throw OfficeException::preconditionFailed();
+        }
+        if ($executor instanceof QueuedOfficeExecutor) {
+            $bus->dispatch($executor->resumeJob($this->tenantId, $this->runId));
+
+            return;
         }
         $executor->executeRun($context, $this->runId);
     }

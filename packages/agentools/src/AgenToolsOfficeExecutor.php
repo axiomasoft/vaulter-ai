@@ -98,6 +98,7 @@ final readonly class AgenToolsOfficeExecutor implements ResumableOfficeExecutor
                 'scenario' => $scenario,
                 'scenario_context' => $scenarioContext,
             ],
+            workerManaged: true,
         );
 
         $lease = $this->runs->claimLease($context, $run->runId, $this->leaseSeconds());

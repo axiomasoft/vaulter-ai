@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
@@ -24,6 +25,7 @@ use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
 use Vaulter\Ai\Core\Workspace\ChatTools;
+use Vaulter\Ai\Core\Workspace\ChatTurn;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
 use Vaulter\Ai\LaravelAi\LaravelAiLlmPort;
 use Vaulter\Ai\LaravelAi\OfficeAgent;
@@ -312,3 +314,34 @@ test('chat executes the Laravel AI comment tool through the ledger and waits for
     expect($proposal->plan->command)->toBe('text.add_comment@1')
         ->and($proposal->plan->preconditions['body'])->toBe('Hello');
 })->with(['native', 'json-string']);
+
+test('laravel-ai retries only transient provider HTTP errors', function (int $status): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    Config::set('vaulter-ai.secret_store.connections.office_model', [
+        'driver' => 'openai', 'key' => 'sk-test-stream', 'model' => 'gpt-4o-mini',
+    ]);
+    Config::set('vaulter-ai-laravel-ai.chat.max_retries', 1);
+    Config::set('vaulter-ai-laravel-ai.chat.retry_backoff_ms', 0);
+    Http::fake(['*' => Http::response(['error' => ['message' => 'private provider details']], $status)]);
+    $context = $fixture->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $id = $chat->post($context, $session, 'permanent', 'Hello', []);
+
+    $delay = app(ChatTurn::class)->execute($context, $id, app(LlmPort::class));
+    if (in_array($status, [408, 429, 503], true)) {
+        Http::assertSentCount(2);
+        expect($delay)->toBe(5)
+            ->and(app(Runs::class)->find($context, $id)?->state)->toBe('reconcile');
+
+        return;
+    }
+
+    expect($delay)->toBeNull();
+    Http::assertSentCount(1);
+    $events = $chat->events($context, $session, 0);
+    expect(array_column($events, 'type'))->toBe(['run.finished'])
+        ->and($events[0]['data'])->toBe(['run_id' => $id, 'state' => 'rejected', 'error' => 'invalid_input'])
+        ->and(app(Runs::class)->find($context, $id)?->state)->toBe('rejected');
+})->with([400, 401, 402, 403, 404, 408, 422, 429, 503]);

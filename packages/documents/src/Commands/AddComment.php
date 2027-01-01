@@ -156,7 +156,7 @@ final readonly class AddComment implements OfficeCommand
         }
 
         [, $block] = TextReplacement::find($docArray, $blockId);
-        $sectionPath = $this->sectionPathFor($docArray, $blockId);
+        $sectionPath = TextReplacement::sectionPathFor($docArray, $blockId, $protection);
 
         $anchorBase = array_filter([
             'block_id' => $blockId,
@@ -333,20 +333,5 @@ final readonly class AddComment implements OfficeCommand
         }
 
         return $value;
-    }
-
-    /**
-     * @param  array<string, mixed>  $docArray
-     * @return list<string>
-     */
-    private function sectionPathFor(array $docArray, string $blockId): array
-    {
-        foreach ((new RichTextBlockExtractor)->extract($docArray) as $extracted) {
-            if ($extracted->blockId === $blockId) {
-                return $extracted->headingPath;
-            }
-        }
-
-        return [];
     }
 }

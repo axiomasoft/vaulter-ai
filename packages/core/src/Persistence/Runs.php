@@ -9,6 +9,7 @@ use Illuminate\Support\Str;
 use RuntimeException;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Data\OfficeRun;
 use Vaulter\Ai\Core\Data\OfficeRunStep;
 use Vaulter\Ai\Core\Data\RunCompletionContract;
@@ -41,9 +42,10 @@ final readonly class Runs
         string $sourceEventId,
         string $profileRevision,
         array $inputPayload,
-        int $inputTtlSeconds = 86400,
+        ?int $inputTtlSeconds = null,
         string $completionContract = RunCompletionContract::LEGACY,
         array $expectedResourceIds = [],
+        ?bool $workerManaged = null,
     ): OfficeRun {
         if ($channel === '' || $sourceEventId === '' || $profileRevision === '') {
             throw OfficeException::invalidInput('Run channel, source_event_id, and profile_revision are required.');
@@ -62,6 +64,7 @@ final readonly class Runs
             $profileRevision,
             $inputPayload,
             $inputTtlSeconds,
+            $workerManaged,
             $contract,
         ): OfficeRun {
             $existing = $this->scopedRunQuery($context)
@@ -84,10 +87,9 @@ final readonly class Runs
             $runId = $this->db->newUuid();
             $now = $this->db->clockNow($this->clock);
             $stamp = $this->db->utcTimestamp($now);
-            $expiresAt = $this->db->utcTimestamp($now->modify('+'.$inputTtlSeconds.' seconds'));
-
-            $controls = $this->controls?->initial($context, $now, $inputTtlSeconds) ?? [];
-            $expiresAt = $controls['context_until'] ?? $expiresAt;
+            $controls = $this->controls?->initial($context, $now, $inputTtlSeconds) ?? [
+                'context_until' => $this->db->utcTimestamp($now->modify('+'.($inputTtlSeconds ?? 604800).' seconds')),
+            ];
             $inserted = $this->db->query('ai_runs')->insertOrIgnore($controls + [
                 'run_id' => $runId,
                 'tenant_id' => $context->tenantId,
@@ -102,6 +104,7 @@ final readonly class Runs
                 'completion_target_hash' => $contract->targetHash,
                 'created_at' => $stamp,
                 'updated_at' => $stamp,
+                'worker_managed' => $workerManaged ?? $channel === 'chat',
                 'next_attempt_at' => $stamp,
             ]);
 
@@ -114,7 +117,7 @@ final readonly class Runs
                     'run_id' => $runId,
                     'key_id' => $encrypted['key_id'],
                     'encrypted_request' => $this->db->binaryLiteral($encrypted['ciphertext']),
-                    'expires_at' => $expiresAt,
+                    'expires_at' => $controls['context_until'],
                 ]);
             }
 
@@ -426,6 +429,7 @@ final readonly class Runs
                 if (! $alreadyVerified) {
                     $stepId = $this->nextStepIdInTransaction($rawRunId);
                     $enc = $this->cipher->encrypt($compactResult, $this->stepAad($rawRunId, $stepId));
+                    $this->lockStepProposal($proposalId);
                     $this->db->query('ai_run_steps')->insert([
                         'run_id' => $rawRunId,
                         'step_id' => $stepId,
@@ -506,13 +510,28 @@ final readonly class Runs
         return array_values(array_unique($resources));
     }
 
-    public function claimLease(CallContext $context, string $runId, int $leaseSeconds = 90): ?string
+    public function consumeRecovery(CallContext $context, string $runId, string $reservedUntil, ?string $runUpdatedAt = null): bool
+    {
+        $stamp = $this->db->utcTimestamp($this->db->clockNow($this->clock));
+
+        return $this->db->transaction(fn (): bool => $this->scopedRunQuery($context)
+            ->where('run_id', $runId)->whereIn('state', ['queued', 'reconcile'])
+            ->whereNull('lease_token')->where('cancel_requested', false)
+            // Republishing extends the reservation without changing the run version.
+            ->where('worker_managed', true)
+            ->when($runUpdatedAt !== null, fn (Builder $query): Builder => $query->where('updated_at', $runUpdatedAt))
+            ->where('next_attempt_at', $runUpdatedAt === null ? '=' : '>=', $reservedUntil)
+            ->update(['next_attempt_at' => $stamp, 'updated_at' => $stamp]) === 1,
+            $context->tenantId);
+    }
+
+    public function claimLease(CallContext $context, string $runId, int $leaseSeconds = 90, bool $pollTool = false): ?string
     {
         if (! $this->isLowerUuid($runId)) {
             return null;
         }
 
-        return $this->db->transaction(function () use ($context, $runId, $leaseSeconds): ?string {
+        return $this->db->transaction(function () use ($context, $runId, $leaseSeconds, $pollTool): ?string {
             $query = $this->scopedRunQuery($context)->where('run_id', $runId);
             if ($this->db->driver() === 'pgsql' && (clone $query)->lockForUpdate()->first(['run_id']) === null) {
                 return null;
@@ -525,6 +544,15 @@ final readonly class Runs
 
             $updated = $query
                 ->whereIn('state', self::ACTIVE_STATES)
+                ->where(function (Builder $due) use ($stamp, $pollTool, $runId): void {
+                    // A dispatched chat tool is polled every five seconds during the recovery grace period.
+                    $due->where('next_attempt_at', '<=', $stamp);
+                    if ($pollTool) {
+                        $due->orWhere(fn (Builder $poll): Builder => $poll->where('channel', 'chat')->where('state', 'reconcile')
+                            ->whereExists($this->db->query('ai_tool_calls')
+                                ->where('run_id', $runId)->where('state', 'dispatched')));
+                    }
+                })
                 ->where(static function (Builder $candidate) use ($stamp): void {
                     $candidate->whereNull('lease_until')->orWhere('lease_until', '<=', $stamp);
                 })
@@ -539,16 +567,38 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
+    public function renewLease(CallContext $context, string $runId, string $leaseToken, int $seconds = 75): bool
+    {
+        if (! $this->isLowerUuid($runId) || ! $this->isLowerUuid($leaseToken) || $seconds < 1) {
+            return false;
+        }
+
+        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $seconds): bool {
+            $query = $this->scopedRunQuery($context)->where('run_id', $runId)
+                ->where('lease_token', $leaseToken)->where('state', 'running')->where('cancel_requested', false);
+            if ($this->db->driver() === 'pgsql' && (clone $query)->lockForUpdate()->first(['run_id']) === null) {
+                return false;
+            }
+            $now = $this->db->clockNow($this->clock);
+            $stamp = $this->db->utcTimestamp($now);
+
+            return $query->where('lease_until', '>', $stamp)->update([
+                'lease_until' => $this->db->utcTimestamp($now->modify("+{$seconds} seconds")),
+                'updated_at' => $stamp,
+            ]) === 1;
+        }, $context->tenantId);
+    }
+
     /**
      * @param  'queued'|'running'|'awaiting_approval'|'partially_applied'|'completed'|'rejected'|'reconcile'  $state
      */
-    public function finishRun(CallContext $context, string $runId, string $leaseToken, string $state): bool
+    public function finishRun(CallContext $context, string $runId, string $leaseToken, string $state, int $recoveryDelay = 0): bool
     {
         if (! $this->isLowerUuid($runId) || ! $this->isLowerUuid($leaseToken)) {
             return false;
         }
 
-        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $state): bool {
+        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $state, $recoveryDelay): bool {
             $query = $this->scopedRunQuery($context)
                 ->where('run_id', $runId)
                 ->where('lease_token', $leaseToken);
@@ -563,6 +613,7 @@ final readonly class Runs
                 ->where('lease_until', '>', $stamp)
                 ->update([
                     'state' => $state,
+                    'next_attempt_at' => $this->db->utcTimestamp($now->modify('+'.$recoveryDelay.' seconds')),
                     'lease_token' => null,
                     'lease_until' => null,
                     'updated_at' => $stamp,
@@ -572,20 +623,42 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
-    public function releaseLease(CallContext $context, string $runId, string $leaseToken, string $nextState = 'reconcile'): bool
+    /** Called under the run lock. Returns null when no more calls are allowed. */
+    public function incrementGenerationAttempts(CallContext $context, string $runId, int $maximum): ?int
+    {
+        $query = $this->scopedRunQuery($context)->where('run_id', $runId);
+        $row = (clone $query)->lockForUpdate()->first(['generation_attempts']) ?? throw OfficeException::resourceUnavailable();
+        $attempts = QueryRecord::int($row, 'generation_attempts');
+        if ($attempts >= $maximum) {
+            return null;
+        }
+        $query->increment('generation_attempts');
+
+        return $attempts + 1;
+    }
+
+    /** Called in the tool settlement transaction under the chat run fence. */
+    public function resetGenerationAttempts(CallContext $context, string $runId): void
+    {
+        $this->scopedRunQuery($context)->where('run_id', $runId)->update(['generation_attempts' => 0]);
+    }
+
+    public function releaseLease(CallContext $context, string $runId, string $leaseToken, string $nextState = 'reconcile', int $delay = 0): bool
     {
         if (! $this->isLowerUuid($runId) || ! $this->isLowerUuid($leaseToken)) {
             return false;
         }
 
-        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $nextState): bool {
-            $stamp = $this->db->utcTimestamp($this->clock->now());
+        return $this->db->transaction(function () use ($context, $runId, $leaseToken, $nextState, $delay): bool {
+            $now = $this->db->clockNow($this->clock);
+            $stamp = $this->db->utcTimestamp($now);
 
             return $this->scopedRunQuery($context)
                 ->where('run_id', $runId)
                 ->where('lease_token', $leaseToken)
                 ->update([
                     'state' => $nextState,
+                    'next_attempt_at' => $this->db->utcTimestamp($now->modify('+'.$delay.' seconds')),
                     'lease_token' => null,
                     'lease_until' => null,
                     'updated_at' => $stamp,
@@ -624,7 +697,21 @@ final readonly class Runs
         }, $context->tenantId);
     }
 
-    /** Called under the same run lock as the final chat event. */
+    /** Check usage under the run lock without decrypting every tool result. */
+    public function exceedsUsageBudgetInTransaction(CallContext $context, string $runId, HostProfile $profile): bool
+    {
+        if ($profile->maxTokens === null && $profile->maxCostMicros === null) {
+            return false;
+        }
+        $usage = $this->db->query('ai_run_steps')
+            ->whereIn('run_id', $this->scopedRunQuery($context)->where('run_id', $runId)->select('run_id'))
+            ->selectRaw('COALESCE(SUM(input_tokens), 0) AS inputs, COALESCE(SUM(output_tokens), 0) AS outputs')
+            ->first() ?? throw OfficeException::resourceUnavailable();
+
+        return $profile->exceedsUsageBudget(QueryRecord::int($usage, 'inputs'), QueryRecord::int($usage, 'outputs'));
+    }
+
+    /** Called under the run lock. */
     public function stopBudgetInTransaction(CallContext $context, string $runId, string $reason): void
     {
         $row = $this->scopedRunQuery($context)->where('run_id', $runId)->lockForUpdate()->first()
@@ -794,6 +881,7 @@ final readonly class Runs
             ];
             $encrypted = $this->cipher->encrypt($resumePayload, $this->stepAad($runId, $stepId));
 
+            $this->lockStepProposal($proposalId);
             $this->db->query('ai_run_steps')->insert([
                 'run_id' => $runId,
                 'step_id' => $stepId,
@@ -898,6 +986,7 @@ final readonly class Runs
                 }
             }
 
+            $this->lockStepProposal($proposalId);
             $this->db->query('ai_run_steps')->insert([
                 'run_id' => $runId,
                 'step_id' => $stepId,
@@ -1376,6 +1465,15 @@ final readonly class Runs
         return null;
     }
 
+    // Steps have no proposal FK. Take the same parent lock as a tool-call FK check
+    // so ledger pruning waits for concurrent references before rechecking them.
+    private function lockStepProposal(?string $proposalId): void
+    {
+        if ($this->db->driver() !== 'sqlite' && $proposalId !== null && $this->isLowerUuid($proposalId)) {
+            $this->db->query('ai_proposals')->where('proposal_id', $proposalId)->sharedLock()->first(['proposal_id']);
+        }
+    }
+
     private function isLowerUuid(string $value): bool
     {
         return Str::isUuid($value) && $value === strtolower($value);
@@ -1637,6 +1735,7 @@ final readonly class Runs
         string $responseJson,
         array $compactResult,
     ): OfficeRunStep {
+        $this->lockStepProposal($proposalId);
         $stepQuery = $this->db->query('ai_run_steps')
             ->where('run_id', $runId)
             ->where('step_id', $stepId);

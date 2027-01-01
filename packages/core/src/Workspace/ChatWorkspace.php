@@ -26,6 +26,7 @@ use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\PayloadCipher;
 use Vaulter\Ai\Core\Persistence\QueryRecord;
 use Vaulter\Ai\Core\Persistence\RunControls;
+use Vaulter\Ai\Core\Persistence\RunRetention;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Protocol\ProposalDigest;
 
@@ -384,12 +385,13 @@ final readonly class ChatWorkspace
     public function deleteSession(CallContext $context, string $sessionId): array
     {
         return $this->db->transaction(function () use ($context, $sessionId): array {
-            $row = $this->session($context, $sessionId, lock: true);
+            $this->session($context, $sessionId, lock: true);
             $now = $this->db->utcTimestamp($this->db->clockNow($this->clock));
 
             if (! $this->hasMemoryColumns()) {
                 throw OfficeException::preconditionFailed();
             }
+            $this->eraseSessionRuns($context, $sessionId, $now);
             $this->db->query('ai_chat_messages')->where('session_id', $sessionId)->delete();
             $this->db->query('ai_chat_events')->where('session_id', $sessionId)->delete();
             if ($this->hasRulesTable()) {
@@ -399,23 +401,55 @@ final readonly class ChatWorkspace
                 $this->db->query('ai_chat_summaries')->where('session_id', $sessionId)->delete();
             }
 
-            $extId = QueryRecord::raw($row, 'provider_conversation_id');
-            $cleanupState = is_string($extId) && $extId !== '' ? 'pending' : null;
             $this->sessionQuery($context, $sessionId)->update([
                 'state' => 'deleted',
                 'title' => null,
                 'consented_recipient' => null,
                 'deleted_at' => $now,
                 'updated_at' => $now,
-                'provider_cleanup_state' => $cleanupState,
             ]);
 
             return [
                 'session_id' => $sessionId,
                 'state' => 'deleted',
-                'provider_cleanup_state' => $cleanupState,
+                'provider_cleanup_state' => null,
             ];
         }, $context->tenantId);
+    }
+
+    private function eraseSessionRuns(CallContext $context, string $sessionId, string $now): void
+    {
+        // Only user messages have a unique run link. Other roles can span sessions.
+        $messages = $this->db->query('ai_chat_messages')->select('run_id')->whereNotNull('run_id');
+        $owned = $this->db->query('ai_runs')->where([
+            'tenant_id' => $context->tenantId,
+            'project_scope' => $context->projectScope,
+            'effective_subject' => $context->effectiveSubject,
+        ])->whereIn('run_id', (clone $messages)->where('session_id', $sessionId))
+            ->whereNotIn('run_id', $messages->where('session_id', '!=', $sessionId));
+        $locked = (clone $owned)->orderBy('run_id')->lockForUpdate()->pluck('run_id');
+        if ($locked->isEmpty()) {
+            return;
+        }
+
+        $ids = $owned->whereIn('run_id', $locked)->pluck('run_id');
+        $runs = $this->db->query('ai_runs')->whereIn('run_id', $ids);
+        $active = (clone $runs)->whereIn('state', Runs::ACTIVE_STATES);
+        $active->update(['cancel_requested' => true, 'updated_at' => $now]);
+        // Approval creates its dispatch under the proposal lock. Wait for any in-flight decision.
+        $pending = $this->db->query('ai_run_steps')->whereIn('run_id', $active->select('run_id'))
+            ->where('operation', OfficeOperation::Commit->value)->where('state', 'pending')->whereNull('receipt_id');
+        $this->db->query('ai_proposals')->whereIn('proposal_id', (clone $pending)->select('proposal_id'))
+            ->orderBy('proposal_id')->lockForUpdate()->pluck('proposal_id');
+        $pending->whereNotExists($this->db->query('ai_dispatches')->select('proposal_id')
+            ->whereColumn('proposal_id', $this->db->table('ai_run_steps').'.proposal_id'))
+            ->update(['state' => 'failed', 'safe_error' => 'cancelled', 'updated_at' => $now,
+                'key_id' => null, 'encrypted_resume_input' => null, 'encrypted_compact_result' => null]);
+
+        $runs->update(['context_until' => $now, 'context_pruned_at' => null]);
+        $this->db->query('ai_run_inputs')->whereIn('run_id', $ids)->delete();
+        $settled = RunRetention::settled($this->db)->whereIn('run_id', $ids)->pluck('run_id');
+        RunRetention::clearSteps($this->db->query('ai_run_steps')->whereIn('run_id', $settled));
     }
 
     /** @return list<array{rule_id:string, body:string, pinned:bool, updated_at:mixed}> */

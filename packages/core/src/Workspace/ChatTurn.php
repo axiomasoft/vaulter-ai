@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Core\Workspace;
 
 use Closure;
+use GuzzleHttp\Psr7\Exception\TimeoutException;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Context;
 use RuntimeException;
 use Throwable;
@@ -58,7 +61,7 @@ final readonly class ChatTurn
             || in_array($run->state, ['completed', 'rejected', 'cancelled'], true)) {
             return null;
         }
-        $lease = $this->runs->claimLease($context, $runId, ToolCallLedger::LEASE_SECONDS);
+        $lease = $this->runs->claimLease($context, $runId, ToolCallLedger::LEASE_SECONDS, pollTool: $run->state === 'reconcile');
         if ($lease === null) {
             return 1;
         }
@@ -69,6 +72,8 @@ final readonly class ChatTurn
             'vaulter.ai.run_id' => $runId,
         ]);
 
+        $attempts = 0;
+        $maximum = $this->limitInt('vaulter-ai.chat.max_generation_attempts', 5, 1, 2147483647);
         $scope = [];
         try {
             $input = $this->chat->turnInput($context, $session, $runId);
@@ -108,7 +113,7 @@ final readonly class ChatTurn
                 $this->delta($context, $session, $runId, $lease, 'assistant.interrupted', [], $scope);
             }
 
-            return $this->generate($llm, $context, $session, $runId, $lease, $messages, $scope, $calls);
+            return $this->generate($llm, $context, $session, $runId, $lease, $messages, $scope, $calls, $maximum, $attempts);
         } catch (OfficeException $exception) {
             if (in_array($exception->errorCode, [ErrorCode::CursorExpired, ErrorCode::ResourceUnavailable], true)) {
                 $this->runs->finishRun($context, $runId, $lease, 'rejected');
@@ -121,9 +126,15 @@ final readonly class ChatTurn
                 return null;
             }
             if ($exception->errorCode === ErrorCode::TemporarilyUnavailable) {
-                $this->runs->releaseLease($context, $runId, $lease);
+                if ($attempts >= $maximum) {
+                    $this->finish($context, $session, $runId, $lease, '', $scope, 'provider_unavailable');
 
-                return 5;
+                    return null;
+                }
+                $delay = $attempts >= 5 ? 60 : 5 * (2 ** max(0, $attempts - 1));
+                $this->runs->releaseLease($context, $runId, $lease, delay: $delay);
+
+                return $delay;
             }
             $this->finish($context, $session, $runId, $lease, '', $scope, $exception->errorCode, $exception->getMessage());
 
@@ -155,7 +166,7 @@ final readonly class ChatTurn
      */
     private function generate(
         LlmPort $llm, CallContext $context, string $session, string $runId, string $lease,
-        array $messages, array $scope, array $calls,
+        array $messages, array $scope, array $calls, int $maximum, int &$attempts,
     ): ?int {
         $text = '';
         $outputBytes = 0;
@@ -227,14 +238,21 @@ final readonly class ChatTurn
                 }, $context->tenantId);
             };
             $messages = ToolProgress::pruneSnapshots($messages);
-            $stream = $this->providerEvents($llm, $messages, $this->tools->catalog($context, $scope), $profile, $cancelled, $unavailable);
+            $catalog = $this->tools->catalog($context, $scope);
+            $attempt = $this->db->transaction(function () use ($context, $runId, $lease, $maximum): ?int {
+                $this->ledger->lockRun($context, $runId, $lease);
+
+                return $this->runs->incrementGenerationAttempts($context, $runId, $maximum);
+            }, $context->tenantId);
+            if ($attempt === null) {
+                $this->finish($context, $session, $runId, $lease, '', $scope, 'provider_unavailable');
+
+                return null;
+            }
+            $attempts = $attempt;
+            $expired = static fn (): bool => hrtime(true) >= $deadline;
+            $stream = $this->providerEvents($llm, $messages, $catalog, $profile, $cancelled, $unavailable, $expired);
             foreach ($stream as $event) {
-                if ($cancelled()) {
-                    if ($remaining !== null && $this->runs->remainingSeconds($context, $runId) === 0) {
-                        throw OfficeException::limitExceeded('max_run_seconds');
-                    }
-                    throw OfficeException::temporarilyUnavailable();
-                }
                 if ($event['type'] === 'toolInputStart' || $event['type'] === 'toolInputDelta') {
                     continue;
                 }
@@ -251,6 +269,9 @@ final readonly class ChatTurn
                     $inputTokens += min(PHP_INT_MAX - $inputTokens, $event['inputTokens']);
                     $outputTokens += min(PHP_INT_MAX - $outputTokens, $event['outputTokens']);
                     if ($profile->exceedsUsageBudget($inputTokens, $outputTokens)) {
+                        if ($expired()) {
+                            throw OfficeException::limitExceeded('budget_exceeded');
+                        }
                         $this->finish($context, $session, $runId, $lease, '', $scope, 'budget_exceeded');
 
                         return null;
@@ -307,6 +328,7 @@ final readonly class ChatTurn
 
                     return null;
                 }
+                $attempts = 0;
                 $replay = $event['replayCallId'] ?? null;
                 if (++$deliveries > $maxToolCalls || ($replay === null && count($calls) >= $maxToolCalls)) {
                     throw new OfficeException(ErrorCode::LimitExceeded);
@@ -345,6 +367,12 @@ final readonly class ChatTurn
                 continue 2;
             }
 
+            if ($requested || $this->chat->cancellationRequested($context, $runId)) {
+                $this->finish($context, $session, $runId, $lease, '', $scope);
+
+                return null;
+            }
+
             // A provider disconnect must leave the turn resumable.
             $this->flushDeltaBuffer($context, $session, $runId, $lease, $scope, $deltaBuffer, $deltaBufferStartedNs);
             $unavailable();
@@ -364,24 +392,59 @@ final readonly class ChatTurn
      * @param  array<string,array<string,mixed>>  $tools
      * @param  Closure():bool  $cancelled
      * @param  Closure():void  $unavailable
+     * @param  Closure():bool  $expired
      * @return iterable<LlmEvent>
      */
     private function providerEvents(
-        LlmPort $llm, array $messages, array $tools, HostProfile $profile, Closure $cancelled, Closure $unavailable,
+        LlmPort $llm, array $messages, array $tools, HostProfile $profile, Closure $cancelled, Closure $unavailable, Closure $expired,
     ): iterable {
+        $bytes = 0;
+        $reported = false;
         try {
             foreach ($llm->stream($messages, $tools, $profile, $cancelled) as $event) {
+                $bytes += strlen($event['text'] ?? $event['delta'] ?? '');
+                if ($event['type'] === 'usage') {
+                    $reported = true;
+                    yield $event;
+
+                    continue;
+                }
+                if ($cancelled()) {
+                    break;
+                }
                 if ($event['type'] === 'error' && $event['code'] === ErrorCode::TemporarilyUnavailable) {
                     throw OfficeException::temporarilyUnavailable();
                 }
                 yield $event;
             }
         } catch (Throwable $failure) {
-            if (! $failure instanceof OfficeException || $failure->errorCode === ErrorCode::TemporarilyUnavailable) {
-                $unavailable();
-            }
+            if ($expired()) {
+                $timeout = match (true) {
+                    $failure instanceof OfficeException => $failure->errorCode === ErrorCode::TemporarilyUnavailable,
+                    $failure instanceof TimeoutException => true,
+                    $failure instanceof RequestException => in_array($failure->response->status(), [408, 504], true),
+                    $failure instanceof ConnectionException => preg_match('/timed out|timeout|curl error 28:/i', $failure->getMessage()) === 1,
+                    default => false,
+                };
+                if (! $timeout) {
+                    throw $failure;
+                }
+            } else {
+                if (! $failure instanceof OfficeException || $failure->errorCode === ErrorCode::TemporarilyUnavailable) {
+                    $unavailable();
+                }
 
-            throw $failure;
+                throw $failure;
+            }
+        }
+
+        // Adapters may stop silently or throw when the deadline callback fires.
+        if ($expired() && ! $reported) {
+            yield [
+                'type' => 'usage',
+                'inputTokens' => ContextAssembler::estimateTokens(json_encode([$messages, $tools], JSON_THROW_ON_ERROR)),
+                'outputTokens' => (int) ceil($bytes / 4),
+            ];
         }
     }
 
@@ -418,7 +481,7 @@ final readonly class ChatTurn
                 return 0;
             }
             $waiting = $state === 'awaiting_approval';
-            $this->runs->finishRun($context, $runId, $lease, $waiting ? 'awaiting_approval' : 'reconcile');
+            $this->runs->finishRun($context, $runId, $lease, $waiting ? 'awaiting_approval' : 'reconcile', recoveryDelay: $waiting ? 0 : 60);
 
             return $waiting ? 30 : 5;
         }, $context->tenantId);
@@ -432,6 +495,9 @@ final readonly class ChatTurn
     {
         $this->db->transaction(function () use ($context, $session, $runId, $lease, $type, $payload, $scope): void {
             $this->ledger->lockRun($context, $runId, $lease);
+            if ($type === 'assistant.delta' && $this->chat->cancellationRequested($context, $runId)) {
+                throw OfficeException::temporarilyUnavailable();
+            }
             $this->chat->append($context, $session, $runId, $type, $payload, $scope);
         }, $context->tenantId);
     }

@@ -144,7 +144,7 @@ final readonly class DeleteBlock implements OfficeCommand
                 'schema' => $state->schemaVersion,
                 'write_mode' => $state->writeMode,
                 'block_id' => $blockId,
-                'section_path' => TextReplacement::sectionPathFor($docArray, $blockId),
+                'section_path' => TextReplacement::sectionPathFor($docArray, $blockId, $protection),
                 'block_identity' => $identity,
             ],
         );

@@ -13,6 +13,10 @@ return [
     'workspace_prefix' => env('VAULTER_AI_WORKSPACE_PREFIX', 'office'),
     'workspace_middleware' => ['web'],
     'default_profile' => env('VAULTER_AI_DEFAULT_PROFILE', 'documents'),
+    'retention' => [
+        'run_context_seconds' => 604800,
+        'run_ledger_seconds' => 7776000,
+    ],
     'profiles' => [
         // Use 'published' only with a host PublishedRevisionPolicy and a PublicationDirectory.
         // Validate the effective bindings with php artisan office:check-publications.
@@ -43,6 +47,7 @@ return [
         ],
     ],
     'limits' => [
+        'max_dispatch_attempts' => 5,
         'search_default_limit' => 5,
         'search_max_limit' => 50,
         'search_max_candidates' => 500,
@@ -71,6 +76,7 @@ return [
         ],
     ],
     'chat' => [
+        'max_generation_attempts' => 5,
         'max_tool_calls' => 32,
         'max_output_bytes' => 65536,
         'max_body_bytes' => 1_048_576,

@@ -45,6 +45,8 @@ use Vaulter\Tenancy\Tenancy;
  */
 final readonly class IndexText
 {
+    private const int SCHEMA_VERSION = 2;
+
     public function __construct(
         private VaulterDatabase $database,
         private DatabaseOptions $vaulterDbOptions,
@@ -198,7 +200,7 @@ final readonly class IndexText
                 ->where('project_scope', $projectScope)
                 ->where('document_id', $documentKey)
                 ->lockForUpdate()
-                ->first(['source_generation', 'source_position']);
+                ->first(['source_generation', 'source_position', 'projector_version']);
 
             if ($head === null) {
                 return true;
@@ -210,6 +212,9 @@ final readonly class IndexText
                 return false;
             }
             if ($headGen < $snapshot->epoch || $headPos < $snapshot->stateVersion) {
+                return true;
+            }
+            if ($headPos === $snapshot->stateVersion && QueryRecord::int($head, 'projector_version') < $this->projectorVersion()) {
                 return true;
             }
             if ($headPos > $snapshot->stateVersion) {
@@ -397,6 +402,7 @@ final readonly class IndexText
 
             $incremental = $head !== null
                 && QueryRecord::int($head, 'source_generation') === $snapshot->epoch
+                && QueryRecord::int($head, 'projector_version') >= $projectorVersion
                 && ! $forceRebuild;
 
             if ($incremental) {
@@ -491,7 +497,7 @@ final readonly class IndexText
 
         $existingRows = $conn->table($blocksTable)
             ->where($baseScope)
-            ->get(['block_id', 'parent_id', 'ordinal', 'node_kind', 'heading_path', 'source_hash']);
+            ->get(['block_id', 'parent_id', 'ordinal', 'node_kind', 'heading_path', 'heading_block_ids', 'source_hash']);
 
         $existingById = [];
         foreach ($existingRows as $row) {
@@ -524,7 +530,8 @@ final readonly class IndexText
             $sameOrdinal = QueryRecord::int($existing, 'ordinal') === $block->ordinal;
             $sameParent = QueryRecord::raw($existing, 'parent_id') === $block->parentId;
             $sameKind = QueryRecord::str($existing, 'node_kind') === $block->nodeKind;
-            $sameHeading = QueryRecord::str($existing, 'heading_path') === $row['heading_path'];
+            $sameHeading = QueryRecord::str($existing, 'heading_path') === $row['heading_path']
+                && QueryRecord::str($existing, 'heading_block_ids') === $row['heading_block_ids'];
             $sameHash = $this->officeDb->decodeBinary(QueryRecord::raw($existing, 'source_hash')) === $block->sourceHashBinary;
 
             if ($sameOrdinal && $sameParent && $sameKind && $sameHeading && $sameHash) {
@@ -536,6 +543,7 @@ final readonly class IndexText
                     'parent_id' => $row['parent_id'],
                     'node_kind' => $row['node_kind'],
                     'heading_path' => $row['heading_path'],
+                    'heading_block_ids' => $row['heading_block_ids'],
                     'search_text' => $row['search_text'],
                     'formatted_node' => $row['formatted_node'],
                     'source_hash' => $row['source_hash'],
@@ -594,6 +602,7 @@ final readonly class IndexText
             'ordinal' => $block->ordinal,
             'node_kind' => $block->nodeKind,
             'heading_path' => $headingJson,
+            'heading_block_ids' => json_encode($block->headingBlockIds, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             'search_text' => $block->searchText,
             'formatted_node' => $nodeJson,
             'source_hash' => $this->officeDb->binaryLiteral($block->sourceHashBinary),
@@ -662,8 +671,8 @@ final readonly class IndexText
 
     private function projectorVersion(): int
     {
-        $configured = $this->config->get('vaulter-ai-documents.projector_version', 1);
+        $configured = $this->config->get('vaulter-ai-documents.projector_version', self::SCHEMA_VERSION);
 
-        return is_int($configured) && $configured > 0 ? $configured : 1;
+        return is_int($configured) ? max(self::SCHEMA_VERSION, $configured) : self::SCHEMA_VERSION;
     }
 }

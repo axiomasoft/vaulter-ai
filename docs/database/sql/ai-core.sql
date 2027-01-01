@@ -101,6 +101,7 @@ CREATE TABLE v_ai_dispatches (
     event_id uuid PRIMARY KEY DEFAULT uuidv7(),
     proposal_id uuid NOT NULL UNIQUE REFERENCES v_ai_owner_routes(proposal_id) ON DELETE RESTRICT,
     state varchar(12) NOT NULL DEFAULT 'ready' CHECK (state IN ('ready','leased','delivered','exhausted')),
+    last_error varchar(64),
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     available_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     lease_token uuid,
@@ -122,6 +123,8 @@ CREATE TABLE v_ai_runs (
     state varchar(24) NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','running','awaiting_approval','partially_applied','completed','rejected','reconcile')),
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    generation_attempts integer NOT NULL DEFAULT 0,
+    worker_managed boolean NOT NULL DEFAULT FALSE,
     next_attempt_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     run_controls text,
     context_until timestamptz,
@@ -132,7 +135,7 @@ CREATE TABLE v_ai_runs (
     UNIQUE (tenant_id, project_scope, effective_subject, channel, source_event_id)
 );
 CREATE INDEX v_ai_runs_context_expiry ON v_ai_runs (context_pruned_at, context_until);
-CREATE INDEX v_ai_runs_ready ON v_ai_runs (next_attempt_at,run_id) WHERE state IN ('queued','running','partially_applied');
+CREATE INDEX v_ai_runs_ready ON v_ai_runs (next_attempt_at,run_id) WHERE state IN ('queued','running','partially_applied','reconcile');
 CREATE INDEX v_ai_runs_lease ON v_ai_runs (lease_until,run_id) WHERE lease_until IS NOT NULL;
 
 CREATE TABLE v_ai_run_inputs (

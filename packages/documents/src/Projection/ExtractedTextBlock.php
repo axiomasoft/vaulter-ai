@@ -11,6 +11,7 @@ final readonly class ExtractedTextBlock
 {
     /**
      * @param  list<string>  $headingPath
+     * @param  list<string|null>  $headingBlockIds
      * @param  array<string, mixed>  $formattedNode  Normalized TipTap block JSON
      */
     public function __construct(
@@ -23,6 +24,7 @@ final readonly class ExtractedTextBlock
         public string $searchText,
         public array $formattedNode,
         public string $sourceHashBinary,
+        public array $headingBlockIds = [],
     ) {}
 
     /**

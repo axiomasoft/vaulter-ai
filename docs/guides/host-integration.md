@@ -304,11 +304,18 @@ contain only authorized owner identifiers and evidence of a matching passed
 `at_commit` verification. A legacy null proof is unconfirmed. Verify the
 receipt through the owner under the normal subject policy when necessary.
 
-Schedule `office:prune-data --limit=100` at the host's retention interval.
-Expired, unleased runs discard encrypted inputs and step payloads. An unresolved
-owner dispatch or retryable waiting commit keeps its recovery material until
-settlement. Run `office:recover-runs` and reconcile unknown writes before the next
-prune. Chat bodies and event fragments follow session expiry. The run ledger,
-approval audit and receipt IDs remain subject to the host and owner retention
-policies. Keep prompts, message bodies, cell values and full report payloads
+Preview each batch with `office:prune-data --dry-run --limit=100` and schedule
+`office:prune-data --limit=100` at the host's retention interval. Each pass
+backfills missing deadlines from run creation using
+`vaulter-ai.retention.run_context_seconds` (7 days). New runs use the profile
+TTL when set. A shorter explicit input or session lifetime still applies.
+
+Expired, unleased runs discard encrypted inputs and step payloads. Deleting a
+chat removes its run inputs immediately. Unresolved dispatches and retryable
+waiting commits retain step payloads until settlement. Schedule
+`office:recover-runs` every minute and reconcile unknown writes before pruning.
+After `vaulter-ai.retention.run_ledger_seconds` (90 days) since the last update,
+pruning removes settled terminal runs and detaches surviving chat messages.
+Owner routes survive through their deduplication window and while referenced
+by other runs. Keep prompts, message bodies, cell values and full report payloads
 out of operational logs.

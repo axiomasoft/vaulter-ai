@@ -284,7 +284,7 @@ test('PostgreSQL locks the read-token table first in both migration directions o
         createLegacyReadTokenTable($db);
         $conn->enableQueryLog();
         $db->transaction(static fn () => null);
-        expect($conn->getQueryLog()[0]['query'] ?? null)->toBe("SELECT set_config('vaulter.tenant_id', ?, true)");
+        expect($conn->getQueryLog()[0]['query'] ?? null)->toStartWith("SELECT set_config('vaulter.tenant_id', ?, true)");
 
         $firstQueries = [];
         foreach (['up', 'down'] as $direction) {

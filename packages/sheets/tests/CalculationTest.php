@@ -693,8 +693,10 @@ test('Laravel AI executor completes end-to-end sheet search->read->describe->pre
     ]);
 
     $run = $runs->createOrFind($fixture->context, 'laravel-ai', $eventId, 'rev-s1', ['prompt' => '']);
+    $steps = $runs->listSteps($fixture->context, $run->runId);
     expect($run->state)->toBe('completed')
-        ->and($runs->listSteps($fixture->context, $run->runId))->toHaveCount(7);
+        ->and($steps)->toHaveCount(8)
+        ->and($steps[7]->operation)->toBe(OfficeOperation::Status);
 });
 
 test('prepare rejects input cell changed since read and verify(at_commit) stays passed after restore while verify(current) reports generation_changed', function (): void {

@@ -128,6 +128,9 @@ test('an external run is linked only to its own channel session and its steps ar
         ErrorCode::IdempotencyConflict,
     );
 
+    $runs->recordStep($fixture->context, $run->runId, OfficeOperation::Status, 'finished', inputTokens: 6, outputTokens: 2);
+    $runs->recordStep($fixture->context, $run->runId, OfficeOperation::Status, 'finished', compactResult: ['text' => 'Done'], inputTokens: 0, outputTokens: 0);
+
     // Step rows only keep proposal ids that are canonical lower-case UUIDs.
     $proposalId = $fixture->prepare('15', '30', 'p42')->proposal_id;
     $runs->recordStep($fixture->context, $run->runId, OfficeOperation::Prepare, 'finished',
@@ -153,6 +156,7 @@ test('an external run is linked only to its own channel session and its steps ar
         'tool.committed' => 1,
         'tool.verified' => 1,
     ])
+        ->and(array_column(array_column($byType('tool.requested'), 'data'), 'tool'))->not->toContain('office_status')
         ->and($byType('tool.committed')[0]['data'])->toMatchArray(['proposal_id' => $proposalId, 'command_id' => 'cmd-ext-1', 'receipt_id' => 'rcpt-ext-1'])
         ->and($byType('tool.verified')[0]['data']['verification'])->toBe(['ok' => true, 'result' => ['outcome' => 'passed']])
         ->and($chat->show($fixture->context, $chatSessionId)['messages'][0]['content'])->toBe('Process laravel-ai channel event evt-ext-1 on '.$resourceId.'.');

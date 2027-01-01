@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Persistence;
 
+use DateTimeImmutable;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Query\Builder;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\ProposalCommitGuard;
@@ -17,11 +19,12 @@ final readonly class ApprovedDispatches
         private Clock $clock,
         private Proposals $proposals,
         private ?ProposalCommitGuard $commitGuard = null,
+        private ?Repository $config = null,
     ) {}
 
-    public function claim(CommandScope $scope, string $proposalId): ?string
+    public function claim(CommandScope $scope, string $proposalId, ?string $reservedUntil = null): ?string
     {
-        return $this->db->transaction(function () use ($scope, $proposalId): ?string {
+        return $this->db->transaction(function () use ($scope, $proposalId, $reservedUntil): ?string {
             $query = $this->query($scope, $proposalId);
             // Take the row lock before reading the clock on PostgreSQL. SQLite's write CAS serializes claimers.
             if ($this->db->driver() === 'pgsql' && (clone $query)->lockForUpdate()->first(['event_id']) === null) {
@@ -30,17 +33,33 @@ final readonly class ApprovedDispatches
             $lease = $this->db->newUuid();
             $now = $this->clock->now();
             $stamp = $this->db->utcTimestamp($now);
-            $claimed = $query->where(function (Builder $candidate) use ($stamp): void {
-                $candidate->where('state', 'ready')->where('available_at', '<=', $stamp)
-                    ->orWhere(fn (Builder $leased): Builder => $leased->where('state', 'leased')->where('lease_until', '<=', $stamp));
-            })->increment('attempts', 1, [
+            $values = [
                 'state' => 'leased',
                 'lease_token' => $lease,
                 'lease_until' => $this->db->utcTimestamp($now->modify('+60 seconds')),
-            ]);
+            ];
+            // Only the reserved job can bypass the due time. Count the attempt on claim.
+            if ($reservedUntil !== null && (clone $query)->where('state', 'ready')
+                ->where('available_at', $reservedUntil)->increment('attempts', 1, $values) === 1) {
+                return $lease;
+            }
+            $claimed = $query->where(function (Builder $candidate) use ($stamp): void {
+                $candidate->where('state', 'ready')->where('available_at', '<=', $stamp)
+                    ->orWhere(fn (Builder $leased): Builder => $leased->where('state', 'leased')->where('lease_until', '<=', $stamp));
+            })->increment('attempts', 1, $values);
 
             return $claimed === 1 ? $lease : null;
         }, $scope->context->tenantId);
+    }
+
+    public function exhausted(CommandScope $scope, string $proposalId, string $lease, string $expiresAt): bool
+    {
+        $limit = $this->config?->get('vaulter-ai.limits.max_dispatch_attempts');
+        $maximum = is_int($limit) && $limit > 0 ? $limit : 5;
+
+        return new DateTimeImmutable($expiresAt) <= $this->clock->now()
+            || $this->db->transaction(fn (): bool => $this->query($scope, $proposalId)
+                ->where('lease_token', $lease)->where('attempts', '>', $maximum)->exists(), $scope->context->tenantId);
     }
 
     /** @param 'ready'|'delivered'|'exhausted' $state */

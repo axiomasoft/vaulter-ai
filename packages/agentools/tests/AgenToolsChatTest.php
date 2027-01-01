@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use AgenTools\Contracts\LlmPort as AgenToolsSdkLlmPort;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
@@ -21,10 +22,12 @@ use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
 use Vaulter\Ai\Core\Workspace\ChatTools;
+use Vaulter\Ai\Core\Workspace\ChatTurn;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
@@ -433,3 +436,34 @@ test('the live stream exposes a tool only when it is the sole call in the turn',
         '{"type":"content_block_stop","index":1}',
     ], ['{"type":"message_stop"}']],
 ]);
+
+test('agentools retries only transient provider HTTP errors', function (int $status): void {
+    Bus::fake([ExecuteChatRun::class]);
+    $fixture = new TextCommandFixture($this->app);
+    Config::set('vaulter-ai.secret_store.connections.office_model', [
+        'driver' => 'openai', 'key' => 'sk-test-stream', 'model' => 'gpt-4o-mini',
+    ]);
+    Config::set('vaulter-ai-agentools.chat.max_retries', 1);
+    Config::set('vaulter-ai-agentools.chat.retry_backoff_ms', 0);
+    Http::fake(['*' => Http::response(['error' => ['message' => 'private provider details']], $status)]);
+    $context = $fixture->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $id = $chat->post($context, $session, 'permanent', 'Hello', []);
+
+    $delay = app(ChatTurn::class)->execute($context, $id, app(LlmPort::class));
+    if (in_array($status, [408, 429, 503], true)) {
+        Http::assertSentCount(2);
+        expect($delay)->toBe(5)
+            ->and(app(Runs::class)->find($context, $id)?->state)->toBe('reconcile');
+
+        return;
+    }
+
+    expect($delay)->toBeNull();
+    Http::assertSentCount(1);
+    $events = $chat->events($context, $session, 0);
+    expect(array_column($events, 'type'))->toBe(['run.finished'])
+        ->and($events[0]['data'])->toBe(['run_id' => $id, 'state' => 'rejected', 'error' => 'invalid_input'])
+        ->and(app(Runs::class)->find($context, $id)?->state)->toBe('rejected');
+})->with([400, 401, 402, 403, 404, 408, 422, 429, 503]);

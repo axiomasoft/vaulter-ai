@@ -6,8 +6,6 @@ namespace Vaulter\Ai\LaravelAi;
 
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use JsonException;
@@ -38,6 +36,7 @@ use Vaulter\Ai\Core\Data\HostProfile;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Exceptions\ProviderFailure;
 use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
 
@@ -55,6 +54,7 @@ final readonly class LaravelAiLlmPort implements LlmPort
         private ProviderSecretStore $secretStore,
         private OfficeRegistry $officeRegistry,
         private ConfigRepository $config,
+        private TenantProviderFactory $providers,
     ) {}
 
     /**
@@ -95,10 +95,10 @@ final readonly class LaravelAiLlmPort implements LlmPort
 
             $yielded = false;
             $emittedBytes = 0;
-            $builtOnDemand = false;
+            $cleanup = null;
 
             try {
-                [$provider, $gateway, $model, $builtOnDemand] = $this->resolveGateway($profile, $fakeAgent);
+                [$provider, $gateway, $model, $cleanup] = $this->resolveGateway($profile, $fakeAgent);
                 $toolEvent = null;
                 /** @var array<string, int> $toolInputBytes */
                 $toolInputBytes = [];
@@ -203,7 +203,11 @@ final readonly class LaravelAiLlmPort implements LlmPort
             } catch (OfficeException $officeFailure) {
                 throw $officeFailure;
             } catch (Throwable $failure) {
-                if (! $yielded && $this->isRetryableFailure($failure) && $attempt < $maxRetries) {
+                $retryable = ProviderFailure::retryable($failure);
+                if ($retryable === false) {
+                    throw OfficeException::invalidInput();
+                }
+                if (! $yielded && ($retryable === true || $failure instanceof FailoverableException) && $attempt < $maxRetries) {
                     $attempt++;
                     $this->sleepBackoff($backoffMs, $attempt, $cancelled);
 
@@ -214,15 +218,15 @@ final readonly class LaravelAiLlmPort implements LlmPort
                     $this->secretStore->maskText($failure->getMessage()),
                 );
             } finally {
-                if ($builtOnDemand) {
-                    $this->ai->flushState();
+                if ($cleanup !== null) {
+                    $cleanup();
                 }
             }
         }
     }
 
     /**
-     * @return array{TextProvider, StepTextGateway, string, bool}
+     * @return array{TextProvider, StepTextGateway, string, (Closure(): void)|null}
      */
     private function resolveGateway(HostProfile $profile, ?OfficeAgent $fakeAgent): array
     {
@@ -232,40 +236,14 @@ final readonly class LaravelAiLlmPort implements LlmPort
             $status = $this->secretStore->status($connection);
             $providerKey = $status['driver'] ?? $this->configuredDefaultProviderName();
             $provider = $this->ai->textProvider($providerKey);
-            $model = $status['model'] ?? $this->defaultModel($provider);
+            $model = $status['model'] ?? $this->providers->defaultModel($provider);
 
-            return [$provider, $this->ai->fakeGatewayFor($fakeAgent), $model, false];
+            return [$provider, $this->ai->fakeGatewayFor($fakeAgent), $model, null];
         }
 
         $secret = $this->secretStore->resolve($connection);
-        $ephemeralName = 'vaulter_chat_'.substr(hash('sha256', $secret->connection.':'.$secret->driver), 0, 12);
-        $providerConfig = [
-            'name' => $ephemeralName,
-            'driver' => $secret->driver,
-            'key' => $secret->apiKey(),
-        ];
-        if ($secret->baseUrl !== null) {
-            $providerConfig['url'] = $secret->baseUrl;
-        }
-        if ($secret->headers !== []) {
-            $providerConfig['headers'] = $secret->headers;
-        }
 
-        $provider = $this->ai->build($providerConfig);
-        if (! $provider instanceof TextProvider) {
-            $this->ai->flushState();
-            throw OfficeException::temporarilyUnavailable();
-        }
-
-        $gateway = is_callable([$provider, 'textGateway']) ? $provider->textGateway() : null;
-        if (! $gateway instanceof StepTextGateway) {
-            $this->ai->flushState();
-            throw OfficeException::temporarilyUnavailable();
-        }
-
-        $model = $secret->model ?? $this->defaultModel($provider);
-
-        return [$provider, $gateway, $model, true];
+        return $this->providers->build($secret);
     }
 
     private function configuredDefaultProviderName(): string
@@ -276,16 +254,6 @@ final readonly class LaravelAiLlmPort implements LlmPort
         }
 
         return 'openai';
-    }
-
-    private function defaultModel(TextProvider $provider): string
-    {
-        $configured = $this->config->get('vaulter-ai-laravel-ai.default_model');
-        if (is_string($configured) && trim($configured) !== '') {
-            return trim($configured);
-        }
-
-        return $provider->defaultTextModel();
     }
 
     /**
@@ -416,20 +384,6 @@ final readonly class LaravelAiLlmPort implements LlmPort
         }
 
         return $count;
-    }
-
-    private function isRetryableFailure(Throwable $failure): bool
-    {
-        if ($failure instanceof FailoverableException || $failure instanceof ConnectionException) {
-            return true;
-        }
-        if ($failure instanceof RequestException && $failure->response !== null) {
-            $status = $failure->response->status();
-
-            return $status === 429 || $status >= 500;
-        }
-
-        return false;
     }
 
     /** @param Closure(): bool $cancelled */
