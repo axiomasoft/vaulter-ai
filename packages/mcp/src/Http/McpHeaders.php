@@ -13,6 +13,16 @@ final class McpHeaders
 {
     public const string PROTOCOL_VERSION = '2026-07-28';
 
+    public static function extractBearerToken(Request $request): ?string
+    {
+        $auth = $request->headers->get('Authorization');
+        if (! is_string($auth) || preg_match('/\ABearer\s+(\S+)\z/i', trim($auth), $m) !== 1) {
+            return null;
+        }
+
+        return $m[1];
+    }
+
     /**
      * @param  array<mixed>  $allowedOrigins
      */
