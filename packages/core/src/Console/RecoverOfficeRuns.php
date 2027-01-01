@@ -39,7 +39,10 @@ final class RecoverOfficeRuns extends Command
         $queueFailures = 0;
         $counts = $db->transaction(function () use ($db, $bus, $chat, $limit, $now, $stamp, $expired, &$queueFailures): array {
             // Reserve due work before clearing expired leases, so a row is queued only once.
-            $due = $db->query('ai_runs')->where('worker_managed', true)->whereIn('state', ['queued', 'reconcile'])
+            $due = $db->query('ai_runs')->where('worker_managed', true)
+                ->where(fn (Builder $states): Builder => $states->whereIn('state', ['queued', 'reconcile'])
+                    ->orWhere(fn (Builder $waiting): Builder => $waiting->where('channel', 'chat')->where('state', 'awaiting_approval')
+                        ->whereExists($this->resolvedApproval($db, $stamp))))
                 ->whereNull('lease_token')->where('cancel_requested', false)->where('next_attempt_at', '<=', $stamp);
             $reserved = $db->utcTimestamp($now->modify('+60 seconds'));
             $dueCount = 0;
@@ -137,6 +140,21 @@ final class RecoverOfficeRuns extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /** Recover missed decisions and expired proposals without waking open approvals. */
+    private function resolvedApproval(OfficeDatabase $db, string $stamp): Builder
+    {
+        $calls = $db->table('ai_tool_calls');
+
+        return $db->query('ai_tool_calls')
+            ->join($db->table('ai_proposals').' as p', 'p.proposal_id', '=', $calls.'.proposal_id')
+            ->leftJoin($db->table('ai_dispatches').' as d', 'd.proposal_id', '=', 'p.proposal_id')
+            ->whereColumn($calls.'.run_id', $db->table('ai_runs').'.run_id')
+            ->where($calls.'.state', 'awaiting_approval')
+            ->where(fn (Builder $outcome): Builder => $outcome->where('p.decision', 'rejected')
+                ->orWhereIn('d.state', ['delivered', 'exhausted'])
+                ->orWhere(fn (Builder $expired): Builder => $expired->where('p.decision', 'pending')->where('p.expires_at', '<=', $stamp)));
     }
 
     private function dispatch(

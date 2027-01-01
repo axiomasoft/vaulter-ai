@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Jobs;
 
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Bus\Dispatcher;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Log;
@@ -40,7 +42,16 @@ final class DispatchApprovedCommand implements ShouldQueue
 
     public int $backoff = 60;
 
-    public function __construct(public readonly string $tenantId, public readonly string $proposalId, public readonly ?string $reservedUntil = null) {}
+    public function __construct(public readonly string $tenantId, public readonly string $proposalId, public readonly ?string $reservedUntil = null)
+    {
+        $container = Container::getInstance();
+        $queue = $container->bound(ConfigRepository::class)
+            ? $container->make(ConfigRepository::class)->get('vaulter-ai.approved_command_queue')
+            : null;
+        if (is_string($queue) && trim($queue) !== '') {
+            $this->queue = trim($queue);
+        }
+    }
 
     public function failed(Throwable $exception): void
     {
@@ -237,7 +248,7 @@ final class DispatchApprovedCommand implements ShouldQueue
 
         if ($bus !== null) {
             foreach ($chatRunIds as $chatRunId) {
-                $bus->dispatch(new ExecuteChatRun($context->tenantId, $chatRunId));
+                new ExecuteChatRun($context->tenantId, $chatRunId)->dispatchTo($bus);
             }
         }
 

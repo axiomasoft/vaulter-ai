@@ -38,7 +38,7 @@ final readonly class ResumeOfficeRun implements ShouldQueue
             return;
         }
         if ($run->channel === 'chat') {
-            $bus->dispatch(new ExecuteChatRun($this->tenantId, $this->runId));
+            new ExecuteChatRun($this->tenantId, $this->runId)->dispatchTo($bus);
 
             return;
         }

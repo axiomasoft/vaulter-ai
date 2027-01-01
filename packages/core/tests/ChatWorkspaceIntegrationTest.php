@@ -17,6 +17,7 @@ use Vaulter\Ai\Core\Data\ProviderSecret;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
+use Vaulter\Ai\Core\Jobs\ResumeOfficeRun;
 use Vaulter\Ai\Core\Persistence\ConfigProviderSecretStore;
 use Vaulter\Ai\Core\Persistence\DatabaseProviderSecretStore;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
@@ -221,7 +222,7 @@ test('human approval in another session settles the owner receipt even when the 
         }
     };
     $this->app->instance(LlmPort::class, $firstLlm);
-    expect($this->app->make(ChatTurn::class)->execute($fixture->context, $runId, $firstLlm))->toBe(30)
+    expect($this->app->make(ChatTurn::class)->execute($fixture->context, $runId, $firstLlm))->toBeNull()
         ->and($runs->find($fixture->context, $runId)?->state)->toBe('awaiting_approval');
 
     $waiting = $chat->show($fixture->context, $session);
@@ -239,7 +240,7 @@ test('human approval in another session settles the owner receipt even when the 
     };
     $this->app->instance(LlmPort::class, $resumedLlm);
     if ($missedWakeup) {
-        Bus::fake([ExecuteChatRun::class]);
+        Bus::fake([ExecuteChatRun::class, ResumeOfficeRun::class]);
     }
 
     $this->app->make(ResolveProposal::class)->resolve(
@@ -260,6 +261,8 @@ test('human approval in another session settles the owner receipt even when the 
             ->and($chat->show($fixture->context, $session)['tool_calls'])->toBe($snapshot['tool_calls'])
             ->and($chat->events($fixture->context, $session, $snapshot['last_seq']))->toBe([])
             ->and($this->app->make(VaulterDatabase::class)->connection()->table('v_ai_text_commands')->count())->toBe(1);
+        $this->artisan('office:recover-runs')->assertSuccessful();
+        Bus::assertDispatched(ResumeOfficeRun::class, fn (ResumeOfficeRun $job): bool => $job->runId === $runId);
 
         return;
     }
@@ -412,7 +415,7 @@ test('database provider secret store encrypts per-tenant secrets with key_versio
         ->and($store->resolve('openai', 'tenant-a')->apiKey())->toBe($plaintext);
 });
 
-test('DispatchApprovedCommand notifies ChatEventWakeup for linked chat sessions and ChatTurn backs off by 1s on lease contention', function (): void {
+test('DispatchApprovedCommand notifies linked chat sessions and ChatTurn stops on lease contention', function (): void {
     $notified = [];
     $spyWakeup = new class($notified) implements ChatEventWakeup
     {
@@ -476,7 +479,7 @@ test('DispatchApprovedCommand notifies ChatEventWakeup for linked chat sessions 
             yield ['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input];
         }
     };
-    expect($turn->execute($fixture->context, $runId, $firstLlm))->toBe(30);
+    expect($turn->execute($fixture->context, $runId, $firstLlm))->toBeNull();
 
     $notified = [];
     $resumedLlm = new class implements LlmPort
@@ -500,13 +503,14 @@ test('DispatchApprovedCommand notifies ChatEventWakeup for linked chat sessions 
     expect($notified)->toContain($session)
         ->and($runs->find($fixture->context, $runId)?->state)->toBe('completed');
 
-    // Contention check: holding the lease forces ChatTurn to return 1s backoff and complete once released.
+    // A competing delivery exits while the lease holder continues the run.
     Bus::fake([ExecuteChatRun::class]);
     $session2 = $chat->open($fixture->context);
     $run2 = $chat->post($fixture->context, $session2, 'contention-turn', 'Quick reply', [$fixture->node->id]);
     $heldLease = $runs->claimLease($fixture->context, $run2, 30);
     expect($heldLease)->not->toBeNull();
-    expect($turn->execute($fixture->context, $run2, $resumedLlm))->toBe(1);
+    expect($turn->execute($fixture->context, $run2, $resumedLlm))->toBeNull()
+        ->and($runs->find($fixture->context, $run2)?->leaseToken)->toBe($heldLease);
 
     $runs->releaseLease($fixture->context, $run2, (string) $heldLease);
     expect($turn->execute($fixture->context, $run2, $resumedLlm))->toBeNull()

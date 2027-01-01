@@ -13,6 +13,7 @@ Each package merges its own file; publish one with
 | `middleware` | — | `['api']` | Middleware of the operation endpoint |
 | `workspace_prefix` | `VAULTER_AI_WORKSPACE_PREFIX` | `office` | Prefix of the workspace (review, runs, chat) routes |
 | `workspace_middleware` | — | `['web']` | Middleware of the workspace routes |
+| `approved_command_queue` | `VAULTER_AI_APPROVED_COMMAND_QUEUE` | `office-agent` | Queue for approved writes and their recovery jobs |
 | `profiles.*` | — | `documents`, `sheets` | See [Profiles](#profiles) |
 | `limits.search_default_limit` / `search_max_limit` | — | 5 / 50 | Search page size |
 | `limits.search_max_candidates` | — | 500 | Candidates fetched from the directory before ACL filtering |
@@ -254,9 +255,14 @@ its 413 error response if clients require the Office JSON error body at that bou
 ## Recovering an interrupted Office run
 
 Schedule `php artisan office:recover-runs --limit=100` **every minute** and run
-a worker for `office-agent`. Both are required. The command recovers expired
-leases, retries due worker-managed queued and reconcile runs, and republishes ready dispatches
-after a 60-second grace period. Each pass processes up to the specified limit.
+a worker for `office-agent`. If you change `approved_command_queue`, run a worker
+for that queue too. Use a shared default cache with atomic locks across web
+processes and workers so duplicate chat jobs collapse while queued.
+
+Chats waiting for approval resume on a decision. The command wakes chats
+after a missed decision or proposal expiry. It also recovers expired leases,
+retries due worker-managed queued and reconcile runs, and republishes ready
+dispatches after a 60-second grace period. Each pass processes up to the specified limit.
 The migration marks existing chat runs for recovery. Existing non-chat runs
 need explicit resumption because their channels may also contain caller-managed drafts.
 The worker checks for an existing owner outcome before exhausting an expired

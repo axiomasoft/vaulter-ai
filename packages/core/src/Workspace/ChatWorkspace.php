@@ -721,7 +721,7 @@ final readonly class ChatWorkspace
     private function dispatch(CallContext $context, string $runId): void
     {
         $this->db->afterCommit(function () use ($context, $runId): void {
-            $this->dispatcher->dispatch(new ExecuteChatRun($context->tenantId, $runId));
+            new ExecuteChatRun($context->tenantId, $runId)->dispatchTo($this->dispatcher);
         });
     }
 

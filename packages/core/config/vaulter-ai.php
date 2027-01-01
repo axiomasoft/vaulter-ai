@@ -12,6 +12,7 @@ return [
     'middleware' => ['api'],
     'workspace_prefix' => env('VAULTER_AI_WORKSPACE_PREFIX', 'office'),
     'workspace_middleware' => ['web'],
+    'approved_command_queue' => env('VAULTER_AI_APPROVED_COMMAND_QUEUE', 'office-agent'),
     'default_profile' => env('VAULTER_AI_DEFAULT_PROFILE', 'documents'),
     'retention' => [
         'run_context_seconds' => 604800,

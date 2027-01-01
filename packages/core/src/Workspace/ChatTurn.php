@@ -30,6 +30,8 @@ final readonly class ChatTurn
 {
     private const int MAX_TOOL_CALLS = 32;
 
+    private const array WAITING_TOOL_STATES = ['awaiting_approval', 'dispatched'];
+
     private const int MAX_OUTPUT_BYTES = 65536;
 
     private const int DEFAULT_DELTA_BATCH_BYTES = 512;
@@ -63,7 +65,7 @@ final readonly class ChatTurn
         }
         $lease = $this->runs->claimLease($context, $runId, ToolCallLedger::LEASE_SECONDS, pollTool: $run->state === 'reconcile');
         if ($lease === null) {
-            return 1;
+            return null;
         }
 
         Context::add([
@@ -103,9 +105,8 @@ final readonly class ChatTurn
                     return null;
                 }
                 $tool = $this->tools->deliver($context, $session, $runId, $lease, $call, $scope);
-                $delay = $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
-                if ($delay !== null) {
-                    return $delay === 0 ? null : $delay;
+                if (in_array($tool['state'], self::WAITING_TOOL_STATES, true)) {
+                    return $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
                 }
                 $messages[] = $tool['message'];
             }
@@ -375,9 +376,8 @@ final readonly class ChatTurn
                     return null;
                 }
                 $tool = $this->tools->deliver($context, $session, $runId, $lease, $call, $scope);
-                $delay = $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
-                if ($delay !== null) {
-                    return $delay === 0 ? null : $delay;
+                if (in_array($tool['state'], self::WAITING_TOOL_STATES, true)) {
+                    return $this->waitForTool($context, $session, $runId, $lease, $tool['state'], $scope);
                 }
                 $messages[] = $tool['message'];
                 $verdict = $progress->recordMessage($tool['message']);
@@ -497,21 +497,18 @@ final readonly class ChatTurn
     /** @param list<string> $scope */
     private function waitForTool(CallContext $context, string $session, string $runId, string $lease, string $state, array $scope): ?int
     {
-        if (! in_array($state, ['awaiting_approval', 'dispatched'], true)) {
-            return null;
-        }
-
-        return $this->db->transaction(function () use ($context, $session, $runId, $lease, $state, $scope): int {
+        return $this->db->transaction(function () use ($context, $session, $runId, $lease, $state, $scope): ?int {
             $this->ledger->lockRun($context, $runId, $lease);
             if ($this->chat->cancellationRequested($context, $runId)) {
                 $this->finish($context, $session, $runId, $lease, '', $scope);
 
-                return 0;
+                return null;
             }
             $waiting = $state === 'awaiting_approval';
             $this->runs->finishRun($context, $runId, $lease, $waiting ? 'awaiting_approval' : 'reconcile', recoveryDelay: $waiting ? 0 : 60);
 
-            return $waiting ? 30 : 5;
+            // Approval decisions wake the run. Only in-flight tools need another poll.
+            return $waiting ? null : 5;
         }, $context->tenantId);
     }
 

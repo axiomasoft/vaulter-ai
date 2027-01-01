@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Workspace;
 
+use DateTimeImmutable;
 use stdClass;
+use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ListsAdditionalReadSelectors;
@@ -27,6 +29,7 @@ use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Core\Persistence\SystemClock;
 use Vaulter\Ai\Core\Persistence\ToolCallLedger;
 use Vaulter\Ai\Core\Protocol\ModelToolArguments;
 use Vaulter\Ai\Core\Protocol\WireErrorMapper;
@@ -53,6 +56,7 @@ final readonly class ChatTools
         private WireErrorMapper $errors,
         private ?CommandWriteCapability $writeCapability = null,
         private ?RunAuthority $authority = null,
+        private Clock $clock = new SystemClock,
     ) {}
 
     /** @param list<string> $scope
@@ -277,6 +281,10 @@ final readonly class ChatTools
                 );
                 $response = $this->commits->executeStandaloneCommit($context, $resource, $proposalId, $digest, $command);
             }
+        }
+        // A pending proposal still reports ApprovalRequired after its decision deadline.
+        if ($response->errorCode === ErrorCode::ApprovalRequired && new DateTimeImmutable($proposal->plan->expiresAt) <= $this->db->clockNow($this->clock)) {
+            $response = $this->errors->toResponse(OfficeOperation::Commit, ErrorCode::ProposalExpired);
         }
         $receipt = $this->stringField($response, 'receipt_id');
         $verification = $receipt === null ? null : $this->office->handle($context, new OfficeRequest(1, OfficeOperation::Verify, (object) [

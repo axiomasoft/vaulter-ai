@@ -7,9 +7,12 @@ use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Queue\CallQueuedHandler;
+use Illuminate\Queue\Jobs\FakeJob;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Vaulter\Ai\AgenTools\AgenToolsOfficeExecutor;
@@ -79,6 +82,14 @@ final class ChatTestContext implements CallContextResolver, RunContextResolver
 
         return $request->bearerToken() === 'chat-token' ? $this->context : null;
     }
+}
+
+function chatTestProcessLastJob(): FakeJob
+{
+    $job = new FakeJob;
+    app(CallQueuedHandler::class)->call($job, ['command' => serialize(Queue::pushed(ExecuteChatRun::class)->last())]);
+
+    return $job;
 }
 
 function chatTestFrames(TestResponse $response): string
@@ -189,6 +200,71 @@ test('chat accepts a message and schedules its durable run only after commit', f
     Bus::assertNotDispatched(ExecuteChatRun::class, fn (ExecuteChatRun $job): bool => $job->runId !== $runId);
 });
 
+test('chat replays share one queued job and approval waits resume once on :dataset', function (string $outcome): void {
+    Queue::fake([ExecuteChatRun::class, ResumeOfficeRun::class]);
+    $fixture = new TextCommandFixture($this->app, automatic: false);
+    $context = $fixture->context;
+    $proposal = $fixture->prepare();
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $post = fn (): string => $chat->post($context, $session, 'approval', 'Edit', [$fixture->node->id]);
+    $runId = $post();
+    expect($post())->toBe($runId);
+    Queue::assertPushed(ExecuteChatRun::class, 1);
+
+    $this->app->instance(RunContextResolver::class, new ChatTestContext($context));
+    $input = json_encode(['resource_id' => $fixture->node->id, 'proposal_id' => $proposal->proposal_id, 'digest' => $proposal->digest], JSON_THROW_ON_ERROR);
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => [['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input]]));
+    expect(chatTestProcessLastJob()->isReleased())->toBeFalse()
+        ->and(app(Runs::class)->find($context, $runId)?->state)->toBe('awaiting_approval');
+    Queue::assertPushed(ExecuteChatRun::class, 1);
+
+    $this->artisan('office:recover-runs')->assertSuccessful();
+    Queue::assertNotPushed(ResumeOfficeRun::class);
+    if ($outcome === 'expiry') {
+        $this->fixedClock->advanceSeconds(3601);
+        $this->artisan('office:recover-runs')->assertSuccessful();
+        $this->artisan('office:recover-runs')->assertSuccessful();
+        Queue::assertPushed(ResumeOfficeRun::class, 1);
+        $this->app->call([Queue::pushed(ResumeOfficeRun::class)->first(), 'handle']);
+    } else {
+        app(ResolveProposal::class)->resolve(new CommandScope($context, $fixture->node->id, 'reject-edit'),
+            $proposal->proposal_id, $proposal->digest, $context, false);
+    }
+    Queue::assertPushed(ExecuteChatRun::class, 2);
+    $post();
+    Queue::assertPushed(ExecuteChatRun::class, 2);
+
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => [['type' => 'finish']]));
+    chatTestProcessLastJob();
+    expect(app(Runs::class)->find($context, $runId)?->state)->toBe('completed');
+    if ($outcome === 'expiry') {
+        expect(app(OfficeDatabase::class)->query('ai_run_steps')->where('run_id', $runId)->value('safe_error'))->toBe('proposal_expired');
+    }
+})->with(['rejection', 'expiry']);
+
+test('a delayed chat retry suppresses replays only for its tenant and run', function (): void {
+    Queue::fake([ExecuteChatRun::class]);
+    $context = (new TextCommandFixture($this->app))->context;
+    $chat = app(ChatWorkspace::class);
+    $session = $chat->open($context);
+    $runId = $chat->post($context, $session, 'one', 'Hello', []);
+    $this->app->instance(RunContextResolver::class, new ChatTestContext($context));
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => throw OfficeException::temporarilyUnavailable()));
+    chatTestProcessLastJob();
+    $chat->post($context, $session, 'one', 'Hello', []);
+    Queue::assertPushed(ExecuteChatRun::class, 2);
+    expect(Queue::pushed(ExecuteChatRun::class)->last()->delay)->toBe(5);
+
+    $this->fixedClock->advanceSeconds(5);
+    $this->app->instance(LlmPort::class, new ScriptedChatLlm(fn () => [['type' => 'finish']]));
+    chatTestProcessLastJob();
+    expect(app(Runs::class)->find($context, $runId)?->state)->toBe('completed');
+    new ExecuteChatRun($context->tenantId, $runId)->dispatchTo(app(Dispatcher::class));
+    new ExecuteChatRun('another-tenant', $runId)->dispatchTo(app(Dispatcher::class));
+    Queue::assertPushed(ExecuteChatRun::class, 4);
+});
+
 test('chat carries completed turns into the next prompt and persists usage before stopping at the profile budget', function (): void {
     Bus::fake([ExecuteChatRun::class]);
     $fixture = new TextCommandFixture($this->app);
@@ -254,6 +330,7 @@ test('chat cancels a leased turn, retries once per failed run and paginates even
     $retry = $this->postJson($url.'/runs/'.$runId.'/retry')->assertAccepted()->json('data.run_id');
     expect($retry)->toBeString()->not->toBe($runId);
     $this->postJson($url.'/runs/'.$runId.'/retry')->assertAccepted()->assertJsonPath('data.run_id', $retry);
+    Bus::assertDispatchedTimes(ExecuteChatRun::class, 2);
     $this->postJson($url.'/archive')->assertOk()->assertJsonPath('data.state', 'archived');
     $this->postJson($url.'/messages', ['message_id' => 'm2', 'content' => 'archived'])->assertConflict();
 })->with([false, true]);
@@ -677,8 +754,8 @@ test('chat resumes a pending tool using the command bound by the human decision'
     $llm = new ScriptedChatLlm(fn () => [['type' => 'toolInputComplete', 'tool' => 'office_commit', 'input' => $input]]);
 
     Config::set('vaulter-ai.chat.max_generation_attempts', 1);
-    for ($poll = 0; $poll < 3; $poll++) {
-        expect($turn->execute($context, $runId, $llm))->toBe(30)
+    for ($delivery = 0; $delivery < 3; $delivery++) {
+        expect($turn->execute($context, $runId, $llm))->toBeNull()
             ->and($db->query('ai_runs')->where('run_id', $runId)->value('generation_attempts'))->toBe(1);
     }
     expect(array_column($chat->events($context, $session, 0), 'type'))->toBe(['tool.requested', 'approval.required'])
@@ -1080,7 +1157,7 @@ test('chat persists capped exponential backoff and stops at the generation limit
         $run = $db->query('ai_runs')->where('run_id', $id)->first();
         expect($run->generation_attempts)->toBe($index + 1)
             ->and($db->parseUtcTimestamp($run->next_attempt_at))->toEqual($this->fixedClock->now()->modify('+'.$delay.' seconds'))
-            ->and(app(ChatTurn::class)->execute($context, $id, $llm))->toBe(1)
+            ->and(app(ChatTurn::class)->execute($context, $id, $llm))->toBeNull()
             ->and($calls)->toBe($index + 1);
         $this->fixedClock->advanceSeconds($delay);
     }

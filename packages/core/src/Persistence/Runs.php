@@ -515,7 +515,9 @@ final readonly class Runs
         $stamp = $this->db->utcTimestamp($this->db->clockNow($this->clock));
 
         return $this->db->transaction(fn (): bool => $this->scopedRunQuery($context)
-            ->where('run_id', $runId)->whereIn('state', ['queued', 'reconcile'])
+            ->where('run_id', $runId)
+            ->where(static fn (Builder $states): Builder => $states->whereIn('state', ['queued', 'reconcile'])
+                ->orWhere(static fn (Builder $waiting): Builder => $waiting->where('channel', 'chat')->where('state', 'awaiting_approval')))
             ->whereNull('lease_token')->where('cancel_requested', false)
             // Republishing extends the reservation without changing the run version.
             ->where('worker_managed', true)
