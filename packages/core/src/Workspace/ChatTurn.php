@@ -350,7 +350,7 @@ final readonly class ChatTurn
                 try {
                     $this->tools->request($context, $session, $runId, $lease, $index + 1, $event['tool'], $event['input'], $scope);
                 } catch (OfficeException $exception) {
-                    if (! in_array($exception->errorCode, [ErrorCode::ResourceUnavailable, ErrorCode::InvalidInput], true)) {
+                    if (! json_validate($event['input']) || ! in_array($exception->errorCode, [ErrorCode::ResourceUnavailable, ErrorCode::InvalidInput], true)) {
                         throw $exception;
                     }
                     $messages[] = [
