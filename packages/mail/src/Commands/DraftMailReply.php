@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Mail\Commands;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Support\Str;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
@@ -15,10 +14,10 @@ use Vaulter\Ai\Core\Data\CommandDescriptor;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
-use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HumanGatedCommand;
 use Vaulter\Ai\Mail\Read\MailReader;
 use Vaulter\Ai\Mail\Writing\MailCommandOwner;
 
@@ -67,14 +66,7 @@ final readonly class DraftMailReply implements OfficeCommand
         ReadTokenRecord $token,
         stdClass $arguments,
     ): PreparedPlan {
-        if ($this->policy->profile($context)->approval !== ApprovalMode::Human) {
-            throw OfficeException::unsupportedContent('mail.draft_reply@1 requires human approval.');
-        }
-
-        $extra = array_diff(array_keys(get_object_vars($arguments)), ['message_id', 'body', 'reply_all', 'subject']);
-        if ($extra !== []) {
-            throw OfficeException::invalidInput('Unexpected argument for mail.draft_reply@1.');
-        }
+        HumanGatedCommand::assertHumanAndKeys($this->policy, $context, $arguments, self::COMMAND, ['message_id', 'body', 'reply_all', 'subject']);
 
         $messageId = $arguments->message_id ?? null;
         $body = $arguments->body ?? null;
@@ -117,37 +109,16 @@ final readonly class DraftMailReply implements OfficeCommand
             $cc = array_values(array_udiff($headers['cc'], $to, strcasecmp(...)));
         }
 
-        $writeMode = $resource->writeMode ?? 'snapshot';
-        $owner = $this->registry->ownerFor(self::COMMAND, $writeMode)
-            ?? $this->registry->owner(MailCommandOwner::KEY)
-            ?? throw OfficeException::unsupportedContent();
-
-        $ttl = $this->config->get('vaulter-ai.limits.proposal_ttl_seconds', 3600);
-        $expires = $this->clock->now()->modify('+'.(is_int($ttl) && $ttl > 0 ? $ttl : 3600).' seconds');
-
-        return new PreparedPlan(
-            proposalId: (string) Str::uuid7(),
-            command: self::COMMAND,
-            resourceId: $resource->resourceId,
-            base: $token->marker,
-            approval: ApprovalMode::Human,
-            summary: $replyAll
-                ? "Create reply-all draft to message {$messageId} (unsent)"
-                : "Create reply draft to message {$messageId} (unsent)",
-            targets: [$messageId],
-            expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
-            digest: '',
-            ownerKey: $owner->key(),
-            preconditions: [
-                'message_id' => $messageId,
-                'thread_id' => $threadId,
-                'reply_all' => $replyAll,
-                'source_recipients' => $headers,
+        return HumanGatedCommand::plan(
+            $this->registry, $this->clock, $this->config,
+            self::COMMAND, MailCommandOwner::KEY, $resource, $token,
+            $replyAll ? "Create reply-all draft to message {$messageId} (unsent)" : "Create reply draft to message {$messageId} (unsent)",
+            [$messageId],
+            [
+                'message_id' => $messageId, 'thread_id' => $threadId, 'reply_all' => $replyAll, 'source_recipients' => $headers,
                 'resolved_to' => CreateMailDraft::parseAddresses($to, requireNonEmpty: true),
                 'resolved_cc' => CreateMailDraft::parseAddresses($cc, requireNonEmpty: false),
-                'subject' => $subject,
-                'body' => $body,
-                'send' => false,
+                'subject' => $subject, 'body' => $body, 'send' => false,
             ],
         );
     }

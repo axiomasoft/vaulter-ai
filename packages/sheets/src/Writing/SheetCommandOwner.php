@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Sheets\Writing;
 
+use Closure;
 use DateTimeImmutable;
+use Illuminate\Database\Connection;
 use stdClass;
 use Throwable;
 use Vaulter\Ai\Core\Contracts\Clock;
-use Vaulter\Ai\Core\Contracts\CommandOwner;
+use Vaulter\Ai\Core\Contracts\ConditionalGuardedCommandOwner;
 use Vaulter\Ai\Core\Contracts\SheetVerificationEvidence;
 use Vaulter\Ai\Core\Data\CallContext;
 use Vaulter\Ai\Core\Data\CommandOutcome;
@@ -17,6 +19,7 @@ use Vaulter\Ai\Core\Data\Marker;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
+use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\OwnerRoutes;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Sheets\Commands\BinaryFormula;
@@ -29,13 +32,14 @@ use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Host\WorkbookSnapshot;
 use Vaulter\Sheets\Data\WorkbookCommand;
+use Vaulter\Sheets\Data\WorkbookMarker;
 use Vaulter\Sheets\Data\WorkbookProblem;
 
 /**
  * Spreadsheet command owner delegating formula writes, status recovery, and receipt evidence
  * strictly through Vaulter Sheets' WorkbookOperations #[Api] boundary.
  */
-final readonly class SheetCommandOwner implements CommandOwner, SheetVerificationEvidence
+final readonly class SheetCommandOwner implements ConditionalGuardedCommandOwner, SheetVerificationEvidence
 {
     public const string KEY = 'sheets.workbook@1';
 
@@ -44,7 +48,13 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         private OwnerRoutes $routes,
         private Proposals $proposals,
         private Clock $clock,
+        private ?OfficeDatabase $db = null,
     ) {}
+
+    public function supportsGuardedCommit(): bool
+    {
+        return $this->db !== null;
+    }
 
     public function key(): string
     {
@@ -67,6 +77,18 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
     public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome
     {
+        return $this->executeCommit($scope, $plan, guard: null, requireGuarded: false);
+    }
+
+    /** @param Closure(): void $assertCanCommit */
+    public function commitGuarded(CommandScope $scope, PreparedPlan $plan, Closure $assertCanCommit): CommandOutcome
+    {
+        return $this->executeCommit($scope, $plan, guard: $assertCanCommit, requireGuarded: true);
+    }
+
+    /** @param (Closure(): void)|null $guard */
+    private function executeCommit(CommandScope $scope, PreparedPlan $plan, ?Closure $guard, bool $requireGuarded): CommandOutcome
+    {
         $resource = $this->access->resource($scope->context, $scope->resourceId, 'edit');
         $conditions = $plan->preconditions;
         if ($conditions === []) {
@@ -75,8 +97,13 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
         $workbooks = $this->access->workbooks($scope->context, $resource);
         $ownerCommandId = self::ownerCommandIdFor($scope->commandId);
+        $useGuarded = $workbooks->supportsGuarded() && $this->db !== null;
+        if ($requireGuarded && ! $useGuarded) {
+            throw OfficeException::unsupportedContent('The configured workbook port does not support guarded commits.');
+        }
 
-        $alreadyRecorded = $this->findRecordedOutcome($scope->resourceId, $workbooks, $ownerCommandId);
+        $wbCommand = $this->buildWorkbookCommand($ownerCommandId, $plan, $conditions);
+        $alreadyRecorded = $this->findRecordedOutcome($scope->resourceId, $workbooks, $ownerCommandId, $useGuarded ? $wbCommand->fingerprint() : null, useGuarded: $useGuarded);
         if ($alreadyRecorded === null) {
             if (new DateTimeImmutable($plan->expiresAt) <= $this->clock->now()) {
                 return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::ProposalExpired);
@@ -101,11 +128,7 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
                 || ($conditions['protected_row_ids'] ?? []) !== [] || FormulaTargets::protectedRows($resource, $table, $rows) !== []) {
                 return new CommandOutcome($scope->commandId, 'rejected', reason: ErrorCode::PreconditionFailed);
             }
-        }
 
-        $wbCommand = $this->buildWorkbookCommand($ownerCommandId, $plan, $conditions);
-
-        if ($needsPreflight) {
             $catalog = WorkbookProblemMapper::call(static fn (): array => $workbooks->catalog($scope->resourceId));
             if (($plan->command === FillFormulaAddition::COMMAND && ! $workbooks->supportsAddition())
                 || ! is_array($catalog['commands'] ?? null) || ! in_array('fill_formula', $catalog['commands'], true)) {
@@ -118,7 +141,22 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         }
 
         try {
-            $outcome = $workbooks->commit($scope->resourceId, $wbCommand);
+            $effectiveGuard = $guard ?? static function (): void {};
+            $outcome = $useGuarded
+                ? $workbooks->commitGuarded(
+                    $scope->resourceId,
+                    $wbCommand,
+                    ($this->db ?? throw OfficeException::unsupportedContent('Missing OfficeDatabase for guarded commit.'))->connection(),
+                    static function (Connection $_connection, WorkbookMarker $_marker) use ($effectiveGuard): bool {
+                        // Do not swallow Core OfficeExceptions: transient lease/store failures must abort rather than veto.
+                        $effectiveGuard();
+
+                        return true;
+                    },
+                )
+                : $workbooks->commit($scope->resourceId, $wbCommand);
+        } catch (OfficeException $e) {
+            throw $e;
         } catch (WorkbookProblem $problem) {
             if ($problem->problem === 'calculation_pending') {
                 throw WorkbookProblemMapper::toOfficeException($problem);
@@ -142,9 +180,12 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
         $resource = $this->access->resource($scope->context, $scope->resourceId);
         $workbooks = $this->access->workbooks($scope->context, $resource);
         $ownerCommandId = self::ownerCommandIdFor($scope->commandId);
+        $expectedFingerprint = $this->expectedFingerprintForScope($scope, $ownerCommandId);
 
         try {
-            $outcome = $workbooks->status($scope->resourceId, $ownerCommandId);
+            $outcome = $workbooks->supportsGuarded()
+                ? $workbooks->guardedStatus($scope->resourceId, $ownerCommandId, $expectedFingerprint)
+                : $workbooks->status($scope->resourceId, $ownerCommandId);
         } catch (WorkbookProblem $problem) {
             if ($problem->problem === 'resource_unavailable') {
                 // The workbook owner exposes committed receipts to viewers; an unstarted command still needs edit.
@@ -160,6 +201,11 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
 
         if (($outcome['command_id'] ?? null) !== $ownerCommandId) {
             throw OfficeException::temporarilyUnavailable('Workbook owner returned a different command ID.');
+        }
+
+        if ($workbooks->supportsGuarded() && ($outcome['state'] ?? null) === 'committed' && $expectedFingerprint === null) {
+            // Never settle an unbound receipt without a verified WorkbookCommand fingerprint.
+            return new CommandOutcome($scope->commandId, 'running');
         }
 
         return $this->mapOwnerOutcome($scope->commandId, $outcome);
@@ -357,16 +403,37 @@ final readonly class SheetCommandOwner implements CommandOwner, SheetVerificatio
     }
 
     /** @return array<mixed>|null */
-    private function findRecordedOutcome(string $resourceId, DriveWorkbookOperations $workbooks, string $ownerCommandId): ?array
-    {
+    private function findRecordedOutcome(
+        string $resourceId,
+        DriveWorkbookOperations $workbooks,
+        string $ownerCommandId,
+        ?string $fingerprint = null,
+        bool $useGuarded = false,
+    ): ?array {
         try {
-            return $workbooks->status($resourceId, $ownerCommandId);
+            return $useGuarded
+                ? $workbooks->guardedStatus($resourceId, $ownerCommandId, $fingerprint)
+                : $workbooks->status($resourceId, $ownerCommandId);
         } catch (WorkbookProblem $problem) {
             if ($problem->problem === 'resource_unavailable') {
                 return null;
             }
             throw WorkbookProblemMapper::toOfficeException($problem);
         }
+    }
+
+    private function expectedFingerprintForScope(CommandScope $scope, string $ownerCommandId): ?string
+    {
+        $route = $this->routes->find($scope);
+        if ($route === null || $route->ownerKey !== self::KEY) {
+            return null;
+        }
+        $proposal = $this->proposals->find($scope->context, $scope->resourceId, $route->proposalId);
+        if ($proposal === null || ! $proposal->hasPayload || $proposal->plan->preconditions === []) {
+            return null;
+        }
+
+        return $this->buildWorkbookCommand($ownerCommandId, $proposal->plan, $proposal->plan->preconditions)->fingerprint();
     }
 
     /** @param array<mixed> $outcome */

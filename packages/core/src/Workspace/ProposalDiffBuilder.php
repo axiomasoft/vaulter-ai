@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Core\Workspace;
 
-use JsonException;
 use Vaulter\Ai\Core\Data\StoredProposal;
 use Vaulter\Ai\Core\Registry\ProposalDiffRendererRegistry;
 
@@ -66,16 +65,9 @@ final readonly class ProposalDiffBuilder
         $replacement = is_string($pre['replacement'] ?? null) ? $pre['replacement'] : '';
         $startUtf16 = is_int($pre['start_utf16'] ?? null) ? $pre['start_utf16'] : 0;
 
-        $sectionPath = [];
-        if (is_array($pre['section_path'] ?? null)) {
-            foreach ($pre['section_path'] as $heading) {
-                if (is_string($heading) && $heading !== '') {
-                    $sectionPath[] = $heading;
-                }
-            }
-        }
+        $sectionPath = BlockIdentitySegments::stringList($pre['section_path'] ?? null);
 
-        $beforeSegments = $this->segmentsFromBlockIdentity($pre['block_identity'] ?? null);
+        $beforeSegments = BlockIdentitySegments::fromIdentity($pre['block_identity'] ?? null);
         if ($beforeSegments === []) {
             $beforeSegments = $expected !== '' ? [['text' => $expected, 'marks' => []]] : [];
             $afterSegments = $replacement !== '' ? [['text' => $replacement, 'marks' => []]] : [];
@@ -104,14 +96,7 @@ final readonly class ProposalDiffBuilder
     {
         $blockId = is_string($pre['block_id'] ?? null) ? $pre['block_id'] : ($targets[0] ?? '');
         $body = is_string($pre['body'] ?? null) ? $pre['body'] : '';
-        $sectionPath = [];
-        if (is_array($pre['section_path'] ?? null)) {
-            foreach ($pre['section_path'] as $heading) {
-                if (is_string($heading) && $heading !== '') {
-                    $sectionPath[] = $heading;
-                }
-            }
-        }
+        $sectionPath = BlockIdentitySegments::stringList($pre['section_path'] ?? null);
 
         return [
             'kind' => 'text_comment',
@@ -139,13 +124,7 @@ final readonly class ProposalDiffBuilder
         $leftLetter = is_string($pre['left_column_letter'] ?? null) ? $pre['left_column_letter'] : '';
         $rightLetter = is_string($pre['right_column_letter'] ?? null) ? $pre['right_column_letter'] : '';
 
-        $rowIds = [];
-        $rawRowIds = is_array($pre['row_ids'] ?? null) ? $pre['row_ids'] : $targets;
-        foreach ($rawRowIds as $rowId) {
-            if (is_string($rowId) && $rowId !== '') {
-                $rowIds[] = $rowId;
-            }
-        }
+        $rowIds = BlockIdentitySegments::stringList(is_array($pre['row_ids'] ?? null) ? $pre['row_ids'] : $targets);
 
         $inputs = [];
         $symbol = $addition ? '+' : '-';
@@ -201,90 +180,6 @@ final readonly class ProposalDiffBuilder
             'formula_template' => $template,
             'inputs' => $inputs,
         ];
-    }
-
-    /**
-     * @return list<array{text: string, marks: list<array{type: string, attrs?: array<string, mixed>}>}>
-     */
-    private function segmentsFromBlockIdentity(mixed $identity): array
-    {
-        if (! is_string($identity) || $identity === '') {
-            return [];
-        }
-
-        try {
-            $node = json_decode($identity, true, 512, JSON_THROW_ON_ERROR);
-        } catch (JsonException) {
-            return [];
-        }
-
-        if (! is_array($node) || ! is_array($node['content'] ?? null)) {
-            return [];
-        }
-
-        $segments = [];
-        foreach ($node['content'] as $child) {
-            if (! is_array($child)) {
-                continue;
-            }
-            if (($child['type'] ?? null) === 'text' && is_string($child['text'] ?? null) && $child['text'] !== '') {
-                $marks = $this->parseMarks($child['marks'] ?? null);
-                $segments[] = [
-                    'text' => $child['text'],
-                    'marks' => $marks,
-                ];
-            } else {
-                $segments[] = [
-                    'text' => "\u{FFFC}",
-                    'marks' => [],
-                ];
-            }
-        }
-
-        return $segments;
-    }
-
-    /**
-     * @return list<array{type: string, attrs?: array<string, mixed>}>
-     */
-    private function parseMarks(mixed $rawMarks): array
-    {
-        $items = [];
-        if (is_array($rawMarks)) {
-            $items = $rawMarks;
-        } elseif (is_string($rawMarks) && $rawMarks !== '') {
-            foreach (explode("\n", $rawMarks) as $line) {
-                $trimmed = trim($line);
-                if ($trimmed === '') {
-                    continue;
-                }
-                try {
-                    $decoded = json_decode($trimmed, true, 512, JSON_THROW_ON_ERROR);
-                    if (is_array($decoded)) {
-                        $items[] = $decoded;
-                    }
-                } catch (JsonException) {
-                    continue;
-                }
-            }
-        }
-
-        $marks = [];
-        foreach ($items as $mark) {
-            if (! is_array($mark) || ! is_string($mark['type'] ?? null) || $mark['type'] === '') {
-                continue;
-            }
-            $entry = ['type' => $mark['type']];
-            if (is_array($mark['attrs'] ?? null)) {
-                $attrs = array_filter($mark['attrs'], is_string(...), ARRAY_FILTER_USE_KEY);
-                if ($attrs !== []) {
-                    $entry['attrs'] = $attrs;
-                }
-            }
-            $marks[] = $entry;
-        }
-
-        return $marks;
     }
 
     /**

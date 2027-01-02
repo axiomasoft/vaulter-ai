@@ -7,6 +7,7 @@ namespace Vaulter\Ai\Core\Operations;
 use DateTimeImmutable;
 use LogicException;
 use Vaulter\Ai\Core\Contracts\Clock;
+use Vaulter\Ai\Core\Contracts\ConditionalGuardedCommandOwner;
 use Vaulter\Ai\Core\Contracts\GuardedCommandOwner;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
 use Vaulter\Ai\Core\Contracts\ProposalApprovalPolicy;
@@ -32,7 +33,6 @@ use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\RunAuthority;
 use Vaulter\Ai\Core\Protocol\RequestFingerprint;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
-use Vaulter\Ai\Core\Writing\HostExecutorCommandOwner;
 
 final readonly class Commit
 {
@@ -274,7 +274,7 @@ final readonly class Commit
                 }
             };
             // Legacy host executors still need a separate tenant transaction for the guard.
-            if ($owner instanceof GuardedCommandOwner && (! $owner instanceof HostExecutorCommandOwner || $owner->supportsGuardedCommit())) {
+            if ($owner instanceof GuardedCommandOwner && (! $owner instanceof ConditionalGuardedCommandOwner || $owner->supportsGuardedCommit())) {
                 $outcome = $owner->commitGuarded($scope, $proposal->plan, $assertCanCommit);
             } else {
                 $this->db->transaction($assertCanCommit, $scope->context->tenantId);

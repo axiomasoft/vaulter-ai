@@ -4,7 +4,7 @@
 
 | | |
 | --- | --- |
-| PHP | `>=8.4 <8.6` |
+| PHP | `>=8.5 <8.7` |
 | Laravel | 13 (`illuminate/*` `^13.0`) |
 | Database | PostgreSQL 18 or 19 in production; SQLite is used by the default test run |
 | Node.js | `>=26.13.1` for `@vaulter/ai-vue` |

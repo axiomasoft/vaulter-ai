@@ -38,7 +38,7 @@ Start with [docs/index.md](docs/index.md):
 
 ## Requirements
 
-- PHP `>=8.4 <8.6`, Laravel 13
+- PHP `>=8.5 <8.7`, Laravel 13
 - PostgreSQL 18 or 19 (CI runs both)
 - Node.js `>=26.13.1` for `@vaulter/ai-vue`
 - Python `>=3.12` for the client

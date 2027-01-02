@@ -23,6 +23,7 @@ use Vaulter\Ai\Sheets\Search\SheetSearchMetadataProvider;
 use Vaulter\Ai\Sheets\Writing\FormulaCompatibility;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
 use Vaulter\Laravel\VaulterPluginRegistrar;
+use Vaulter\Sheets\Contracts\WorkbookCatalogReader;
 use Vaulter\Sheets\Contracts\WorkbookSemanticReferenceReader;
 
 /**
@@ -45,7 +46,10 @@ final class SheetsAiServiceProvider extends ServiceProvider
         if (interface_exists(WorkbookSemanticReferenceReader::class)) {
             $this->app->scopedIf(EstimateSource::class, EstimateComparison::class);
         }
-        $this->app->scoped(SheetSearchMetadataProvider::class);
+        $this->app->scoped(SheetSearchMetadataProvider::class, static fn (Container $app): SheetSearchMetadataProvider => new SheetSearchMetadataProvider(
+            $app->make(SheetDocumentAccess::class),
+            $app->bound(WorkbookCatalogReader::class) ? $app->make(WorkbookCatalogReader::class) : null,
+        ));
         $this->app->tag([SheetSearchMetadataProvider::class], 'office.search_citation_provider');
         $this->app->scoped(FillFormula::class);
         $this->app->scoped(FillFormulaAddition::class);

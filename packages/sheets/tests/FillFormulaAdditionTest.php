@@ -516,10 +516,17 @@ test('reports the owner lease as running in Office and recovers one receipt afte
     expect($ledger->update(['lease_until' => $expiredAt]))->toBe(1)
         ->and((clone $ledger)->where('lease_until', '<=', WorkbookClock::nowExpr($db))->exists())->toBeTrue();
 
-    $intent = json_decode($claim->intent, true, flags: JSON_THROW_ON_ERROR);
-    unset($intent['node_id'], $intent['if_match']);
+    expect($claim->intent)->toBe('{"guarded":true}');
     $url = '/api/vaulter-sheets/v1/workbooks/'.$fixture->node->id;
-    $b = new Fiber(fn () => $this->postJson($url.'/commands', $intent));
+    $unguarded = [
+        'command_id' => $id,
+        'policy' => 'exact_base',
+        'expected_generation' => $base->epoch,
+        'commands' => [['kind' => 'delete_sheet', 'sheet_id' => 'budget']],
+    ];
+    $ifMatch = ['If-Match' => '"'.$fixture->node->id.'.'.$base->epoch.'.'.$base->stateVersion.'"'];
+    $this->postJson($url.'/commands', $unguarded, $ifMatch)->assertStatus(409);
+    $b = new Fiber(fn () => $fixture->call(OfficeOperation::Commit, $input));
     expect($b->start())->toBe(2)
         ->and($tokens[0])->toBe($claim->worker_token)
         ->and($tokens[1])->toBeString()->not->toBe($tokens[0]);
@@ -537,13 +544,13 @@ test('reports the owner lease as running in Office and recovers one receipt afte
         ->and((clone $ledger)->where('state', 'committed')->count())->toBe(0)
         ->and($fixture->snapshot()->stateVersion)->toBe($base->stateVersion)
         ->and($fixture->snapshot()->content->contentHash())->toBe($base->content->contentHash());
-    $this->postJson($url.'/commands', $intent)->assertAccepted()->assertExactJson(['data' => $running]);
+    $this->postJson($url.'/commands', $unguarded, $ifMatch)->assertStatus(409);
     $this->getJson($url.'/commands/'.$id)->assertAccepted()->assertExactJson(['data' => $running]);
     $grid = $url.'/ranges?sheet_id=budget&range=E2:F4';
     $before = $this->getJson($grid)->assertOk()->json('data.0.cells');
     expect(array_column($before, 'value'))->toBe([null, null, null, null, 77, 88]);
 
-    $b->resume(); // Deliberately discard the successful HTTP delivery.
+    $b->resume(); // Deliberately discard the successful delivery from worker B.
     expect($b->isTerminated())->toBeTrue()
         ->and((clone $ledger)->where('state', 'committed')->count())->toBe(1);
     $settled = $fixture->call(OfficeOperation::Status, ['command_id' => $id])->toArray()['result'];
@@ -552,9 +559,7 @@ test('reports the owner lease as running in Office and recovers one receipt afte
         'marker' => ['generation' => $base->epoch, 'position' => $base->stateVersion + 1],
     ]);
     expect($fixture->call(OfficeOperation::Commit, $input)->toArray()['result'])->toBe($settled);
-    $this->postJson($url.'/commands', $intent)->assertOk()
-        ->assertJsonPath('data.receipt_id', $settled['receipt_id'])
-        ->assertJsonPath('data.marker.position', $settled['marker']['position']);
+    $this->postJson($url.'/commands', $unguarded, $ifMatch)->assertStatus(409);
     $after = $this->getJson($grid)->assertOk()->json('data.0.cells');
     expect(array_column($after, 'value'))->toBe([450, null, 390, null, 77, 88])->and($tokens)->toHaveCount(2);
 });

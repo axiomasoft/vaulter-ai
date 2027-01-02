@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Vaulter\Ai\Sheets\Host;
 
+use Closure;
+use Illuminate\Database\Connection;
 use stdClass;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\Sheets\Contracts\GuardedWorkbookOperations;
 use Vaulter\Sheets\Contracts\WorkbookFormulaAddition;
 use Vaulter\Sheets\Contracts\WorkbookOperations;
 use Vaulter\Sheets\Contracts\WorkbookRangeReader;
@@ -83,6 +86,34 @@ final readonly class DriveWorkbookOperations implements DriveExtension
         }
 
         return $this->workbooks->prepareAddition($this->context, $node, $table, $destination, $left, $right);
+    }
+
+    public function supportsGuarded(): bool
+    {
+        return $this->workbooks instanceof GuardedWorkbookOperations;
+    }
+
+    /**
+     * @param  Closure(Connection, WorkbookMarker): bool  $guard
+     * @return array<mixed>
+     */
+    public function commitGuarded(string $node, WorkbookCommand $command, Connection $connection, Closure $guard): array
+    {
+        if (! $this->workbooks instanceof GuardedWorkbookOperations) {
+            throw new WorkbookProblem('unsupported_content', 422);
+        }
+
+        return $this->workbooks->commitGuarded($this->context, $node, $command, $connection, $guard);
+    }
+
+    /** @return array<mixed> */
+    public function guardedStatus(string $node, string $command, ?string $fingerprint = null): array
+    {
+        if (! $this->workbooks instanceof GuardedWorkbookOperations) {
+            throw new WorkbookProblem('unsupported_content', 422);
+        }
+
+        return $this->workbooks->guardedStatus($this->context, $node, $command, $fingerprint);
     }
 
     /** @return array<mixed> */
