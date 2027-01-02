@@ -516,7 +516,7 @@ test('reports the owner lease as running in Office and recovers one receipt afte
     expect($ledger->update(['lease_until' => $expiredAt]))->toBe(1)
         ->and((clone $ledger)->where('lease_until', '<=', WorkbookClock::nowExpr($db))->exists())->toBeTrue();
 
-    expect($claim->intent)->toBe('{"guarded":true}');
+    expect(json_decode($claim->intent, true, flags: JSON_THROW_ON_ERROR))->toBe(['guarded' => true]);
     $url = '/api/vaulter-sheets/v1/workbooks/'.$fixture->node->id;
     $unguarded = [
         'command_id' => $id,
