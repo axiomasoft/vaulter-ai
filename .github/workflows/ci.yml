@@ -4,7 +4,7 @@ name: CI
 #   changes → quality → { php, consumer-stand, vue, python } → CI gate
 #
 # Path filters skip unaffected lanes on feature branches; a push to main,
-# workflow_dispatch, or a change under .github/, contracts/, or scripts/ci/
+# workflow_dispatch, a sibling pin change, or a change under .github/, contracts/, or scripts/ci/
 # runs every lane. `CI gate` verifies every planned job matched its plan.
 
 on:
@@ -74,6 +74,7 @@ jobs:
             workflows:
               - ".github/**"
               - "contracts/**"
+              - "ecosystem.lock.json"
               - "scripts/ci/**"
               - "scripts/dev/**"
 

@@ -25,13 +25,19 @@ workspace/
 ├── vaulter/                 axiomasoft/vaulter
 ├── vaulter-sheets/          axiomasoft/vaulter-sheets
 ├── vaulter-collaboration/   axiomasoft/vaulter-collaboration
+├── vaulter-editor-pro/      Review contract and stand artifacts
 ├── agentools/               agentools SDK
 └── packman/                 axiomasoft/packman
 ```
 
-`scripts/ci/checkout-ecosystem.sh` clones any missing sibling (branch `main`,
-packman at the tag pinned in `composer.json`); set `VAULTER_READ_TOKEN` to a
-token that can read the private repositories.
+`scripts/ci/checkout-ecosystem.sh` uses `jq` to read `ecosystem.lock.json` and
+fetches missing siblings at the pinned commits. Set `VAULTER_READ_TOKEN` to a
+token that can read the private repositories. Existing siblings are left in
+place. A mismatched HEAD warns locally and fails when `CI=true`.
+
+For a compatibility run against every sibling’s `main`, use a fresh workspace
+and set `ECOSYSTEM_USE_MAIN=1`. Without a lockfile the script defaults to
+`main` except for Packman, which retains its previous pin.
 
 ## PHP
 

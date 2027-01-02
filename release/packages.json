@@ -1,95 +1,227 @@
 {
-    "version": 1,
-    "packages": [
+    "schema": "vaulter.release/v2",
+    "php": [
         {
             "name": "axiomasoft/vaulter-ai-core",
             "path": "packages/core",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-core"
+            "split": "axiomasoft/vaulter-ai-core",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {}
         },
         {
             "name": "axiomasoft/vaulter-ai-drive",
             "path": "packages/drive",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-drive"
+            "split": "axiomasoft/vaulter-ai-drive",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0",
+                "axiomasoft/vaulter-core": "^1.0",
+                "axiomasoft/vaulter-drive": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-documents",
             "path": "packages/documents",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-documents"
+            "split": "axiomasoft/vaulter-ai-documents",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0",
+                "axiomasoft/vaulter-ai-drive": "^1.0",
+                "axiomasoft/vaulter-core": "^1.0",
+                "axiomasoft/vaulter-documents": "^1.0",
+                "axiomasoft/vaulter-drive": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-html",
             "path": "packages/html",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-html"
+            "split": "axiomasoft/vaulter-ai-html",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-pdf",
             "path": "packages/pdf",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-pdf"
+            "split": "axiomasoft/vaulter-ai-pdf",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-sheets",
             "path": "packages/sheets",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-sheets"
+            "split": "axiomasoft/vaulter-ai-sheets",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0",
+                "axiomasoft/vaulter-ai-drive": "^1.0",
+                "axiomasoft/vaulter-core": "^1.0",
+                "axiomasoft/vaulter-documents": "^1.0",
+                "axiomasoft/vaulter-drive": "^1.0",
+                "axiomasoft/vaulter-sheets": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-slides",
             "path": "packages/slides",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-slides"
+            "split": "axiomasoft/vaulter-ai-slides",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-board",
             "path": "packages/board",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-board"
+            "split": "axiomasoft/vaulter-ai-board",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-mail",
             "path": "packages/mail",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-mail"
+            "split": "axiomasoft/vaulter-ai-mail",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-cloud",
             "path": "packages/cloud",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-cloud"
+            "split": "axiomasoft/vaulter-ai-cloud",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-collaboration",
             "path": "packages/collaboration",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-collaboration"
+            "split": "axiomasoft/vaulter-ai-collaboration",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0",
+                "axiomasoft/vaulter-ai-documents": "^1.0",
+                "axiomasoft/vaulter-collaboration": "^1.0",
+                "axiomasoft/vaulter-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-laravel-ai",
             "path": "packages/laravel-ai",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-laravel-ai"
+            "split": "axiomasoft/vaulter-ai-laravel-ai",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-agentools",
             "path": "packages/agentools",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-agentools"
+            "split": "axiomasoft/vaulter-ai-agentools",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
         },
         {
             "name": "axiomasoft/vaulter-ai-mcp",
             "path": "packages/mcp",
-            "ecosystem": "composer",
-            "repo": "axiomasoft/vaulter-ai-mcp"
-        },
+            "split": "axiomasoft/vaulter-ai-mcp",
+            "channel": "private",
+            "release_line": "php-ai",
+            "tag_prefix": "ai-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-ai-core": "^1.0"
+            }
+        }
+    ],
+    "npm": [
         {
             "name": "@vaulter/ai-vue",
             "path": "packages/vue",
-            "ecosystem": "npm",
-            "repo": null
+            "api": "1",
+            "channel": "private",
+            "release_line": "npm-ai-vue",
+            "tag_prefix": "@vaulter/ai-vue@",
+            "registry": "https://registry.npmjs.org",
+            "access": "restricted",
+            "tested_ranges": {
+                "@vaulter/vue": "^1.0.0"
+            }
+        }
+    ],
+    "images": [],
+    "python": [
+        {
+            "name": "vaulter-office-client",
+            "path": "clients/python",
+            "channel": "private",
+            "release_line": "python-office-client",
+            "tag_prefix": "office-client-v",
+            "access": "restricted",
+            "version": "1.0.0",
+            "tested_ranges": {}
         }
     ]
 }
