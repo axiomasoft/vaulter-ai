@@ -98,7 +98,7 @@ test('WakeupTransport exposes #[Spi(Implement)] and bypasses pg_notify/LISTEN fo
     $channelCalls = [];
     app()->instance(BroadcastFactory::class, new class($channelCalls) implements BroadcastFactory
     {
-        /** @param list<array{channels: list<string>, event: string}> $calls */
+        /** @param list<array{channels: list<string>, event: string, payload: array<string, mixed>}> $calls */
         public function __construct(private array &$calls) {}
 
         public function connection($name = null): Broadcaster
@@ -107,7 +107,7 @@ test('WakeupTransport exposes #[Spi(Implement)] and bypasses pg_notify/LISTEN fo
 
             return new class($calls) implements Broadcaster
             {
-                /** @param list<array{channels: list<string>, event: string}> $calls */
+                /** @param list<array{channels: list<string>, event: string, payload: array<string, mixed>}> $calls */
                 public function __construct(private array &$calls) {}
 
                 public function auth($request): mixed
@@ -122,7 +122,7 @@ test('WakeupTransport exposes #[Spi(Implement)] and bypasses pg_notify/LISTEN fo
 
                 public function broadcast(array $channels, $event, array $payload = []): void
                 {
-                    $this->calls[] = ['channels' => array_values($channels), 'event' => (string) $event];
+                    $this->calls[] = ['channels' => array_values($channels), 'event' => (string) $event, 'payload' => $payload];
                 }
             };
         }
@@ -136,9 +136,14 @@ test('WakeupTransport exposes #[Spi(Implement)] and bypasses pg_notify/LISTEN fo
     $broadcastWakeup = app(ChatEventWakeup::class);
     $broadcastWakeup->notify('sess-broadcast-1');
     $broadcastWait = $broadcastWakeup->subscribe('sess-broadcast-1');
+    $channel = 'vaulter_ai_'.substr(hash('sha256', 'v_ai_chat_sessions:sess-broadcast-1'), 0, 48);
     expect($broadcastWait(5))->toBeTrue()
-        ->and($broadcastEvents)->toHaveCount(1)
-        ->and($channelCalls)->toHaveCount(1);
+        ->and($broadcastEvents)->toBe([['channel' => $channel]])
+        ->and($channelCalls)->toBe([[
+            'channels' => ['private-'.$channel],
+            'event' => 'vaulter.ai.chat.wakeup',
+            'payload' => ['channel' => $channel],
+        ]]);
     foreach (DB::getQueryLog() as $entry) {
         $sql = strtolower((string) ($entry['query'] ?? ''));
         expect($sql)->not->toContain('pg_notify')

@@ -9,6 +9,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use TypeError;
@@ -77,6 +78,7 @@ use Vaulter\Ai\Core\Workspace\Wakeup\BroadcastWakeupTransport;
 use Vaulter\Ai\Core\Workspace\Wakeup\CursorPollWakeupTransport;
 use Vaulter\Ai\Core\Workspace\Wakeup\PostgresNotifyWakeupTransport;
 use Vaulter\Ai\Core\Workspace\Wakeup\RedisStreamsWakeupTransport;
+use Vaulter\Ai\Core\Workspace\Wakeup\WakeupChannel;
 
 /**
  * Service provider for axiomasoft/vaulter-ai-core.
@@ -224,6 +226,10 @@ final class OfficeServiceProvider extends ServiceProvider
         ], 'vaulter-ai-config');
 
         $config = $this->app->make(ConfigRepository::class);
+        if (in_array(self::wakeupDriver($config), ['broadcast', 'reverb'], true)) {
+            Broadcast::channel(WakeupChannel::PATTERN, WakeupChannel::class);
+        }
+
         if ((bool) $config->get('vaulter-ai.database.auto_load_routes', true)) {
             $this->loadRoutesFrom(__DIR__.'/../routes/api.php');
             $this->loadRoutesFrom(__DIR__.'/../routes/workspace.php');
@@ -254,16 +260,20 @@ final class OfficeServiceProvider extends ServiceProvider
         return $service;
     }
 
+    private static function wakeupDriver(ConfigRepository $config): string
+    {
+        $driver = $config->get('vaulter-ai.chat.wakeup_transport');
+
+        return is_string($driver) ? strtolower(trim($driver)) : '';
+    }
+
     private static function resolveWakeupTransport(
         OfficeDatabase $db,
         ConfigRepository $config,
         HttpFactory $http,
         Container $container,
     ): WakeupTransport {
-        $driver = $config->get('vaulter-ai.chat.wakeup_transport');
-        $normalized = is_string($driver) ? strtolower(trim($driver)) : '';
-
-        return match ($normalized) {
+        return match (self::wakeupDriver($config)) {
             'redis_streams', 'redis' => new RedisStreamsWakeupTransport($db, $config, $container),
             'broadcast', 'reverb' => new BroadcastWakeupTransport($db, $container),
             'cursor_poll', 'poll' => new CursorPollWakeupTransport,

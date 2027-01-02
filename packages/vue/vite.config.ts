@@ -21,11 +21,12 @@ export default defineConfig({
       cssFileName: 'style',
     },
     rollupOptions: {
-      external: ['vue', 'yjs', /^@tiptap\//],
+      external: ['vue', '@vaulter/vue', 'yjs', /^@tiptap\//],
       output: {
         exports: 'named',
         globals(id: string): string {
           if (id === 'vue') return 'Vue'
+          if (id === '@vaulter/vue') return 'VaulterVue'
           if (id === 'yjs') return 'Y'
           if (id.startsWith('@tiptap/')) {
             return id

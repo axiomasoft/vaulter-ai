@@ -29,6 +29,23 @@ php artisan vendor:publish --tag=vaulter-ai-config
 Bind a `CallContextResolver` before anything else; the default one
 authenticates nobody. See [Host integration](../../docs/guides/host-integration.md).
 
+## Private chat wakeups
+
+Set `VAULTER_AI_WAKEUP_TRANSPORT=broadcast` or `reverb` and enable Laravel's
+authenticated `/broadcasting/auth` route. The service provider registers
+`Workspace\Wakeup\WakeupChannel::join` for `vaulter_ai_{digest}`. Configure
+the host's `CallContextResolver` to resolve the authenticated caller on this
+route, just as it does for chat requests. Missing context denies access.
+
+Give the owner the name returned by `WakeupChannel::forSession($db, $sessionId)`.
+Subscribe with `Echo.private(name).listen('.vaulter.ai.chat.wakeup', refresh)`.
+Echo adds the wire prefix `private-`. Include `session_id` in the authorization
+POST for that channel. The callback verifies the name against that ID and
+checks the caller's tenant, project, ownership and current session access.
+
+Both the local event and broadcast carry only `channel` (the unprefixed name).
+Use the subscription's session ID and last cursor to fetch new events.
+
 ## Documentation
 
 - [Architecture](../../docs/concepts/architecture.md)

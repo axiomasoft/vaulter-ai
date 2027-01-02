@@ -19,12 +19,10 @@ use Vaulter\Ai\Documents\Projection\DefaultDocumentScopeResolver;
 use Vaulter\Ai\Sheets\Commands\FillFormula;
 use Vaulter\Ai\Sheets\Commands\FillFormulaAddition;
 use Vaulter\Ai\Sheets\Host\SheetResourceDirectory;
-use Vaulter\Ai\Sheets\Persistence\SheetsTransactionRunner;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
 use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TestOwner;
-use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Facades\Documents;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Access\ValueObjects\Subject;
@@ -183,7 +181,7 @@ test('spreadsheet search, read, describe, prepare, commit, status, and verify en
         ->and(array_map(static fn (stdClass $i): string => $i->resource_id, $textOnlySearch->result?->items ?? []))
         ->toBe([$textDoc->id]);
 
-    // Standalone SheetResourceDirectory & SheetsTransactionRunner enforce identical ACL and scope isolation.
+    // Standalone SheetResourceDirectory enforces identical ACL and scope isolation.
     $sheetDir = $this->app->make(SheetResourceDirectory::class);
     $sheetDir->bindDriveScope($dualDrive->snapshot()->id, 61, 'project-b');
     $standaloneMatches = $sheetDir->searchCandidates($fixture->context, 'Бюджет', ResourceType::Sheet, 10);
@@ -193,14 +191,6 @@ test('spreadsheet search, read, describe, prepare, commit, status, and verify en
         ->and($sheetDir->findAccessible($fixture->context, $projectBSheet->id))->toBeNull()
         ->and($sheetDir->findAccessible($fixture->context, $textDoc->id))->toBeNull()
         ->and(array_keys($sheetDir->filterAccessible($fixture->context, [$fixture->node->id, $secretSheet->id])))->toBe([$fixture->node->id]);
-
-    $txRunner = $this->app->make(SheetsTransactionRunner::class);
-    $vaulterConn = $this->app->make(VaulterDatabase::class)->connection();
-    $txRan = false;
-    $txRunner->run($vaulterConn, static function () use (&$txRan): void {
-        $txRan = true;
-    }, tenantId: '61');
-    expect($txRan)->toBeTrue();
 });
 
 test('SheetCommandWriteCapability memoizes WorkbookOperations::catalog per context and resource across descriptors', function (): void {

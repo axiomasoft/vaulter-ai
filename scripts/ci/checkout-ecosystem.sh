@@ -1,17 +1,34 @@
 #!/usr/bin/env bash
-# Provide the sibling repositories the root composer.json path repositories point to:
-#   ../vaulter ../vaulter-sheets ../vaulter-collaboration   axiomasoft/*, branch main
-#   ../vaulter-editor-pro                                   real Review contract and stand artifacts
-#   ../agentools                                            axiomasoft/agentools, branch main
-#   ../packman                                              axiomasoft/packman, the tag pinned in composer.json
-# A sibling that already exists is reused, so the script is safe on self-hosted runners and
-# in local clones. VAULTER_READ_TOKEN, when set, authenticates the fetches of the private
-# repositories; it is passed as a header and never written into a remote URL or .git/config.
+# Fetch the Composer, Vue and Review stand siblings at their ecosystem.lock.json commits.
+# ECOSYSTEM_USE_MAIN=1 requests main for every fetch, including Packman.
+# Existing siblings are never modified. VAULTER_READ_TOKEN is passed as a header only.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 workspace=$(dirname "$root")
-packman_ref=909b7472e57af20eb65e85bbc7434a2c912655bb
+lock="$root/ecosystem.lock.json"
+repositories=(vaulter vaulter-sheets vaulter-collaboration vaulter-editor-pro agentools packman)
+declare -A refs
+
+# Validate all pins before creating any directories. Only fetch known repositories.
+for repository in "${repositories[@]}"; do
+    if [[ ${ECOSYSTEM_USE_MAIN:-0} == 1 ]]; then
+        refs[$repository]=refs/heads/main
+    elif [[ -f "$lock" ]]; then
+        if ! ref=$(jq -ers --arg repo "$repository" '
+            select(length == 1) | .[0][$repo] | strings | select(test("\\A[0-9a-f]{40}\\z"))
+        ' "$lock"); then
+            echo "checkout-ecosystem: missing or invalid commit for $repository in $lock" >&2
+            exit 1
+        fi
+        refs[$repository]=$ref
+    elif [[ $repository == packman ]]; then
+        # Preserve the original Packman pin in workspaces without a lock.
+        refs[$repository]=909b7472e57af20eb65e85bbc7434a2c912655bb
+    else
+        refs[$repository]=refs/heads/main
+    fi
+done
 
 auth=()
 if [[ -n "${VAULTER_READ_TOKEN:-}" ]]; then
@@ -19,9 +36,15 @@ if [[ -n "${VAULTER_READ_TOKEN:-}" ]]; then
 fi
 
 fetch_dependency() {
-    local directory=$1 repository=$2 ref=$3
-    local dest="$workspace/$directory"
+    local repository=$1 ref=$2
+    local dest="$workspace/$repository"
     if [[ -e "$dest" ]]; then
+        if [[ $ref != refs/heads/main && $(git -C "$dest" rev-parse HEAD) != "$ref" ]]; then
+            echo "checkout-ecosystem: existing $dest differs from $ref" >&2
+            if [[ ${CI:-} == true ]]; then
+                exit 1
+            fi
+        fi
         echo "checkout-ecosystem: reusing $dest" >&2
         return 0
     fi
@@ -36,9 +59,6 @@ fetch_dependency() {
     git -C "$dest" checkout -q -b main FETCH_HEAD
 }
 
-fetch_dependency vaulter vaulter refs/heads/main
-fetch_dependency vaulter-sheets vaulter-sheets refs/heads/main
-fetch_dependency vaulter-collaboration vaulter-collaboration refs/heads/main
-fetch_dependency vaulter-editor-pro vaulter-editor-pro refs/heads/main
-fetch_dependency agentools agentools refs/heads/main
-fetch_dependency packman packman "$packman_ref"
+for repository in "${repositories[@]}"; do
+    fetch_dependency "$repository" "${refs[$repository]}"
+done

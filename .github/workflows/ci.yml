@@ -4,7 +4,7 @@ name: CI
 #   changes → quality → { php, consumer-stand, vue, python } → CI gate
 #
 # Path filters skip unaffected lanes on feature branches; a push to main,
-# workflow_dispatch, or a change under .github/, contracts/, or scripts/ci/
+# workflow_dispatch, a sibling pin change, or a change under .github/, contracts/, or scripts/ci/
 # runs every lane. `CI gate` verifies every planned job matched its plan.
 
 on:
@@ -74,6 +74,7 @@ jobs:
             workflows:
               - ".github/**"
               - "contracts/**"
+              - "ecosystem.lock.json"
               - "scripts/ci/**"
               - "scripts/dev/**"
 
@@ -364,6 +365,7 @@ jobs:
         run: |
           set -euo pipefail
           workspace="$(dirname "$GITHUB_WORKSPACE")"
+          (cd "${workspace}/vaulter" && npm ci --no-audit --no-fund && npm run build --workspace @vaulter/vue)
           npm --prefix packages/vue run build
           (cd "${workspace}/vaulter-sheets" && npm ci --no-audit --no-fund && npm run build --workspace @vaulter/sheets-runtime)
 
@@ -382,11 +384,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Checkout sibling repositories
+        env:
+          VAULTER_READ_TOKEN: ${{ secrets.VAULTER_READ_TOKEN }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: bash scripts/ci/checkout-ecosystem.sh
+
       - name: Install Node dependencies
         uses: $/.github/actions/setup-node
 
       - name: Vitest, vue-tsc and vite build
         run: |
+          (cd ../vaulter && npm ci --no-audit --no-fund && npm run build --workspace @vaulter/vue)
           npm --prefix packages/vue test
           npm --prefix packages/vue run build
 

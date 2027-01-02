@@ -32,7 +32,7 @@ use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Contracts\WakeupTransport;
 use Vaulter\Ai\Core\OfficeServiceProvider;
 use Vaulter\Ai\Documents\DocumentsAiServiceProvider;
-use Vaulter\Ai\Documents\Persistence\VaulterTransactionRunner;
+use Vaulter\Ai\Drive\VaulterTransactionRunner;
 use Vaulter\Documents\VaulterDocumentsServiceProvider;
 use Vaulter\Drive\VaulterDriveServiceProvider;
 use Vaulter\Media\VaulterMediaServiceProvider;

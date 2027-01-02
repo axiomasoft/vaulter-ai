@@ -10,14 +10,13 @@ use Override;
 use Vaulter\Ai\Core\Contracts\CommandWriteCapability;
 use Vaulter\Ai\Core\Contracts\EstimateSource;
 use Vaulter\Ai\Core\Contracts\ProposalTargetCompatibility;
-use Vaulter\Ai\Core\Contracts\TransactionRunner;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Drive\VaulterTransactionRunner;
 use Vaulter\Ai\Sheets\Commands\FillFormula;
 use Vaulter\Ai\Sheets\Commands\FillFormulaAddition;
 use Vaulter\Ai\Sheets\Host\SheetCommandWriteCapability;
 use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\SheetResourceDirectory;
-use Vaulter\Ai\Sheets\Persistence\SheetsTransactionRunner;
 use Vaulter\Ai\Sheets\Read\EstimateComparison;
 use Vaulter\Ai\Sheets\Read\SheetReader;
 use Vaulter\Ai\Sheets\Search\SheetSearchMetadataProvider;
@@ -41,7 +40,7 @@ final class SheetsAiServiceProvider extends ServiceProvider
         $this->app->scoped(SheetResourceDirectory::class);
         $this->app->bindIf('vaulter-ai.default.sheet_directory', static fn (Container $app): SheetResourceDirectory => $app->make(SheetResourceDirectory::class));
         $this->app->tag(['vaulter-ai.default.sheet_directory'], 'office.resource_directory');
-        $this->app->scoped(SheetsTransactionRunner::class);
+        $this->app->scopedIf('vaulter-ai.default.transaction_runner', VaulterTransactionRunner::class);
         $this->app->scoped(SheetReader::class);
         if (interface_exists(WorkbookSemanticReferenceReader::class)) {
             $this->app->scopedIf(EstimateSource::class, EstimateComparison::class);
@@ -57,10 +56,6 @@ final class SheetsAiServiceProvider extends ServiceProvider
             $app->make(SheetDocumentAccess::class),
             $app->make(OfficeRegistry::class),
         ));
-
-        // Yield to vaulter-ai-documents's authoritative VaulterTransactionRunner via the default slot.
-        $this->app->bindIf('vaulter-ai.default.transaction_runner', static fn (Container $app): TransactionRunner => $app->make(SheetsTransactionRunner::class));
-        $this->app->scopedIf(TransactionRunner::class, static fn (Container $app): TransactionRunner => $app->make(SheetsTransactionRunner::class));
 
         if (class_exists(VaulterPluginRegistrar::class)) {
             VaulterPluginRegistrar::register($this->app, AiSheetsModule::class, dirname(__DIR__).'/composer.json');

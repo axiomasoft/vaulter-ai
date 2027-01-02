@@ -20,6 +20,21 @@ composer require axiomasoft/vaulter-ai-collaboration
   `CollaborationAiServiceProvider` together with the Vaulter Collaboration
   provider.
 
+## Protected live replacements
+
+Deploy [ancestor precondition v1](patches/vaulter-collaboration-ancestor-v1.patch)
+in `vaulter-collaboration` before enabling this adapter on rooms with container
+protection. Older hubs reject guarded replacements with `precondition_failed`
+even when the path still matches. Rooms without container protection keep the
+existing intent format.
+
+The journal fingerprints the block identity and a separate ancestor precondition.
+For each node from the document root through the block's parent, the adapter
+lists the applicable hidden and read-only attribute names, including absent
+ones. The hub checks the SHA-256 digest of the ordered node types and selected
+values on the same room copy it edits. A mismatch rejects the command without
+writing an update or issuing a receipt.
+
 ## Documentation
 
 - [Architecture](../../docs/concepts/architecture.md)

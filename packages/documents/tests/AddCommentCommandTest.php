@@ -20,6 +20,7 @@ use Vaulter\Ai\Tests\Support\OfficeTestCase;
 use Vaulter\Ai\Tests\Support\TestActor;
 use Vaulter\Ai\Tests\Support\TextCommandFixture;
 use Vaulter\Documents\Facades\Documents;
+use Vaulter\Documents\Rules\CommentAnchorBounds;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Access\ValueObjects\Subject;
 use Vaulter\Drive\Data\Access\GrantInput;
@@ -109,6 +110,24 @@ test('text.add_comment@1 works for Commenter-only actors in snapshot and journal
             'display_value' => '120',
         ],
     ];
+
+    // Each field fits its UTF-8 limit, but JSON escaping expands the combined anchor.
+    $large = clone $validArgs;
+    $large->excerpt = str_repeat("\x01", 2048);
+    $large->citation = clone $validArgs->citation;
+    $large->citation->display_value = str_repeat("\x01", 512);
+    $large->citation->row_id = str_repeat("\x01", 255);
+    expect(CommentAnchorBounds::error([
+        'block_id' => $large->block_id,
+        'excerpt' => $large->excerpt,
+        'citation' => (array) $large->citation,
+    ]))->not->toBeNull();
+    expect($office->handle($commenterCtx, new OfficeRequest(1, OfficeOperation::Prepare, (object) [
+        'resource_id' => $fixture->node->id,
+        'command' => AddComment::COMMAND,
+        'read_token' => $readToken,
+        'arguments' => $large,
+    ]))->errorCode)->toBe(ErrorCode::InvalidInput);
 
     // Prepare with cited sheet works.
     $prepare = $office->handle($commenterCtx, new OfficeRequest(1, OfficeOperation::Prepare, (object) [

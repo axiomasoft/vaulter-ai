@@ -59,7 +59,7 @@ test('filterAccessible resolves the caller drives once per batch, not once per r
     // Count the pages of the caller's drive listing.
     $driveListings = 0;
     $this->app->make(VaulterDatabase::class)->connection()->listen(static function (QueryExecuted $query) use (&$driveListings): void {
-        if (str_contains($query->sql, 'from "v_drives" order by')) {
+        if (str_contains($query->sql, 'from "v_drives"') && str_contains($query->sql, 'order by "id" asc limit')) {
             $driveListings++;
         }
     });
