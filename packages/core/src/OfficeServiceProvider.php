@@ -11,6 +11,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\ServiceProvider;
 use Override;
+use TypeError;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
 use Vaulter\Ai\Core\Console\CheckPublications;
 use Vaulter\Ai\Core\Console\DescribeOfficeTools;
@@ -126,7 +127,7 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scopedIf(DefaultTransactionRunner::class);
         $this->app->scopedIf(TransactionRunner::class, static function (Container $app): TransactionRunner {
             if ($app->bound('vaulter-ai.default.transaction_runner')) {
-                return $app->make('vaulter-ai.default.transaction_runner');
+                return self::resolveBinding($app, 'vaulter-ai.default.transaction_runner', TransactionRunner::class);
             }
 
             return $app->make(DefaultTransactionRunner::class);
@@ -171,7 +172,7 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->scopedIf(RegistryCommandWriteCapability::class);
         $this->app->scopedIf(CommandWriteCapability::class, static function (Container $app): CommandWriteCapability {
             if ($app->bound('vaulter-ai.default.command_write_capability')) {
-                return $app->make('vaulter-ai.default.command_write_capability');
+                return self::resolveBinding($app, 'vaulter-ai.default.command_write_capability', CommandWriteCapability::class);
             }
 
             return $app->make(RegistryCommandWriteCapability::class);
@@ -235,6 +236,22 @@ final class OfficeServiceProvider extends ServiceProvider
         $this->app->booted(function (): void {
             $this->callAfterResolving(OfficeRegistry::class, static fn (OfficeRegistry $registry) => $registry->freeze());
         });
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param  class-string<T>  $contract
+     * @return T
+     */
+    private static function resolveBinding(Container $app, string $binding, string $contract): object
+    {
+        $service = $app->make($binding);
+        if (! $service instanceof $contract) {
+            throw new TypeError($binding.' must implement '.$contract);
+        }
+
+        return $service;
     }
 
     private static function resolveWakeupTransport(
