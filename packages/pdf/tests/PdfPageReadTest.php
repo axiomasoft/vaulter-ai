@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Config\Repository;
 use Illuminate\Foundation\Application;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -25,6 +26,9 @@ test('PdfPageReader returns only authorized selection text and excludes adjacent
             'text' => 'Authorized clause text on page 3.',
             'revision_id' => 'p17',
             'page' => 3,
+            'tenant_id' => 'tenant-1',
+            'generation' => 2,
+            'position' => 7,
             'subject' => 'user-1',
             'resource_id' => 'P',
             'truncated' => false,
@@ -43,11 +47,40 @@ test('PdfPageReader returns only authorized selection text and excludes adjacent
     );
 
     expect($result->data->kind)->toBe('pdf_page')
+        ->and($result->marker->toArray())->toBe(['generation' => 2, 'position' => 7])
         ->and($result->data->text)->toBe('Authorized clause text on page 3.')
         ->and($result->data->text)->not->toContain($adjacentSentinel)
         ->and($result->data->loss_report_ref)->toBe('loss-pdf-1')
         ->and($result->truncated)->toBeFalse();
 });
+
+test('PdfPageReader rejects a source missing a required scope or marker field', function (string $field): void {
+    $ctx = new CallContext('tenant-1', 'proj-1', 'user-1');
+    $entry = new ResourceEntry('P', ResourceType::Pdf, 'Contract.pdf', 'read_only', '1');
+    $selector = (object) [
+        'kind' => 'pdf_page',
+        'page' => 3,
+        'revision_id' => 'p17',
+        'selection_id' => 'sel-P-3',
+    ];
+    $resolved = [
+        'text' => 'Authorized text',
+        'page' => 3,
+        'revision_id' => 'p17',
+        'selection_id' => 'sel-P-3',
+        'resource_id' => $entry->resourceId,
+        'subject' => $ctx->effectiveSubject,
+        'tenant_id' => $ctx->tenantId,
+        'generation' => 2,
+        'position' => 7,
+    ];
+    unset($resolved[$field]);
+
+    $reader = new PdfPageReader(static fn (): array => $resolved);
+
+    expect(fn (): ReadPage => $reader->read($ctx, $entry, $selector, null, null, null))
+        ->toThrow(OfficeException::class, $field);
+})->with(['generation', 'position', 'tenant_id']);
 
 test('PdfPageReader rejects page 0, mismatched revision_id, and mismatched subject', function (): void {
     $ctx = new CallContext('tenant-1', 'proj-1', 'user-1');
@@ -58,12 +91,15 @@ test('PdfPageReader rejects page 0, mismatched revision_id, and mismatched subje
             'text' => 'Clause',
             'revision_id' => 'p17',
             'page' => 3,
+            'tenant_id' => 'tenant-1',
+            'generation' => 2,
+            'position' => 7,
             'subject' => 'user-1',
             'resource_id' => 'P',
         ],
     );
 
-    expect(fn () => $reader->read(
+    expect(fn (): ReadPage => $reader->read(
         $ctx,
         $entry,
         (object) ['kind' => 'pdf_page', 'page' => 0, 'revision_id' => 'p17', 'selection_id' => 'sel-P-3'],
@@ -72,7 +108,7 @@ test('PdfPageReader rejects page 0, mismatched revision_id, and mismatched subje
         null,
     ))->toThrow(OfficeException::class);
 
-    expect(fn () => $reader->read(
+    expect(fn (): ReadPage => $reader->read(
         $ctx,
         $entry,
         (object) ['kind' => 'pdf_page', 'page' => 3, 'revision_id' => 'p18', 'selection_id' => 'sel-P-3'],
@@ -82,7 +118,7 @@ test('PdfPageReader rejects page 0, mismatched revision_id, and mismatched subje
     ))->toThrow(OfficeException::class);
 
     $otherUser = new CallContext('tenant-1', 'proj-1', 'user-2');
-    expect(fn () => $reader->read(
+    expect(fn (): ReadPage => $reader->read(
         $otherUser,
         $entry,
         (object) ['kind' => 'pdf_page', 'page' => 3, 'revision_id' => 'p17', 'selection_id' => 'sel-P-3'],
@@ -110,6 +146,8 @@ test('PdfPageReader rejects mismatched selection_id and tenant_id and supports P
                 'page' => $page,
                 'selection_id' => $this->returnedSelectionId,
                 'tenant_id' => $this->returnedTenantId,
+                'generation' => 2,
+                'position' => 7,
                 'subject' => $context->effectiveSubject,
                 'resource_id' => $resource->resourceId,
             ];
@@ -134,7 +172,7 @@ test('PdfPageReader rejects mismatched selection_id and tenant_id and supports P
     expect($page->data->text)->toBe('Authorized clause text');
 
     $source->returnedSelectionId = 'sel-OTHER';
-    expect(fn () => $reader->read($ctx, $entry, (object) [
+    expect(fn (): ReadPage => $reader->read($ctx, $entry, (object) [
         'kind' => 'pdf_page',
         'page' => 3,
         'revision_id' => 'p17',
@@ -143,14 +181,14 @@ test('PdfPageReader rejects mismatched selection_id and tenant_id and supports P
 
     $source->returnedSelectionId = 'sel-P-3';
     $source->returnedTenantId = 'tenant-OTHER';
-    expect(fn () => $reader->read($ctx, $entry, (object) [
+    expect(fn (): ReadPage => $reader->read($ctx, $entry, (object) [
         'kind' => 'pdf_page',
         'page' => 3,
         'revision_id' => 'p17',
         'selection_id' => 'sel-P-3',
     ], null, null, null))->toThrow(OfficeException::class);
 
-    $citations = (new PdfCitations($source))->citationsFor($ctx, 'clause', [$entry]);
+    $citations = new PdfCitations($source)->citationsFor($ctx, 'clause', [$entry]);
     expect($citations['P'][0]['kind'] ?? null)->toBe('pdf_page');
 });
 

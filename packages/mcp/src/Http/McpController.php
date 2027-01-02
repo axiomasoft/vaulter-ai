@@ -20,7 +20,7 @@ use Vaulter\Ai\Mcp\CallTool;
 use Vaulter\Ai\Mcp\ToolCatalog;
 
 /**
- * MCP 2026-07-28 Streamable HTTP controller for POST /mcp/office and OAuth protected-resource metadata (P5.1, P5.2).
+ * MCP 2026-07-28 Streamable HTTP controller for POST /mcp/office (P5.1, P5.2).
  */
 final readonly class McpController
 {
@@ -37,19 +37,6 @@ final readonly class McpController
         $value = $this->config->get($key, $default);
 
         return is_scalar($value) ? (string) $value : $default;
-    }
-
-    public function metadata(): JsonResponse
-    {
-        $resourceUri = $this->configString('vaulter-ai-mcp.resource_uri', '');
-        $issuer = $this->configString('vaulter-ai-mcp.issuer', '');
-
-        return new JsonResponse([
-            'resource' => $resourceUri,
-            'authorization_servers' => [$issuer],
-            'scopes_supported' => ['office.read', 'office.draft'],
-            'bearer_methods_supported' => ['header'],
-        ], 200);
     }
 
     public function methodNotAllowed(): Response

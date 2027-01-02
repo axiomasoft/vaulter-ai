@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use AgenTools\Contracts\LlmPort as AgenToolsSdkLlmPort;
+use Illuminate\Foundation\Application;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Pest\TestSuite;
+use PHPUnit\Framework\Assert;
 use Vaulter\Ai\AgenTools\AgenToolsLlmPort;
 use Vaulter\Ai\AgenTools\OfficeToolDescriptorRegistry;
 use Vaulter\Ai\Core\Actions\ResolveProposal;
@@ -26,6 +29,7 @@ use Vaulter\Ai\Core\Jobs\ExecuteChatRun;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
 use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Core\Persistence\Runs;
+use Vaulter\Ai\Core\Protocol\WireErrorMapper;
 use Vaulter\Ai\Core\Workspace\ChatTools;
 use Vaulter\Ai\Core\Workspace\ChatTurn;
 use Vaulter\Ai\Core\Workspace\ChatWorkspace;
@@ -171,6 +175,45 @@ test('AgenToolsLlmPort drives full streaming ChatTurn without laravel/ai and mas
         ->and($this->app->make(VaulterDatabase::class)->connection()->table('v_ai_text_commands')->count())->toBe(1);
 });
 
+test('AgenTools rejects missing HTTP models without retrying or contacting the provider', function (string $driver, ?string $model): void {
+    $fixture = new TextCommandFixture(app(Application::class));
+    Config::set(['vaulter-ai.secret_store.default_model' => null, 'vaulter-ai-laravel-ai.default_model' => null]);
+    Config::set('vaulter-ai.secret_store.connections.office_model', [
+        'driver' => $driver, 'key' => 'sk-test-stream', 'model' => $model,
+    ]);
+    Http::fake();
+    $profile = app(HostPolicy::class)->profile($fixture->context);
+    $port = app(LlmPort::class);
+
+    expect(fn (): array => iterator_to_array($port->stream([], [], $profile, static fn (): bool => false)))
+        ->toThrow(function (OfficeException $exception): void {
+            expect($exception->errorCode)->toBe(ErrorCode::PreconditionFailed)
+                ->and($exception->getMessage())->toContain('VAULTER_AI_MODEL')
+                ->and((new WireErrorMapper)->describe($exception->errorCode)['retryable'])->toBeFalse();
+        });
+    Http::assertNothingSent();
+})->with([['openai', null], ['anthropic', null], ['openai', '   ']]);
+
+test('capabilities report AgenTools model configuration without exposing provider details', function (): void {
+    $fixture = new TextCommandFixture(app(Application::class));
+    $fixture->authorizeHttp();
+    Config::set(['vaulter-ai.secret_store.default_model' => null, 'vaulter-ai-laravel-ai.default_model' => null]);
+    Config::set('vaulter-ai.secret_store.connections.office_model', [
+        'driver' => 'openai', 'key' => 'sk-test-stream',
+    ]);
+    $case = TestSuite::getInstance()->test;
+    Assert::assertInstanceOf(AgenToolsChatTestCase::class, $case);
+    $url = '/api/vaulter-ai/v1/capabilities?resource_id='.$fixture->node->id;
+    $case->withToken('scenario-test-token')->getJson($url)
+        ->assertOk()->assertJsonPath('data.chat', ['model_configured' => false])
+        ->assertDontSee('sk-test-stream');
+
+    Config::set('vaulter-ai.secret_store.default_model', 'private-model');
+    $case->withToken('scenario-test-token')->getJson($url)
+        ->assertOk()->assertJsonPath('data.chat', ['model_configured' => true])
+        ->assertDontSee('private-model');
+});
+
 test('AgenToolsLlmPort streams Responses SSE HTTP fallback with retry and hides write tools for read-only callers', function (): void {
     $fixture = new TextCommandFixture($this->app);
     $secretKey = 'sk-agentools-http-secret-77';
@@ -223,7 +266,7 @@ test('AgenToolsLlmPort streams Responses SSE HTTP fallback with retry and hides 
 test('AgenTools requires a terminal HTTP response and rejects tools after the adapter budget is spent', function (): void {
     $fixture = new TextCommandFixture($this->app);
     Config::set('vaulter-ai.secret_store.connections.office_model', [
-        'driver' => 'openai', 'key' => 'sk-test-stream', 'base_url' => 'https://llm.local.test/v1',
+        'driver' => 'openai', 'key' => 'sk-test-stream', 'model' => 'test-model', 'base_url' => 'https://llm.local.test/v1',
     ]);
     Config::set('vaulter-ai-agentools.chat.max_tool_calls', 1);
     Http::fake(['https://llm.local.test/v1/responses' => Http::sequence()
@@ -388,6 +431,7 @@ test('the live stream exposes a tool only when it is the sole call in the turn',
         'driver' => $format === 'anthropic' ? 'anthropic' : 'openai',
         'wire_format' => $format,
         'key' => 'probe-key',
+        'model' => 'test-model',
         'base_url' => 'https://stream.local.test',
     ]);
     $frame = static fn (array $events): string => implode('', array_map(static fn (string $event): string => 'data: '.$event."\n\n", $events));

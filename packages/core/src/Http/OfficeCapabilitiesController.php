@@ -7,7 +7,11 @@ namespace Vaulter\Ai\Core\Http;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Context;
 use Vaulter\Ai\Core\Contracts\CallContextResolver;
+use Vaulter\Ai\Core\Contracts\HostPolicy;
+use Vaulter\Ai\Core\Contracts\LlmPort;
+use Vaulter\Ai\Core\Contracts\ReportsModelConfiguration;
 use Vaulter\Ai\Core\Data\OfficeResponse;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Enums\OfficeOperation;
@@ -82,6 +86,18 @@ final readonly class OfficeCapabilitiesController
             }
             $data['input_schema'] = $validator->forDiscovery($data['selectors'], $data['commands'])
                 ->operationInputSchema(OfficeOperation::from($schemaFor));
+        }
+
+        $port = $container->bound(LlmPort::class) ? $container->make(LlmPort::class) : null;
+        if ($port instanceof ReportsModelConfiguration) {
+            $profile = $container->make(HostPolicy::class)->profile($context);
+            $configured = Context::scope(
+                static fn (): ?bool => $port->modelConfigured($profile),
+                ['vaulter.ai.tenant_id' => $context->tenantId],
+            );
+            if ($configured !== null) {
+                $data['chat'] = ['model_configured' => $configured];
+            }
         }
 
         $data['command_permissions'] = (object) $data['command_permissions'];

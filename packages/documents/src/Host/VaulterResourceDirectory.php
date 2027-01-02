@@ -392,7 +392,9 @@ final readonly class VaulterResourceDirectory implements PublicationDirectory
 
         foreach ($entries as $entry) {
             $prov = $provenanceByNode[$entry->resourceId] ?? null;
-            $pubState = $prov['publication_state'] ?? ($heads[$entry->resourceId]['publication_state'] ?? 'published');
+            $pubState = $prov['publication_state']
+                ?? $heads[$entry->resourceId]['publication_state']
+                ?? ($entry->resourceType === ResourceType::Text ? 'unknown' : 'published');
 
             $enriched = $this->withEntryMetadata($acting, $context, $query, $entry, $entry->resourceType === ResourceType::Text ? $pubState : null, $prov);
             if ($enriched === null || ! $this->allowsPublication($context, $enriched, $pubState)) {

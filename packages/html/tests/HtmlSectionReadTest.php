@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Config\Repository;
 use Illuminate\Foundation\Application;
 use Vaulter\Ai\Core\Data\CallContext;
+use Vaulter\Ai\Core\Data\ReadPage;
 use Vaulter\Ai\Core\Data\ResourceEntry;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
@@ -26,6 +27,9 @@ test('HtmlSectionReader slices valid UTF-8 byte ranges with Cyrillic and exclude
             'text' => $text,
             'revision_id' => 'h8',
             'section_id' => 'terms',
+            'tenant_id' => 'tenant-1',
+            'generation' => 2,
+            'position' => 7,
             'subject' => 'user-1',
             'resource_id' => 'H',
             'loss_report_ref' => 'loss-html-1',
@@ -50,10 +54,39 @@ test('HtmlSectionReader slices valid UTF-8 byte ranges with Cyrillic and exclude
     );
 
     expect($result->data->kind)->toBe('html_section')
+        ->and($result->marker->toArray())->toBe(['generation' => 2, 'position' => 7])
         ->and($result->data->text)->toBe('Условия')
         ->and($result->data->text)->not->toContain($hiddenSentinel)
         ->and($result->truncated)->toBeTrue();
 });
+
+test('HtmlSectionReader rejects a source missing a required scope or marker field', function (string $field): void {
+    $ctx = new CallContext('tenant-1', 'proj-1', 'user-1');
+    $entry = new ResourceEntry('H', ResourceType::Html, 'Terms.html', 'read_only', '1');
+    $selector = (object) [
+        'kind' => 'html_section',
+        'section_id' => 'terms',
+        'revision_id' => 'h8',
+        'selection_id' => 'sel-H-2',
+    ];
+    $resolved = [
+        'text' => 'Authorized text',
+        'section_id' => 'terms',
+        'revision_id' => 'h8',
+        'selection_id' => 'sel-H-2',
+        'resource_id' => $entry->resourceId,
+        'subject' => $ctx->effectiveSubject,
+        'tenant_id' => $ctx->tenantId,
+        'generation' => 2,
+        'position' => 7,
+    ];
+    unset($resolved[$field]);
+
+    $reader = new HtmlSectionReader(static fn (): array => $resolved);
+
+    expect(fn (): ReadPage => $reader->read($ctx, $entry, $selector, null, null, null))
+        ->toThrow(OfficeException::class, $field);
+})->with(['generation', 'position', 'tenant_id']);
 
 test('HtmlSectionReader rejects byte range splitting a multibyte UTF-8 character', function (): void {
     $ctx = new CallContext('tenant-1', 'proj-1', 'user-1');
@@ -64,12 +97,15 @@ test('HtmlSectionReader rejects byte range splitting a multibyte UTF-8 character
             'text' => 'Условия',
             'revision_id' => 'h8',
             'section_id' => 'terms',
+            'tenant_id' => 'tenant-1',
+            'generation' => 2,
+            'position' => 7,
             'subject' => 'user-1',
             'resource_id' => 'H',
         ],
     );
 
-    expect(fn () => $reader->read(
+    expect(fn (): ReadPage => $reader->read(
         $ctx,
         $entry,
         (object) [
@@ -104,6 +140,8 @@ test('HtmlSectionReader rejects mismatched selection_id and tenant_id and suppor
                 'section_id' => $sectionId,
                 'selection_id' => $this->returnedSelectionId,
                 'tenant_id' => $this->returnedTenantId,
+                'generation' => 2,
+                'position' => 7,
                 'subject' => $context->effectiveSubject,
                 'resource_id' => $resource->resourceId,
             ];
@@ -128,7 +166,7 @@ test('HtmlSectionReader rejects mismatched selection_id and tenant_id and suppor
     expect($page->data->text)->toBe('Authorized terms');
 
     $source->returnedSelectionId = 'sel-OTHER';
-    expect(fn () => $reader->read($ctx, $entry, (object) [
+    expect(fn (): ReadPage => $reader->read($ctx, $entry, (object) [
         'kind' => 'html_section',
         'section_id' => 'terms',
         'revision_id' => 'h8',
@@ -137,14 +175,14 @@ test('HtmlSectionReader rejects mismatched selection_id and tenant_id and suppor
 
     $source->returnedSelectionId = 'sel-H-2';
     $source->returnedTenantId = 'tenant-OTHER';
-    expect(fn () => $reader->read($ctx, $entry, (object) [
+    expect(fn (): ReadPage => $reader->read($ctx, $entry, (object) [
         'kind' => 'html_section',
         'section_id' => 'terms',
         'revision_id' => 'h8',
         'selection_id' => 'sel-H-2',
     ], null, null, null))->toThrow(OfficeException::class);
 
-    $citations = (new HtmlCitations($source))->citationsFor($ctx, 'terms', [$entry]);
+    $citations = new HtmlCitations($source)->citationsFor($ctx, 'terms', [$entry]);
     expect($citations['H'][0]['kind'] ?? null)->toBe('html_section');
 });
 

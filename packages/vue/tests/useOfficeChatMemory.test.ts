@@ -1,7 +1,7 @@
 import { effectScope } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { useOfficeChat } from '../src/composables/useOfficeChat'
-import { OfficeWorkspaceApiError, type OfficeChatClient } from '../src/api/client'
+import { createOfficeWorkspaceClient, OfficeWorkspaceApiError, type OfficeChatClient } from '../src/api/client'
 import type { ChatSessionDetails } from '../src/api/types'
 
 function makeSession(overrides: Partial<ChatSessionDetails> = {}): ChatSessionDetails {
@@ -24,6 +24,21 @@ function makeSession(overrides: Partial<ChatSessionDetails> = {}): ChatSessionDe
 }
 
 describe('useOfficeChat document memory and thread lifecycle', () => {
+  it('keeps the rule on a failed deletion and removes it after a 204 retry', async () => {
+    const rule = { rule_id: 'rule-1', body: 'Keep totals', pinned: true }
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'csrf_mismatch' } }, { status: 419 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const chat = useOfficeChat(createOfficeWorkspaceClient({ fetchImpl }), {
+      initialSession: makeSession({ rules: [rule] }),
+    })
+
+    await expect(chat.deleteRule(rule.rule_id)).rejects.toMatchObject({ status: 419, code: 'csrf_mismatch' })
+    expect(chat.rules.value).toEqual([rule])
+    await chat.deleteRule(rule.rule_id)
+    expect(chat.rules.value).toEqual([])
+  })
+
   it('supports lazy creation, rename, archive/unarchive, delete, rules CRUD, proposal link, and older pagination', async () => {
     const base = makeSession()
     const client: OfficeChatClient = {

@@ -51,6 +51,10 @@ export interface OfficeWorkspaceClientOptions {
   capabilitiesEndpoint?: string
   headers?: () => Record<string, string> | Promise<Record<string, string>>
   credentials?: RequestCredentials
+  /** Cancels JSON requests. Chat streams are managed by their subscriptions. */
+  signal?: AbortSignal
+  /** Optional per-request timeout for JSON requests, including header preparation and response bodies. */
+  timeoutMs?: number
   fetchImpl?: typeof fetch
 }
 
@@ -266,18 +270,46 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     return command
   }
 
-  async function requestAbsoluteJson<T>(fullUrl: string, init: RequestInit = {}): Promise<T> {
+  type WorkspaceRequestInit = RequestInit & { allowNoContent?: boolean }
+
+  async function resolveJsonHeaders(signal?: AbortSignal): Promise<Record<string, string>> {
+    if (!options.headers) return {}
+    if (!signal) return options.headers()
+
+    signal.throwIfAborted()
+    let onAbort: () => void
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      return await Promise.race([options.headers(), aborted])
+    } finally {
+      signal.removeEventListener('abort', onAbort!)
+    }
+  }
+
+  async function requestAbsoluteJson<T>(fullUrl: string, { allowNoContent, ...init }: WorkspaceRequestInit = {}): Promise<T> {
     if (typeof fetchFn !== 'function') {
       throw new OfficeWorkspaceApiError('Fetch API is unavailable in this environment.', 0, 'temporarily_unavailable', true, 'retry')
     }
 
-    const customHeaders = options.headers ? await options.headers() : {}
+    let signal = options.signal
+    if (options.timeoutMs !== undefined) {
+      const timeout = AbortSignal.timeout(options.timeoutMs)
+      signal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    }
+    const customHeaders = options.headers ? await resolveJsonHeaders(signal) : {}
+    signal?.throwIfAborted()
     const headers: Record<string, string> = {
       Accept: 'application/json',
       ...customHeaders,
     }
     if (init.body !== undefined) {
       headers['Content-Type'] = 'application/json'
+    }
+    const method = (init.method ?? 'GET').toUpperCase()
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
       const csrf = globalThis.document?.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
       if (csrf && !Object.keys(headers).some(name => ['x-csrf-token', 'x-xsrf-token'].includes(name.toLowerCase()))) {
         headers['X-CSRF-TOKEN'] = csrf
@@ -285,6 +317,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     }
 
     const response = await fetchFn(fullUrl, {
+      signal,
       ...init,
       credentials,
       headers: {
@@ -292,6 +325,8 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
         ...(init.headers as Record<string, string> | undefined),
       },
     })
+
+    if (allowNoContent && response.status === 204) return undefined as T
 
     const rawText = await response.text()
     let parsed: unknown = null
@@ -319,7 +354,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     return (parsed as { data: T }).data
   }
 
-  async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function requestJson<T>(path: string, init: WorkspaceRequestInit = {}): Promise<T> {
     return requestAbsoluteJson<T>(`${rootPath}${path}`, init)
   }
 
@@ -464,7 +499,8 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
     async deleteChatRule(sessionId: string, ruleId: string): Promise<void> {
       await requestJson<unknown>(`/chat/sessions/${encodeURIComponent(sessionId)}/rules/${encodeURIComponent(ruleId)}`, {
         method: 'DELETE',
-      }).catch(() => undefined)
+        allowNoContent: true,
+      })
     },
 
     async confirmChatProposal(sessionId: string, proposalId: string, input: { applied_revision_id: string; applied_block_id?: string | null; command_id?: string | null }) {
@@ -557,6 +593,13 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
 
         while (!isClosed) {
           activeAbort = new AbortController()
+          let openedAt: number | undefined
+          const resetIfStable = () => {
+            if (openedAt !== undefined && performance.now() - openedAt >= 10_000) {
+              attempt = 0
+            }
+            openedAt = undefined
+          }
           try {
             const customHeaders = options.headers ? await options.headers() : {}
             currentSeq = Math.max(currentSeq, eventOptions.snapshotCursor?.() ?? 0)
@@ -594,15 +637,16 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
               throw apiError
             }
 
+            openedAt = performance.now()
             await eventOptions.onOpen?.()
             if (isClosed) {
               return
             }
-            attempt = 0
 
             let resetTriggered = false
             const processBuffer = async (input: string, flushAll: boolean): Promise<string> => {
               let normalized = input.replace(/\r\n/g, '\n')
+              if (flushAll) normalized += '\n\n'
               while (true) {
                 const boundary = normalized.indexOf('\n\n')
                 if (boundary === -1) {
@@ -617,6 +661,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
                 if (parsedEvent.seq !== null && parsedEvent.seq > currentSeq) {
                   currentSeq = parsedEvent.seq
                 }
+                attempt = 0
                 eventOptions.onEvent(parsedEvent)
                 if (parsedEvent.type === 'reset') {
                   resetTriggered = true
@@ -626,21 +671,6 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
                 }
               }
 
-              if (flushAll && normalized.trim() !== '') {
-                const parsedEvent = parseSseBlock(normalized)
-                if (parsedEvent) {
-                  if (parsedEvent.seq !== null && parsedEvent.seq > currentSeq) {
-                    currentSeq = parsedEvent.seq
-                  }
-                  eventOptions.onEvent(parsedEvent)
-                  if (parsedEvent.type === 'reset') {
-                    resetTriggered = true
-                    await eventOptions.onReset?.()
-                    isClosed = true
-                  }
-                }
-                return ''
-              }
               return normalized
             }
 
@@ -671,6 +701,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
               return
             }
 
+            resetIfStable()
             await eventOptions.onClose?.()
             if (isClosed) {
               return
@@ -693,6 +724,7 @@ export function createOfficeWorkspaceClient(options: OfficeWorkspaceClientOption
             if (err instanceof DOMException && err.name === 'AbortError') {
               return
             }
+            resetIfStable()
             const apiError = err instanceof OfficeWorkspaceApiError
               ? err
               : new OfficeWorkspaceApiError(
