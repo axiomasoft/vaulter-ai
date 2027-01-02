@@ -478,6 +478,9 @@ test('OfficeCapabilities only advertises pdf_page and html_section when enabled 
         'text' => 'Page 1',
         'revision_id' => 'r1',
         'page' => 1,
+        'tenant_id' => '61',
+        'generation' => 1,
+        'position' => 1,
         'subject' => 'user/1',
         'resource_id' => 'pdf-1',
     ]));
@@ -485,6 +488,9 @@ test('OfficeCapabilities only advertises pdf_page and html_section when enabled 
         'text' => 'Terms',
         'revision_id' => 'r1',
         'section_id' => 's1',
+        'tenant_id' => '61',
+        'generation' => 1,
+        'position' => 1,
         'subject' => 'user/1',
         'resource_id' => 'html-1',
     ]));
@@ -529,6 +535,12 @@ test('OfficeCapabilities only advertises pdf_page and html_section when enabled 
         'selector' => (object) ['kind' => 'pdf_page', 'page' => 1, 'revision_id' => 'r1', 'selection_id' => 'sel-1'],
     ]));
     expect($allowedRead->ok)->toBeTrue();
+
+    $htmlRead = $office->handle($enabledCtx, new OfficeRequest(1, OfficeOperation::Read, (object) [
+        'resource_id' => 'html-1',
+        'selector' => (object) ['kind' => 'html_section', 'section_id' => 's1', 'revision_id' => 'r1', 'selection_id' => 'sel-1'],
+    ]));
+    expect($htmlRead->ok)->toBeTrue();
 });
 
 test('CompositeResourceDirectory merges candidates, deduplicates IDs, and short-circuits batch ACL lookups', function (): void {
