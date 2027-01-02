@@ -15,9 +15,9 @@ use Vaulter\Ai\Core\Workspace\ChatWorkspace;
  */
 final class WakeupChannel
 {
-    private const PREFIX = 'vaulter_ai_';
+    private const string PREFIX = 'vaulter_ai_';
 
-    public const PATTERN = self::PREFIX.'{digest}';
+    public const string PATTERN = self::PREFIX.'{digest}';
 
     public function __construct(
         private readonly Request $request,
