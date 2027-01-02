@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Connection;
+use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\ConditionalGuardedCommandOwner;
 use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\Marker;
@@ -11,8 +12,11 @@ use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ErrorCode;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Persistence\OfficeDatabase;
+use Vaulter\Ai\Core\Persistence\OwnerRoutes;
+use Vaulter\Ai\Core\Persistence\Proposals;
 use Vaulter\Ai\Sheets\Commands\FillFormula;
 use Vaulter\Ai\Sheets\Host\DriveWorkbookOperations;
+use Vaulter\Ai\Sheets\Host\SheetDocumentAccess;
 use Vaulter\Ai\Sheets\Host\WorkbookProblemMapper;
 use Vaulter\Ai\Sheets\Tests\Support\SheetCommandFixture;
 use Vaulter\Ai\Sheets\Writing\SheetCommandOwner;
@@ -143,4 +147,23 @@ it('executes SheetCommandOwner guarded commits with exact connection, true guard
     expect(fn () => $owner->commitGuarded($scope, $plan, static function (): never {
         throw OfficeException::temporarilyUnavailable('lease expired');
     }))->toThrow(OfficeException::class, 'lease expired');
+});
+
+it('recovers ordinary commands without an Office database even when the port supports guards', function (): void {
+    $fixture = new SheetCommandFixture($this->app);
+    $port = Mockery::mock(WorkbookOperations::class, GuardedWorkbookOperations::class);
+    $port->shouldNotReceive('guardedStatus');
+    $port->shouldReceive('status')->once()->andReturn([
+        'state' => 'committed',
+        'command_id' => 'cmd-ordinary',
+        'receipt_id' => 'rcpt-ordinary',
+        'marker' => ['generation' => 1, 'position' => 3],
+    ]);
+    $this->app->instance(WorkbookOperations::class, $port);
+    $this->app->forgetInstance(DriveWorkbookOperations::class);
+    $owner = new SheetCommandOwner(app(SheetDocumentAccess::class), app(OwnerRoutes::class), app(Proposals::class), app(Clock::class));
+    $scope = new CommandScope($fixture->context, $fixture->node->id, 'cmd-ordinary');
+
+    expect($owner->supportsGuardedCommit())->toBeFalse()
+        ->and($owner->status($scope)->receiptId)->toBe('rcpt-ordinary');
 });

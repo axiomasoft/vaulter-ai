@@ -56,6 +56,11 @@ final readonly class SheetCommandOwner implements ConditionalGuardedCommandOwner
         return $this->db !== null;
     }
 
+    private function usesGuardedCommands(DriveWorkbookOperations $workbooks): bool
+    {
+        return $this->supportsGuardedCommit() && $workbooks->supportsGuarded();
+    }
+
     public function key(): string
     {
         return self::KEY;
@@ -97,7 +102,7 @@ final readonly class SheetCommandOwner implements ConditionalGuardedCommandOwner
 
         $workbooks = $this->access->workbooks($scope->context, $resource);
         $ownerCommandId = self::ownerCommandIdFor($scope->commandId);
-        $useGuarded = $workbooks->supportsGuarded() && $this->db !== null;
+        $useGuarded = $this->usesGuardedCommands($workbooks);
         if ($requireGuarded && ! $useGuarded) {
             throw OfficeException::unsupportedContent('The configured workbook port does not support guarded commits.');
         }
@@ -180,10 +185,11 @@ final readonly class SheetCommandOwner implements ConditionalGuardedCommandOwner
         $resource = $this->access->resource($scope->context, $scope->resourceId);
         $workbooks = $this->access->workbooks($scope->context, $resource);
         $ownerCommandId = self::ownerCommandIdFor($scope->commandId);
-        $expectedFingerprint = $this->expectedFingerprintForScope($scope, $ownerCommandId);
+        $useGuarded = $this->usesGuardedCommands($workbooks);
+        $expectedFingerprint = $useGuarded ? $this->expectedFingerprintForScope($scope, $ownerCommandId) : null;
 
         try {
-            $outcome = $workbooks->supportsGuarded()
+            $outcome = $useGuarded
                 ? $workbooks->guardedStatus($scope->resourceId, $ownerCommandId, $expectedFingerprint)
                 : $workbooks->status($scope->resourceId, $ownerCommandId);
         } catch (WorkbookProblem $problem) {
@@ -203,7 +209,7 @@ final readonly class SheetCommandOwner implements ConditionalGuardedCommandOwner
             throw OfficeException::temporarilyUnavailable('Workbook owner returned a different command ID.');
         }
 
-        if ($workbooks->supportsGuarded() && ($outcome['state'] ?? null) === 'committed' && $expectedFingerprint === null) {
+        if ($useGuarded && ($outcome['state'] ?? null) === 'committed' && $expectedFingerprint === null) {
             // Never settle an unbound receipt without a verified WorkbookCommand fingerprint.
             return new CommandOutcome($scope->commandId, 'running');
         }
