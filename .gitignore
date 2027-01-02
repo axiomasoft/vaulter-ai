@@ -50,6 +50,5 @@ __pycache__/
 .mcp.json.*
 CLAUDE.md
 CLAUDE.local.md
-AGENTS.md
 GEMINI.md
 *.last

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Mail\Commands;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Support\Str;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
@@ -15,10 +14,10 @@ use Vaulter\Ai\Core\Data\CommandDescriptor;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
-use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HumanGatedCommand;
 use Vaulter\Ai\Mail\Writing\MailCommandOwner;
 
 /**
@@ -78,14 +77,7 @@ final readonly class CreateMailDraft implements OfficeCommand
         ReadTokenRecord $token,
         stdClass $arguments,
     ): PreparedPlan {
-        if ($this->policy->profile($context)->approval !== ApprovalMode::Human) {
-            throw OfficeException::unsupportedContent('mail.create_draft@1 requires human approval.');
-        }
-
-        $extra = array_diff(array_keys(get_object_vars($arguments)), ['to', 'cc', 'subject', 'body', 'folder_id']);
-        if ($extra !== []) {
-            throw OfficeException::invalidInput('Unexpected argument for mail.create_draft@1.');
-        }
+        HumanGatedCommand::assertHumanAndKeys($this->policy, $context, $arguments, self::COMMAND, ['to', 'cc', 'subject', 'body', 'folder_id']);
 
         $to = self::parseAddresses($arguments->to ?? null, requireNonEmpty: true);
         $cc = property_exists($arguments, 'cc') ? self::parseAddresses($arguments->cc, requireNonEmpty: false) : [];
@@ -103,33 +95,11 @@ final readonly class CreateMailDraft implements OfficeCommand
             throw OfficeException::preconditionFailed('Read mailbox context before preparing mail.create_draft@1.');
         }
 
-        $writeMode = $resource->writeMode ?? 'snapshot';
-        $owner = $this->registry->ownerFor(self::COMMAND, $writeMode)
-            ?? $this->registry->owner(MailCommandOwner::KEY)
-            ?? throw OfficeException::unsupportedContent();
-
-        $ttl = $this->config->get('vaulter-ai.limits.proposal_ttl_seconds', 3600);
-        $expires = $this->clock->now()->modify('+'.(is_int($ttl) && $ttl > 0 ? $ttl : 3600).' seconds');
-
-        return new PreparedPlan(
-            proposalId: (string) Str::uuid7(),
-            command: self::COMMAND,
-            resourceId: $resource->resourceId,
-            base: $token->marker,
-            approval: ApprovalMode::Human,
-            summary: "Create email draft “{$subject}” (unsent)",
-            targets: [$folderId ?? 'mail:drafts'],
-            expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
-            digest: '',
-            ownerKey: $owner->key(),
-            preconditions: [
-                'to' => $to,
-                'cc' => $cc,
-                'subject' => $subject,
-                'body' => $body,
-                'folder_id' => $folderId,
-                'send' => false,
-            ],
+        return HumanGatedCommand::plan(
+            $this->registry, $this->clock, $this->config,
+            self::COMMAND, MailCommandOwner::KEY, $resource, $token,
+            "Create email draft “{$subject}” (unsent)", [$folderId ?? 'mail:drafts'],
+            ['to' => $to, 'cc' => $cc, 'subject' => $subject, 'body' => $body, 'folder_id' => $folderId, 'send' => false],
         );
     }
 

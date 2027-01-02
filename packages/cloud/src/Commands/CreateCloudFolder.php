@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Cloud\Commands;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Support\Str;
 use stdClass;
 use Vaulter\Ai\Cloud\Read\CloudReader;
 use Vaulter\Ai\Cloud\Writing\CloudCommandOwner;
@@ -17,10 +16,10 @@ use Vaulter\Ai\Core\Data\CommandDescriptor;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
-use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HumanGatedCommand;
 
 /**
  * Human-gated command creating a subfolder inside an authorized Cloud folder (`cloud.create_folder@1`).
@@ -64,14 +63,7 @@ final readonly class CreateCloudFolder implements OfficeCommand
         ReadTokenRecord $token,
         stdClass $arguments,
     ): PreparedPlan {
-        if ($this->policy->profile($context)->approval !== ApprovalMode::Human) {
-            throw OfficeException::unsupportedContent('cloud.create_folder@1 requires human approval.');
-        }
-
-        $extra = array_diff(array_keys(get_object_vars($arguments)), ['parent_id', 'name']);
-        if ($extra !== []) {
-            throw OfficeException::invalidInput('Unexpected argument for cloud.create_folder@1.');
-        }
+        HumanGatedCommand::assertHumanAndKeys($this->policy, $context, $arguments, self::COMMAND, ['parent_id', 'name']);
 
         $parentId = $arguments->parent_id ?? null;
         if (! is_string($parentId) || $parentId === '' || strlen($parentId) > 255) {
@@ -84,32 +76,11 @@ final readonly class CreateCloudFolder implements OfficeCommand
             throw OfficeException::preconditionFailed('cloud.create_folder@1 requires a folder as its parent.');
         }
 
-        $writeMode = $resource->writeMode ?? 'snapshot';
-        $owner = $this->registry->ownerFor(self::COMMAND, $writeMode)
-            ?? $this->registry->owner(CloudCommandOwner::KEY)
-            ?? throw OfficeException::unsupportedContent();
-
-        $ttl = $this->config->get('vaulter-ai.limits.proposal_ttl_seconds', 3600);
-        $expires = $this->clock->now()->modify('+'.(is_int($ttl) && $ttl > 0 ? $ttl : 3600).' seconds');
-
-        return new PreparedPlan(
-            proposalId: (string) Str::uuid7(),
-            command: self::COMMAND,
-            resourceId: $resource->resourceId,
-            base: $token->marker,
-            approval: ApprovalMode::Human,
-            summary: "Create folder “{$name}” under “{$parent['name']}”",
-            targets: [$parentId],
-            expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
-            digest: '',
-            ownerKey: $owner->key(),
-            preconditions: [
-                'parent_id' => $parentId,
-                'previous_name' => $parent['name'],
-                'node_kind' => $parent['kind'],
-                'previous_parent_id' => $parent['parent_id'],
-                'name' => $name,
-            ],
+        return HumanGatedCommand::plan(
+            $this->registry, $this->clock, $this->config,
+            self::COMMAND, CloudCommandOwner::KEY, $resource, $token,
+            "Create folder “{$name}” under “{$parent['name']}”", [$parentId],
+            ['parent_id' => $parentId, 'previous_name' => $parent['name'], 'node_kind' => $parent['kind'], 'previous_parent_id' => $parent['parent_id'], 'name' => $name],
         );
     }
 

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Board\Commands;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Support\Str;
 use stdClass;
 use Vaulter\Ai\Board\Writing\BoardCommandOwner;
 use Vaulter\Ai\Core\Contracts\Clock;
@@ -16,10 +15,10 @@ use Vaulter\Ai\Core\Data\CommandDescriptor;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
-use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HumanGatedCommand;
 
 /**
  * Human-gated command creating a new node on a board (`board.add_node@1`).
@@ -71,14 +70,7 @@ final readonly class AddBoardNode implements OfficeCommand
         ReadTokenRecord $token,
         stdClass $arguments,
     ): PreparedPlan {
-        if ($this->policy->profile($context)->approval !== ApprovalMode::Human) {
-            throw OfficeException::unsupportedContent('board.add_node@1 requires human approval.');
-        }
-
-        $extra = array_diff(array_keys(get_object_vars($arguments)), ['node_type', 'label', 'frame_id', 'x', 'y', 'width', 'height']);
-        if ($extra !== []) {
-            throw OfficeException::invalidInput('Unexpected argument for board.add_node@1.');
-        }
+        HumanGatedCommand::assertHumanAndKeys($this->policy, $context, $arguments, self::COMMAND, ['node_type', 'label', 'frame_id', 'x', 'y', 'width', 'height']);
 
         $nodeType = $arguments->node_type ?? null;
         $label = $arguments->label ?? null;
@@ -102,34 +94,11 @@ final readonly class AddBoardNode implements OfficeCommand
             throw OfficeException::preconditionFailed('Read board_outline or board_frame before preparing board.add_node@1.');
         }
 
-        $writeMode = $resource->writeMode ?? 'snapshot';
-        $owner = $this->registry->ownerFor(self::COMMAND, $writeMode)
-            ?? $this->registry->owner(BoardCommandOwner::KEY)
-            ?? throw OfficeException::unsupportedContent();
-
-        $ttl = $this->config->get('vaulter-ai.limits.proposal_ttl_seconds', 3600);
-        $expires = $this->clock->now()->modify('+'.(is_int($ttl) && $ttl > 0 ? $ttl : 3600).' seconds');
-
-        return new PreparedPlan(
-            proposalId: (string) Str::uuid7(),
-            command: self::COMMAND,
-            resourceId: $resource->resourceId,
-            base: $token->marker,
-            approval: ApprovalMode::Human,
-            summary: "Add {$nodeType} node “{$label}”",
-            targets: [$frameId ?? 'board:root'],
-            expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
-            digest: '',
-            ownerKey: $owner->key(),
-            preconditions: [
-                'node_type' => $nodeType,
-                'label' => $label,
-                'frame_id' => $frameId,
-                'x' => $x,
-                'y' => $y,
-                'width' => $width,
-                'height' => $height,
-            ],
+        return HumanGatedCommand::plan(
+            $this->registry, $this->clock, $this->config,
+            self::COMMAND, BoardCommandOwner::KEY, $resource, $token,
+            "Add {$nodeType} node “{$label}”", [$frameId ?? 'board:root'],
+            ['node_type' => $nodeType, 'label' => $label, 'frame_id' => $frameId, 'x' => $x, 'y' => $y, 'width' => $width, 'height' => $height],
         );
     }
 }

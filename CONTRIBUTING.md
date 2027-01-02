@@ -14,7 +14,7 @@
 
 ## Prerequisites
 
-- PHP 8.4 or 8.5 with Composer
+- PHP 8.5 or 8.6 with Composer
 - Node.js 26.13.1 or newer with npm
 - Python 3.12 or newer (for the client)
 - The sibling checkouts the Composer path repositories point to, next to this one:
@@ -98,9 +98,9 @@ The client has no runtime dependencies; keep it that way.
 
 ## CI
 
-The quality job validates the workspace and package Composer manifests, runs Pint and PHPStan on PHP 8.4, checks workflow definitions, and exercises the license and source rules against their negative fixtures.
+The quality job validates the workspace and package Composer manifests, runs Pint and PHPStan on PHP 8.5, checks workflow definitions, and exercises the license and source rules against their negative fixtures.
 
-After it passes, PHP 8.4 and 8.5 run the schema and package suites on PostgreSQL 18.7 and 19.0 and SQLite. The matrix also checks PHP 8.5 types. Parallel Node and Python jobs cover the Vue build, office client tests and static checks. Branch protection requires the final `CI gate` check.
+After it passes, PHP 8.5 and 8.6 run the schema and package suites on PostgreSQL 18.7 and 19.0 and SQLite. The matrix also checks PHP 8.5 types. Parallel Node and Python jobs cover the Vue build, office client tests and static checks. Branch protection requires the final `CI gate` check.
 
 ## Conventions
 

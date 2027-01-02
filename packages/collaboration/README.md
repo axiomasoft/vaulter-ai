@@ -22,11 +22,10 @@ composer require axiomasoft/vaulter-ai-collaboration
 
 ## Protected live replacements
 
-Deploy [ancestor precondition v1](patches/vaulter-collaboration-ancestor-v1.patch)
-in `vaulter-collaboration` before enabling this adapter on rooms with container
-protection. Older hubs reject guarded replacements with `precondition_failed`
-even when the path still matches. Rooms without container protection keep the
-existing intent format.
+Rooms with container protection require a `vaulter-collaboration` Hub release
+that supports `ancestor_version: 1` (included in `packages/hub/src/room-sequencer.js`).
+Older hubs reject guarded replacements with `precondition_failed` even when the
+path still matches. Rooms without container protection keep the existing intent format.
 
 The journal fingerprints the block identity and a separate ancestor precondition.
 For each node from the document root through the block's parent, the adapter

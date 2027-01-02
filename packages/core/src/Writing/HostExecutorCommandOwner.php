@@ -6,7 +6,7 @@ namespace Vaulter\Ai\Core\Writing;
 
 use Closure;
 use stdClass;
-use Vaulter\Ai\Core\Contracts\GuardedCommandOwner;
+use Vaulter\Ai\Core\Contracts\ConditionalGuardedCommandOwner;
 use Vaulter\Ai\Core\Contracts\GuardedHostCommandExecutor;
 use Vaulter\Ai\Core\Contracts\HostCommandExecutor;
 use Vaulter\Ai\Core\Data\CallContext;
@@ -15,7 +15,7 @@ use Vaulter\Ai\Core\Data\CommandScope;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 
-readonly class HostExecutorCommandOwner implements GuardedCommandOwner
+readonly class HostExecutorCommandOwner implements ConditionalGuardedCommandOwner
 {
     /**
      * @param  list<string>  $commands

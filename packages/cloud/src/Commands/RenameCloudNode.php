@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Cloud\Commands;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Support\Str;
 use stdClass;
 use Vaulter\Ai\Cloud\Read\CloudReader;
 use Vaulter\Ai\Cloud\Writing\CloudCommandOwner;
@@ -17,10 +16,10 @@ use Vaulter\Ai\Core\Data\CommandDescriptor;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
-use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HumanGatedCommand;
 
 /**
  * Human-gated command renaming an authorized Cloud folder or file (`cloud.rename_node@1`).
@@ -64,14 +63,7 @@ final readonly class RenameCloudNode implements OfficeCommand
         ReadTokenRecord $token,
         stdClass $arguments,
     ): PreparedPlan {
-        if ($this->policy->profile($context)->approval !== ApprovalMode::Human) {
-            throw OfficeException::unsupportedContent('cloud.rename_node@1 requires human approval.');
-        }
-
-        $extra = array_diff(array_keys(get_object_vars($arguments)), ['node_id', 'new_name']);
-        if ($extra !== []) {
-            throw OfficeException::invalidInput('Unexpected argument for cloud.rename_node@1.');
-        }
+        HumanGatedCommand::assertHumanAndKeys($this->policy, $context, $arguments, self::COMMAND, ['node_id', 'new_name']);
 
         $nodeId = $arguments->node_id ?? null;
         if (! is_string($nodeId) || $nodeId === '' || strlen($nodeId) > 255) {
@@ -82,33 +74,11 @@ final readonly class RenameCloudNode implements OfficeCommand
         $node = CloudReader::nodeFromToken($token, $nodeId);
         $location = $node['parent_name'] !== null ? " in “{$node['parent_name']}”" : '';
 
-        $writeMode = $resource->writeMode ?? 'snapshot';
-        $owner = $this->registry->ownerFor(self::COMMAND, $writeMode)
-            ?? $this->registry->owner(CloudCommandOwner::KEY)
-            ?? throw OfficeException::unsupportedContent();
-
-        $ttl = $this->config->get('vaulter-ai.limits.proposal_ttl_seconds', 3600);
-        $expires = $this->clock->now()->modify('+'.(is_int($ttl) && $ttl > 0 ? $ttl : 3600).' seconds');
-
-        return new PreparedPlan(
-            proposalId: (string) Str::uuid7(),
-            command: self::COMMAND,
-            resourceId: $resource->resourceId,
-            base: $token->marker,
-            approval: ApprovalMode::Human,
-            summary: "Rename {$node['kind']} “{$node['name']}”{$location} to “{$newName}”",
-            targets: [$nodeId],
-            expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
-            digest: '',
-            ownerKey: $owner->key(),
-            preconditions: [
-                'node_id' => $nodeId,
-                'previous_name' => $node['name'],
-                'node_kind' => $node['kind'],
-                'parent_id' => $node['parent_id'],
-                'parent_name' => $node['parent_name'],
-                'new_name' => $newName,
-            ],
+        return HumanGatedCommand::plan(
+            $this->registry, $this->clock, $this->config,
+            self::COMMAND, CloudCommandOwner::KEY, $resource, $token,
+            "Rename {$node['kind']} “{$node['name']}”{$location} to “{$newName}”", [$nodeId],
+            ['node_id' => $nodeId, 'previous_name' => $node['name'], 'node_kind' => $node['kind'], 'parent_id' => $node['parent_id'], 'parent_name' => $node['parent_name'], 'new_name' => $newName],
         );
     }
 }

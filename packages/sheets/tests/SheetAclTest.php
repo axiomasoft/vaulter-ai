@@ -32,6 +32,7 @@ use Vaulter\Drive\Facades\Vaulter;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Sheets\Contracts\WorkbookOperations;
 use Vaulter\Sheets\Data\WorkbookCommand;
+use Vaulter\Sheets\Projections\PublishCellProjection;
 
 uses(OfficeTestCase::class);
 
@@ -262,6 +263,12 @@ test('office.search with search_citations returns authorized sheet_ref column/ta
     $secretFolder = $fixture->drive->folders()->create('LockedSheets');
     $fixture->drive->access()->restrictInheritance($secretFolder->id, InheritanceRestriction::Empty);
     $hiddenSheet = Documents::in($fixture->drive)->create('Расходы Секретные', 'vaulter/spreadsheet', $payload, $secretFolder->id);
+
+    $projector = $this->app->make(PublishCellProjection::class);
+    foreach ([$authorizedSheet, $hiddenSheet] as $sheetNode) {
+        $snap = Documents::in($fixture->drive)->snapshot($sheetNode->id);
+        expect($projector->publish($sheetNode->id, $snap->epoch, $snap->stateVersion))->toBeTrue();
+    }
 
     $res = $fixture->call(OfficeOperation::Search, [
         'query' => 'Расходы',

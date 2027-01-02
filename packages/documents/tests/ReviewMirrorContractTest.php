@@ -53,12 +53,16 @@ use Vaulter\Tenancy\RestoreTenantContext;
 use Vaulter\Testing\Tenancy\MutableTenantResolver;
 
 if (! class_exists(EditorProReviewServiceProvider::class)) {
-    // Develop against the real sibling package, the same source used by build-artifacts.php.
+    // Develop against the real sibling packages, the same sources used by build-artifacts.php.
+    $contracts = dirname(__DIR__, 4).'/vaulter-editor-pro/packages/contracts/src';
     $review = dirname(__DIR__, 4).'/vaulter-editor-pro/packages/review/src';
     if (! is_file($review.'/EditorProReviewServiceProvider.php')) {
         throw new RuntimeException('ReviewMirrorContractTest requires axiomasoft/vaulter-editor-pro-review.');
     }
     $loader = new ClassLoader;
+    if (is_dir($contracts)) {
+        $loader->addPsr4('Vaulter\\EditorPro\\Contracts\\', $contracts);
+    }
     $loader->addPsr4('Vaulter\\EditorPro\\Review\\', $review);
     $loader->register(prepend: true);
 }

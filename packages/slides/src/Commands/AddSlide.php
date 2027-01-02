@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Vaulter\Ai\Slides\Commands;
 
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Support\Str;
 use stdClass;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\HostPolicy;
@@ -15,10 +14,10 @@ use Vaulter\Ai\Core\Data\CommandDescriptor;
 use Vaulter\Ai\Core\Data\PreparedPlan;
 use Vaulter\Ai\Core\Data\ReadTokenRecord;
 use Vaulter\Ai\Core\Data\ResourceEntry;
-use Vaulter\Ai\Core\Enums\ApprovalMode;
 use Vaulter\Ai\Core\Enums\ResourceType;
 use Vaulter\Ai\Core\Exceptions\OfficeException;
 use Vaulter\Ai\Core\Registry\OfficeRegistry;
+use Vaulter\Ai\Core\Writing\HumanGatedCommand;
 use Vaulter\Ai\Slides\Writing\SlidesCommandOwner;
 
 /**
@@ -65,14 +64,7 @@ final readonly class AddSlide implements OfficeCommand
         ReadTokenRecord $token,
         stdClass $arguments,
     ): PreparedPlan {
-        if ($this->policy->profile($context)->approval !== ApprovalMode::Human) {
-            throw OfficeException::unsupportedContent('slides.add_slide@1 requires human approval.');
-        }
-
-        $extra = array_diff(array_keys(get_object_vars($arguments)), ['title', 'layout', 'after_slide_id', 'notes']);
-        if ($extra !== []) {
-            throw OfficeException::invalidInput('Unexpected argument for slides.add_slide@1.');
-        }
+        HumanGatedCommand::assertHumanAndKeys($this->policy, $context, $arguments, self::COMMAND, ['title', 'layout', 'after_slide_id', 'notes']);
 
         $title = $arguments->title ?? null;
         $layout = property_exists($arguments, 'layout') ? $arguments->layout : null;
@@ -90,31 +82,11 @@ final readonly class AddSlide implements OfficeCommand
             throw OfficeException::preconditionFailed('Read the complete slides_outline before preparing slides.add_slide@1.');
         }
 
-        $writeMode = $resource->writeMode ?? 'snapshot';
-        $owner = $this->registry->ownerFor(self::COMMAND, $writeMode)
-            ?? $this->registry->owner(SlidesCommandOwner::KEY)
-            ?? throw OfficeException::unsupportedContent();
-
-        $ttl = $this->config->get('vaulter-ai.limits.proposal_ttl_seconds', 3600);
-        $expires = $this->clock->now()->modify('+'.(is_int($ttl) && $ttl > 0 ? $ttl : 3600).' seconds');
-
-        return new PreparedPlan(
-            proposalId: (string) Str::uuid7(),
-            command: self::COMMAND,
-            resourceId: $resource->resourceId,
-            base: $token->marker,
-            approval: ApprovalMode::Human,
-            summary: "Add slide “{$title}”",
-            targets: [$afterSlideId ?? 'deck:end'],
-            expiresAt: $expires->format('Y-m-d\TH:i:s\Z'),
-            digest: '',
-            ownerKey: $owner->key(),
-            preconditions: [
-                'title' => $title,
-                'layout' => $layout,
-                'after_slide_id' => $afterSlideId,
-                'notes' => $notes,
-            ],
+        return HumanGatedCommand::plan(
+            $this->registry, $this->clock, $this->config,
+            self::COMMAND, SlidesCommandOwner::KEY, $resource, $token,
+            "Add slide “{$title}”", [$afterSlideId ?? 'deck:end'],
+            ['title' => $title, 'layout' => $layout, 'after_slide_id' => $afterSlideId, 'notes' => $notes],
         );
     }
 }
