@@ -515,6 +515,13 @@ doc.clientID = input.clientId
 doc.transact(() => {
   if (input.operation === 'insert_prefix') {
     xmlText.insert(0, String(input.args.prefix ?? ''))
+  } else if (input.operation === 'wrap_blockquote') {
+    const parent = block.parent
+    const index = parent.toArray().indexOf(block)
+    const quote = new Y.XmlElement('blockquote')
+    quote.insert(0, [block.clone()])
+    parent.delete(index, 1)
+    parent.insert(index, [quote])
   } else if (input.operation === 'overwrite_target') {
     const runs = xmlText.toDelta()
     const plain = runs.map((r) => r.insert).join('')

@@ -436,16 +436,17 @@ final readonly class RichTextBlockExtractor
      * Enforce that the target block (including all ancestor containers) is editable under ContentProtectionPolicy.
      *
      * @param  array<string, mixed>  $document
+     * @return list<array<string, mixed>>|null The checked ancestors, or null if no path was checked.
      */
-    public static function assertBlockEditable(array $document, string $blockId, ContentProtectionPolicy $policy): void
+    public static function assertBlockEditable(array $document, string $blockId, ContentProtectionPolicy $policy): ?array
     {
         if ($policy->isEmpty()) {
-            return;
+            return null;
         }
 
         $found = self::findBlockWithAncestors($document, $blockId);
         if ($found === null) {
-            return;
+            return null;
         }
 
         $mode = $policy->modeForPath([...$found['ancestors'], $found['rawBlock']]);
@@ -455,6 +456,8 @@ final readonly class RichTextBlockExtractor
         if ($mode === 'read_only') {
             throw OfficeException::unsupportedContent('content_protected');
         }
+
+        return $found['ancestors'];
     }
 
     /**

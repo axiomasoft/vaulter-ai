@@ -195,6 +195,33 @@ test('pilot settles the original journal intent against the latest room base', f
         ->and($row->value('receipt_id'))->toBe($receipt);
 })->with(['neighbor', 'same_target', 'lost_response']);
 
+test('a live move under a read-only ancestor rejects the approved replacement without a receipt', function (): void {
+    $this->app['config']->set('vaulter-ai.content_protection.read_only_types', ['blockquote']);
+    ($this->open)();
+    $proposal = $this->fixture->prepare();
+    ($this->decide)($proposal)->assertOk()->assertJsonPath('data.won', true);
+    $id = ($this->dispatch)($proposal);
+    $claim = $this->hubAcquireAndClaimNext((string) Str::uuid());
+    expect($claim['command']['intent']['preconditions'][1])->toEqual([
+        'block_id' => 'p42',
+        'ancestor_version' => 1,
+        'ancestor_attributes' => [[]],
+        'expected_ancestor_hash' => hash('sha256', '[["doc",[]]]'),
+    ]);
+    $original = $this->hubReadJournal($claim['node_id'], $claim['generation'])['content'][0];
+    $claim['head_seq'] = $this->hubAppendConcurrentTextEdit($claim, 'p42', 'wrap_blockquote', [], 0x80000001);
+    $moved = $this->hubReadJournal($claim['node_id'], $claim['generation']);
+    expect($moved['content'][0]['type'])->toBe('blockquote')
+        ->and($moved['content'][0]['content'][0])->toEqual($original);
+
+    $this->hubSettleReplacementCommit($claim)->assertOk();
+    $status = ($this->status)($id)->result;
+    expect($status->state)->toBe('rejected')
+        ->and($status->reason)->toBe('precondition_failed')
+        ->and($status->receipt_id ?? null)->toBeNull()
+        ->and($this->hubReadJournal($claim['node_id'], $claim['generation']))->toBe($moved);
+});
+
 test('pilot restore rejects an approved live plan from the previous generation', function (): void {
     $initial = $this->fixture->snapshot();
     $session = ($this->open)();

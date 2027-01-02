@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use JsonException;
 use stdClass;
+use Vaulter\Ai\Collaboration\Internal\AncestorPrecondition;
 use Vaulter\Ai\Collaboration\Internal\JournalAccess;
 use Vaulter\Ai\Core\Contracts\Clock;
 use Vaulter\Ai\Core\Contracts\GuardedCommandOwner;
@@ -77,15 +78,6 @@ final readonly class LiveTextCommandOwner implements GuardedCommandOwner, LiveTe
     public function commit(CommandScope $scope, PreparedPlan $plan): CommandOutcome
     {
         $resource = $this->access->resource($scope->context, $scope->resourceId);
-        $protection = ContentProtectionPolicy::resolve($scope->context, $resource);
-        if (! $protection->isEmpty()) {
-            $blockId = $plan->preconditions['block_id'] ?? null;
-            if (is_string($blockId) && $blockId !== '') {
-                $snapshot = $this->access->content($scope->context, $resource);
-                RichTextBlockExtractor::assertBlockEditable($snapshot->content->toArray(), $blockId, $protection);
-            }
-        }
-        $actor = $this->journalAccess->actor($scope->context, $resource);
         $condition = $plan->preconditions;
         $schema = $this->requireInt($condition, 'schema');
         $blockId = $this->requireString($condition, 'block_id');
@@ -99,6 +91,19 @@ final readonly class LiveTextCommandOwner implements GuardedCommandOwner, LiveTe
             throw OfficeException::preconditionFailed();
         }
 
+        $preconditions = [['block_id' => $blockId, 'expected_block' => $expectedBlock]];
+        $protection = ContentProtectionPolicy::resolve($scope->context, $resource);
+        if (! $protection->isEmpty()) {
+            $snapshot = $this->access->content($scope->context, $resource);
+            $ancestors = RichTextBlockExtractor::assertBlockEditable($snapshot->content->toArray(), $blockId, $protection)
+                ?? throw OfficeException::preconditionFailed('block_missing');
+            if ($protection->mayMatchContainers()) {
+                // A separate condition makes older hubs reject instead of ignoring an unknown field.
+                $preconditions[] = AncestorPrecondition::forBlock($blockId, $ancestors, $protection);
+            }
+        }
+
+        $actor = $this->journalAccess->actor($scope->context, $resource);
         try {
             $record = $this->journal->register(
                 $actor,
@@ -109,10 +114,7 @@ final readonly class LiveTextCommandOwner implements GuardedCommandOwner, LiveTe
                 $schema,
                 $plan->base->position,
                 [
-                    'preconditions' => [[
-                        'block_id' => $blockId,
-                        'expected_block' => $expectedBlock,
-                    ]],
+                    'preconditions' => $preconditions,
                     'atomic_effects' => [[
                         'effect' => 'replace_exact',
                         'block_id' => $blockId,
